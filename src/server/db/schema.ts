@@ -256,7 +256,8 @@ export const tasks = pgTable(
     uniqueIndex("tasks_project_plan_ref_idx")
       .on(t.projectId, t.planRef)
       .where(sql`${t.planRef} IS NOT NULL`),
-    index("tasks_column_rank_idx").on(t.columnId, t.rank),
+    // PRD 5.2: no two cards share a position in a column (T1.4).
+    uniqueIndex("tasks_column_rank_idx").on(t.columnId, t.rank),
     // PRD 5.1: the column belongs to the task's project and the task's status is the column's.
     // Deleting a non-empty column, or changing its status, is refused.
     foreignKey({

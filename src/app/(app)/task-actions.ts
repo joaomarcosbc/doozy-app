@@ -13,6 +13,7 @@ import {
   archiveTask,
   createTask,
   deleteTask,
+  moveTask,
   removeChecklistItem,
   reorderChecklist,
   unarchiveTask,
@@ -77,6 +78,26 @@ export async function setTaskArchivedAction(
     z.boolean().parse(archived)
       ? archiveTask(svc, id.parse(taskId), options)
       : unarchiveTask(svc, id.parse(taskId), options),
+  );
+}
+
+/**
+ * Drag and drop (T1.4). No version: a drop says where the card goes, whatever else changed in it,
+ * and the neighbours are resolved against the column as it is now.
+ */
+export async function moveTaskAction(
+  taskId: string,
+  columnId: string,
+  afterId: string | null,
+  beforeId: string | null,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() =>
+    moveTask(svc, id.parse(taskId), {
+      columnId: id.parse(columnId),
+      afterId: id.nullable().parse(afterId),
+      beforeId: id.nullable().parse(beforeId),
+    }),
   );
 }
 
