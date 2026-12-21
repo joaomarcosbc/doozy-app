@@ -69,6 +69,9 @@ export function BoardColumns({
   const [, startTransition] = useTransition();
   // Lists as they were when the drag started, to undo a cancelled or refused move.
   const snapshot = useRef<Lists | null>(null);
+  // This board's root: a hidden copy of the page (Next keeps visited pages mounted) has the same
+  // cards, so lookups stay inside it.
+  const root = useRef<HTMLOListElement>(null);
   // Moves sent and not answered yet: server data that arrives meanwhile may not include them.
   const [saving, setSaving] = useState(0);
 
@@ -188,7 +191,7 @@ export function BoardColumns({
     // The card lands where the preview shows it: the column's cards in the order they're drawn
     // now, its faded placeholder included (dnd-kit's own indexes can lag behind the screen).
     const drawnTop = (id: string) =>
-      document.querySelector(`[data-card-id="${id}"]`)?.getBoundingClientRect().top;
+      root.current?.querySelector(`[data-card-id="${id}"]`)?.getBoundingClientRect().top;
     const tops = new Map(list.map((t) => [t.id, drawnTop(t.id)]));
     if ([...tops.values()].every((top) => top !== undefined)) {
       list = [...list].sort((x, y) => tops.get(x.id)! - tops.get(y.id)!);
@@ -256,7 +259,7 @@ export function BoardColumns({
           },
         }}
       >
-        <ol aria-label="Quadro" className="flex gap-3">
+        <ol ref={root} aria-label="Quadro" className="flex gap-3">
           {columns.map((column) => (
             <BoardColumn
               key={column.id}
