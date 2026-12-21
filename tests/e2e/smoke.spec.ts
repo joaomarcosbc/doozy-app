@@ -40,3 +40,23 @@ test("login page switches theme and keeps it after a reload", async ({ page }) =
   await page.reload();
   await expect(html).toHaveClass(/dark/);
 });
+
+test("security headers are set and the CSP blocks nothing the app needs", async ({ page }) => {
+  const violations: string[] = [];
+  page.on("console", (msg) => {
+    if (/Content.Security.Policy|Refused to/i.test(msg.text())) violations.push(msg.text());
+  });
+  const response = await page.goto("/login");
+  const headers = response!.headers();
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  expect(headers["x-powered-by"]).toBeUndefined();
+  // Hydration works under the CSP: the theme toggle reacts to clicks.
+  const toggle = page.getByRole("button", { name: /Tema/ });
+  await expect(async () => {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("data-theme-choice", "light", { timeout: 500 });
+  }).toPass();
+  expect(violations).toEqual([]);
+});
