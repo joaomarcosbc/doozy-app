@@ -126,6 +126,74 @@ drizzle/                   Generated SQL migrations
 - Local dev: `.env.local` needs `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` and a dev OAuth App's
   `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (callback `http://localhost:3000/api/auth/callback/github`).
 
+## Como escrever um serviço
+
+Business rules live only in `src/server/services/`. A service is a plain async function that takes a
+`ServiceContext` (`{ db, actor }`) and validated input, and returns plain data or throws a `DomainError`.
+Route handlers, MCP tools and Server Actions build the context, call the service, and translate the result.
+
+```ts
+// src/server/services/projects.ts (abridged)
+export async function updateProject(
+  svc: ServiceContext,
+  ref: string,
+  input: UpdateProjectInput,
+  options: { expectedVersion?: number } = {},
+) {
+  const patch = parseInput(updateProjectInput, input); // zod → validation_failed
+  return withTransaction(svc, async ({ tx, record }) => {
+    // one transaction
+    const found = await findProject(tx, ref);
+    if (!found) throw notFound("project", ref); // domain error, stable code
+    const { before, after } = await updateVersioned(tx, projects, found.id, patch, {
+      entity: "project",
+      expectedVersion: options.expectedVersion, // If-Match → version_conflict
+    });
+    await record({
+      action: "project.updated",
+      entityType: "project",
+      entityId: after.id,
+      projectId: after.id,
+      diff: diffFields(before, after, EDITABLE),
+    });
+    return after; // change + activity commit together
+  });
+}
+
+// An API route (T1.10) only translates:
+try {
+  return Response.json(await updateProject(svc, key, body, { expectedVersion }));
+} catch (e) {
+  return toErrorResponse(e);
+}
+```
+
+Rules:
+
+- **Every write goes through `withTransaction(svc, fn)` and calls `record()`** for each change. If `fn`
+  throws, the change and its activity are both rolled back. Activity `diff` is before → after
+  (`diffFields`) for updates, a small snapshot for creations.
+- Validate with the shared zod schemas in `src/lib/schemas/` (`parseInput`), never trust the caller.
+- Editable rows have `version`; update them with `updateVersioned()`, which locks the row, checks
+  `expectedVersion` and bumps it. A mismatch throws `version_conflict` carrying the current row.
+- Throw domain errors from `src/server/services/errors.ts` (`not_found`, `validation_failed`,
+  `version_conflict`, `conflict`, `forbidden`, `unauthorized`, `rate_limited`). Map DB errors you expect
+  (e.g. `isUniqueViolation`) to them; let the rest bubble up. `src/server/http/errors.ts` turns them into
+  `{ "error": { code, message, details } }` with the right status, and anything unexpected into a 500
+  `internal_error` with a logged `request_id`.
+- **Compose services through `ctx.svc`.** Inside `withTransaction`, pass `svc` (bound to the transaction)
+  to any other service; its `withTransaction` becomes a savepoint, so everything commits or rolls back
+  together (e.g. a create plus its `Idempotency-Key` row). Never call a service with the outer, non-tx
+  context from inside a transaction: that's a second connection, and it can wait forever on your locks.
+- A DB error inside `fn` aborts the transaction; catching it and carrying on doesn't work. Check first,
+  or wrap the risky statement in a nested `withTransaction` (savepoint).
+- When a write locks several rows (moving or reordering tasks), lock them in a stable order (by id) to
+  avoid deadlocks.
+- `updateVersioned()` skips no-op updates (version unchanged, `changed: false`): record activity only
+  when something changed.
+- Services never read cookies, headers or `process.env`, and never decide anything by a column's name.
+- Test services in `tests/integration/` against Postgres (`setupTestDb()`), including the failure path.
+
 ## Conventions
 
 - **One service layer.** Business rules only in `src/server/services/`. Server Actions, `/api/v1` routes and
