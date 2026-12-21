@@ -231,6 +231,9 @@ export async function listProjects(
       .groupBy(activity.projectId),
   ]);
 
+  // By name in Portuguese order, whatever the database's collation (production and local differ).
+  const byName = new Intl.Collator("pt-BR", { sensitivity: "base" }).compare;
+  rows.sort((a, b) => byName(a.name, b.name) || a.key.localeCompare(b.key));
   return rows.map((project) => {
     const counts = Object.fromEntries(TASK_STATUSES.map((s) => [s, 0])) as Record<
       TaskStatus,

@@ -66,7 +66,7 @@ async function signInWithGithub(auth: ReturnType<typeof makeAuth>, user: GithubU
     new Request(`${BASE}/api/auth/sign-in/social`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: BASE },
-      body: JSON.stringify({ provider: "github", callbackURL: "/" }),
+      body: JSON.stringify({ provider: "github", callbackURL: "/today" }),
     }),
   );
   expect(start.status).toBe(200);
@@ -117,7 +117,7 @@ describe("GitHub sign-in allowlist", () => {
     const auth = makeAuth();
     const res = await signInWithGithub(auth, JOAO);
     expect(res.status).toBe(302);
-    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/");
+    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/today");
 
     const session = await auth.api.getSession({
       headers: new Headers({ cookie: cookieHeader(res) }),
@@ -132,7 +132,7 @@ describe("GitHub sign-in allowlist", () => {
 
   it("matches the login case-insensitively and signs in again on the same user", async () => {
     const res = await signInWithGithub(makeAuth(), { ...JOAO, login: "JoaoMarcosBC" });
-    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/");
+    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/today");
     expect((await rows()).users).toBe(1);
   });
 
@@ -174,7 +174,7 @@ describe("GitHub sign-in allowlist", () => {
 
   it("signs in when the pinned id matches", async () => {
     const res = await signInWithGithub(makeAuth({ login: "joaomarcosbc", id: "1001" }), JOAO);
-    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/");
+    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/today");
   });
 
   it("doesn't link another GitHub account that shares João's email", async () => {

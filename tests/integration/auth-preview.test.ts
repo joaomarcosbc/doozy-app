@@ -73,7 +73,7 @@ async function previewSignIn(login: string, id: number) {
     new Request(`${PREVIEW}/api/auth/sign-in/social`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: PREVIEW },
-      body: JSON.stringify({ provider: "github", callbackURL: "/" }),
+      body: JSON.stringify({ provider: "github", callbackURL: "/today" }),
     }),
   );
   const authorize = new URL(((await start.json()) as { url: string }).url);
@@ -114,7 +114,7 @@ async function serverActionSignIn(auth: ReturnType<typeof prodAuth>) {
   // On Vercel, VERCEL_URL is the deployment URL, never the custom domain.
   vi.stubEnv("VERCEL_URL", "doozy-app-abc123-team.vercel.app");
   const { url } = await auth.api.signInSocial({
-    body: { provider: "github", callbackURL: "/" },
+    body: { provider: "github", callbackURL: "/today" },
     headers: new Headers(),
   });
   return new URL(url!);
@@ -126,7 +126,7 @@ describe("preview sign-in through the production callback", () => {
       new Request(`${PROD}/api/auth/sign-in/social`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: PROD },
-        body: JSON.stringify({ provider: "github", callbackURL: "/" }),
+        body: JSON.stringify({ provider: "github", callbackURL: "/today" }),
       }),
     );
     const authorize = new URL(((await start.json()) as { url: string }).url);
@@ -179,7 +179,7 @@ describe("preview sign-in through the production callback", () => {
 
   it("signs João in on the preview; production keeps no session", async () => {
     const res = await previewSignIn("joaomarcosbc", 1001);
-    expect(new URL(res.headers.get("location")!, PREVIEW).pathname).toBe("/");
+    expect(new URL(res.headers.get("location")!, PREVIEW).pathname).toBe("/today");
     expect(await counts(previewDb)).toEqual({ users: 1, sessions: 1 });
     expect((await counts(prodDb)).sessions).toBe(0);
   });

@@ -16,3 +16,12 @@ export const PRIORITY_LABELS: Record<TaskPriority, string> = {
   low: "Baixa",
   none: "Nenhuma",
 };
+
+/** Why a card is on Hoje (RF-12). Mirrors `TodayReason` in the today service. */
+export const TODAY_REASON_LABELS = {
+  overdue: "Atrasado",
+  due_soon: "Vence em breve",
+  blocked: "Bloqueado",
+  in_progress: "Fazendo",
+  inbox: "Inbox",
+} as const;

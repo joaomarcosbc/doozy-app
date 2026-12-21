@@ -3,11 +3,12 @@
  * `pnpm db:seed:load`: a "Carga" project (key CARGA) with 300 cards, to measure the board (T1.2).
  * Idempotent: replaces the project on each run. Refuses to run against a non-local database.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { generateNKeysBetween } from "fractional-indexing";
 import { Pool } from "pg";
 
+import { todayISO } from "@/lib/dates";
 import { DEFAULT_COLUMNS, type TaskPriority, type TaskStatus } from "@/lib/domain";
 
 import type { Database } from "./client";
@@ -16,19 +17,46 @@ import { loadLocalEnv } from "./load-env";
 import { isMainModule } from "./migrate";
 import * as schema from "./schema";
 
-const SAMPLE_TASKS: Record<TaskStatus, Array<{ title: string; priority?: TaskPriority }>> = {
-  backlog: [{ title: "Pesquisar atalhos de teclado" }, { title: "Ideias para o PWA" }],
-  todo: [{ title: "Escrever a página de login", priority: "high" }, { title: "Configurar o CI" }],
-  in_progress: [{ title: "Modelar o banco", priority: "urgent" }],
-  review: [{ title: "Revisar o tema escuro", priority: "medium" }],
-  done: [{ title: "Criar o projeto Next.js" }],
+type Sample = {
+  title: string;
+  priority?: TaskPriority;
+  /** Due date, in days from today (negative = overdue). */
+  dueInDays?: number;
+  blockedReason?: string;
 };
+
+// One card for each way onto Hoje (RF-12), and two that must stay off it (T1.6).
+const SAMPLE_TASKS: Record<TaskStatus, Sample[]> = {
+  backlog: [
+    { title: "Pesquisar atalhos de teclado" },
+    { title: "Ideias para o PWA", blockedReason: "Esperando a decisão sobre o PWA" }, // blocked
+  ],
+  todo: [
+    { title: "Escrever a página de login", priority: "high", dueInDays: 2 }, // due soon
+    { title: "Configurar o CI", dueInDays: 10 }, // off Hoje: due later
+  ],
+  in_progress: [{ title: "Modelar o banco", priority: "urgent" }], // in progress
+  review: [{ title: "Revisar o tema escuro", priority: "medium", dueInDays: -1 }], // overdue
+  done: [{ title: "Criar o projeto Next.js", dueInDays: -5 }], // off Hoje: done, even if late
+};
+
+/** An Inbox card the seed owns (the Inbox has no project to replace, so it goes by title). */
+export const SEED_INBOX_TITLE = "Exemplo: ideia solta na Inbox";
+
+function addDays(today: string, days: number) {
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 export const SEED_PROJECT_KEY = "EX";
 
-export async function seed(db: Database) {
+export async function seed(db: Database, { today = todayISO() }: { today?: string } = {}) {
   await db.transaction(async (tx) => {
     await tx.delete(schema.projects).where(eq(schema.projects.key, SEED_PROJECT_KEY));
+    await tx
+      .delete(schema.tasks)
+      .where(and(isNull(schema.tasks.projectId), eq(schema.tasks.title, SEED_INBOX_TITLE)));
     const project = await insertProject(tx, {
       key: SEED_PROJECT_KEY,
       name: "Exemplo",
@@ -52,6 +80,9 @@ export async function seed(db: Database) {
           number: number++,
           title: t.title,
           priority: t.priority ?? "none",
+          dueDate: t.dueInDays === undefined ? null : addDays(today, t.dueInDays),
+          blocked: !!t.blockedReason,
+          blockedReason: t.blockedReason ?? null,
           status: column.status,
           columnId: column.id,
           rank: ranks[i],
@@ -59,6 +90,10 @@ export async function seed(db: Database) {
         })),
       );
     }
+    await tx.insert(schema.tasks).values({
+      title: SEED_INBOX_TITLE,
+      inboxNumber: sql`nextval('${sql.raw(schema.inboxNumberSeq.seqName!)}')`,
+    });
     await tx
       .update(schema.projects)
       .set({ nextTaskNumber: number })
