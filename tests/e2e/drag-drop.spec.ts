@@ -39,6 +39,18 @@ async function press(page: Page, key: string, announced: RegExp) {
   await expect(page.locator('[id^="DndLiveRegion"]')).toHaveText(announced);
 }
 
+/** Card numbers in a status's column, by rank (what a reload will show). */
+async function orderOf(key: string, status: string) {
+  return withAppDb(async (db) => {
+    const { rows } = await db.query<{ number: number }>(
+      `select t.number from tasks t join projects p on p.id = t.project_id
+        where p.key = $1 and t.status = $2 order by t.rank collate "C"`,
+      [key, status],
+    );
+    return rows.map((r) => r.number);
+  });
+}
+
 async function statusOf(key: string, n: number) {
   return withAppDb(async (db) => {
     const { rows } = await db.query<{ status: string }>(
@@ -61,6 +73,7 @@ test("keyboard: pick up, move and drop without a mouse", async ({ page }) => {
   await press(page, "ArrowDown", /em A fazer, posição 2 de 2/);
   await press(page, "Space", /solto em A fazer, posição 2 de 2/);
   await expect(titlesIn(page, "A fazer")).toHaveText([/Segundo/, /Primeiro/]);
+  await expect.poll(() => orderOf(key, "todo")).toEqual([2, 1]); // saved before the reload below
 
   // To the next column: Space, ArrowRight, Space. The status follows the column.
   await cardLink(page, key, 2).focus();

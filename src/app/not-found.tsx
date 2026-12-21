@@ -10,7 +10,7 @@ export default function NotFound() {
     <main className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <h1 className="text-2xl font-semibold tracking-tight">Não encontrado</h1>
       <p className="text-muted-foreground">Essa página não existe ou foi removida.</p>
-      <Link href="/" className={buttonVariants({ variant: "outline" })}>
+      <Link href="/today" className={buttonVariants({ variant: "outline" })}>
         Voltar para Hoje
       </Link>
     </main>

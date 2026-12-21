@@ -4,8 +4,9 @@ import { Suspense } from "react";
 import { UserMenu } from "@/components/layout/user-menu";
 import { QuickCapture } from "@/components/tasks/quick-capture";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
-import { requireUser } from "@/server/auth";
-import { userServiceContext } from "@/server/auth/service-context";
+import { getCurrentUser, requireUser } from "@/server/auth";
+import { userActor } from "@/server/auth/actor";
+import { getDb } from "@/server/db/client";
 import { listProjects } from "@/server/services/projects";
 
 /** Renders its children only for João; anyone else is sent to /login. */
@@ -14,10 +15,14 @@ async function RequireUser({ children }: { children: React.ReactNode }) {
   return children;
 }
 
-/** Quick capture (`c`), with the active projects to pick from. */
+/**
+ * Quick capture (`c`), with the active projects to pick from. Without a session it renders
+ * nothing: `RequireUser` below is the one that redirects.
+ */
 async function Capture() {
-  const svc = await userServiceContext();
-  const projects = await listProjects(svc);
+  const user = await getCurrentUser();
+  if (!user) return null;
+  const projects = await listProjects({ db: getDb(), actor: userActor(user) });
   return <QuickCapture projects={projects.map(({ id, key, name }) => ({ id, key, name }))} />;
 }
 
@@ -26,10 +31,10 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
     <div className="flex flex-1 flex-col">
       <header className="flex items-center justify-between border-b px-6 py-2">
         <nav aria-label="Principal" className="flex items-center gap-5">
-          <Link href="/" className="font-semibold tracking-tight">
+          <Link href="/today" className="font-semibold tracking-tight">
             Doozy
           </Link>
-          <Link href="/" className="text-sm text-muted-foreground hover:text-foreground">
+          <Link href="/today" className="text-sm text-muted-foreground hover:text-foreground">
             Hoje
           </Link>
           <Link href="/inbox" className="text-sm text-muted-foreground hover:text-foreground">

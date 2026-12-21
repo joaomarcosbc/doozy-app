@@ -9,7 +9,7 @@ import { getAuth } from ".";
 export async function signInWithGithub() {
   const requestHeaders = await headers();
   const { url } = await getAuth().api.signInSocial({
-    body: { provider: "github", callbackURL: "/", errorCallbackURL: "/login" },
+    body: { provider: "github", callbackURL: "/today", errorCallbackURL: "/login" },
     headers: requestHeaders,
   });
   if (!url) redirect("/login?error=unavailable");

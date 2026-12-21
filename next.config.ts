@@ -14,6 +14,10 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // The home page is Hoje (PRD RF-12). A config redirect runs before any page renders.
+  async redirects() {
+    return [{ source: "/", destination: "/today", permanent: false }];
+  },
   async headers() {
     return [
       {
