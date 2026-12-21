@@ -1,0 +1,359 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  customType,
+  foreignKey,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgSequence,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+import {
+  ACTOR_TYPES,
+  BRAIN_SOURCES,
+  DEPENDENCY_SOURCES,
+  TASK_PRIORITIES,
+  TASK_SOURCES,
+  TASK_STATUSES,
+  TOKEN_SCOPES,
+} from "@/lib/domain";
+
+// PRD §6. Phase 2/3 tables (github_installations, task_links, plan_imports, questions, decisions,
+// suggestions, ai_runs, digests) are added by their own tasks.
+
+export const taskStatus = pgEnum("task_status", TASK_STATUSES);
+export const taskPriority = pgEnum("task_priority", TASK_PRIORITIES);
+export const actorType = pgEnum("actor_type", ACTOR_TYPES);
+export const tokenScope = pgEnum("token_scope", TOKEN_SCOPES);
+export const taskSource = pgEnum("task_source", TASK_SOURCES);
+export const dependencySource = pgEnum("dependency_source", DEPENDENCY_SOURCES);
+export const brainSource = pgEnum("brain_source", BRAIN_SOURCES);
+
+/** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
+export const inboxNumberSeq = pgSequence("inbox_number_seq");
+
+/**
+ * Fractional-index rank (PRD 5.2). Keys are compared byte by byte, so the column uses the "C"
+ * collation; a locale collation would order "Z" and "a" differently from the generator.
+ */
+const rankText = customType<{ data: string }>({
+  dataType: () => 'text COLLATE "C"',
+});
+
+const timestamps = {
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+};
+
+/** Optimistic concurrency (PRD 5.5): incremented on every update by the service layer. */
+const version = integer("version").notNull().default(1);
+
+const KEY_CHECK = (column: string) => sql.raw(`${column} ~ '^[A-Z]{2,6}$'`);
+
+export const users = pgTable("users", {
+  id: text("id").primaryKey(),
+  githubLogin: text("github_login").unique(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  avatarUrl: text("avatar_url"),
+  ...timestamps,
+});
+
+export const projects = pgTable(
+  "projects",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    key: text("key").notNull().unique(),
+    name: text("name").notNull(),
+    color: text("color"),
+    icon: text("icon"),
+    description: text("description"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    automationEnabled: boolean("automation_enabled").notNull().default(true),
+    aiEnabled: boolean("ai_enabled").notNull().default(false),
+    appRepo: text("app_repo"),
+    brainSource: brainSource("brain_source"),
+    brainRepo: text("brain_repo"),
+    planPath: text("plan_path"),
+    questionsPath: text("questions_path"),
+    decisionsPath: text("decisions_path"),
+    brainLocalPath: text("brain_local_path"),
+    nextTaskNumber: integer("next_task_number").notNull().default(1),
+    version,
+    ...timestamps,
+  },
+  () => [check("projects_key_format", KEY_CHECK("key"))],
+);
+
+/**
+ * Every key a project has had, **including the current one** (PRD 5.3: old keys keep resolving).
+ * The primary key makes keys unique across projects and history; the project service writes the
+ * current key here on create and rename, in the same transaction as `projects.key`.
+ */
+export const projectKeyAliases = pgTable(
+  "project_key_aliases",
+  {
+    key: text("key").primaryKey(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    check("project_key_aliases_key_format", KEY_CHECK("key")),
+    index("project_key_aliases_project_idx").on(t.projectId),
+  ],
+);
+
+export const columns = pgTable(
+  "columns",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: taskStatus("status").notNull(),
+    position: integer("position").notNull(),
+    version,
+    ...timestamps,
+  },
+  (t) => [
+    index("columns_project_position_idx").on(t.projectId, t.position),
+    // Target of the tasks (column_id, project_id) foreign key.
+    // Target of the tasks (column_id, project_id, status) foreign key. A table constraint, not an
+    // index, so it exists before drizzle-kit creates the foreign key.
+    unique("columns_id_project_status_unique").on(t.id, t.projectId, t.status),
+  ],
+);
+
+/** Plan phases (`FASE 0`) imported from the brain (phase 2). Read-only for users, so no `version`. */
+export const epics = pgTable(
+  "epics",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    planRef: text("plan_ref").notNull(),
+    title: text("title").notNull(),
+    position: integer("position").notNull(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("epics_project_plan_ref_idx").on(t.projectId, t.planRef)],
+);
+
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Null = Inbox. */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    number: integer("number"),
+    inboxNumber: integer("inbox_number"),
+    title: text("title").notNull(),
+    descriptionMd: text("description_md").notNull().default(""),
+    status: taskStatus("status").notNull().default("backlog"),
+    columnId: uuid("column_id"),
+    rank: rankText("rank"),
+    priority: taskPriority("priority").notNull().default("none"),
+    dueDate: date("due_date"),
+    blocked: boolean("blocked").notNull().default(false),
+    blockedReason: text("blocked_reason"),
+    epicId: uuid("epic_id").references(() => epics.id, { onDelete: "set null" }),
+    assigneeType: actorType("assignee_type"),
+    assigneeId: text("assignee_id"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    source: taskSource("source").notNull().default("manual"),
+    // Plan fields (phase 2). Null for manual tasks.
+    planRef: text("plan_ref"),
+    planPrompt: text("plan_prompt"),
+    planCriteria: jsonb("plan_criteria").$type<Array<{ text: string; done: boolean }>>(),
+    planPendencies: jsonb("plan_pendencies").$type<string[]>(),
+    planNotes: text("plan_notes"),
+    planDone: boolean("plan_done"),
+    planDoneAt: date("plan_done_at"),
+    planRemovedAt: timestamp("plan_removed_at", { withTimezone: true }),
+    version,
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("tasks_project_number_idx").on(t.projectId, t.number),
+    uniqueIndex("tasks_inbox_number_idx").on(t.inboxNumber),
+    uniqueIndex("tasks_project_plan_ref_idx")
+      .on(t.projectId, t.planRef)
+      .where(sql`${t.planRef} IS NOT NULL`),
+    index("tasks_column_rank_idx").on(t.columnId, t.rank),
+    // PRD 5.1: the column belongs to the task's project and the task's status is the column's.
+    // Deleting a non-empty column, or changing its status, is refused.
+    foreignKey({
+      name: "tasks_column_fk",
+      columns: [t.columnId, t.projectId, t.status],
+      foreignColumns: [columns.id, columns.projectId, columns.status],
+    }).onDelete("restrict"),
+    index("tasks_project_status_idx").on(t.projectId, t.status),
+    // A project task has a number, a column and a rank; an Inbox task has none of them.
+    check(
+      "tasks_project_or_inbox",
+      sql`(${t.projectId} IS NOT NULL AND ${t.number} IS NOT NULL AND ${t.columnId} IS NOT NULL AND ${t.rank} IS NOT NULL AND ${t.inboxNumber} IS NULL)
+       OR (${t.projectId} IS NULL AND ${t.number} IS NULL AND ${t.columnId} IS NULL AND ${t.inboxNumber} IS NOT NULL)`,
+    ),
+    // PRD 5.1: entering done sets completed_at, leaving it clears it.
+    check("tasks_completed_at_done", sql`(${t.status} = 'done') = (${t.completedAt} IS NOT NULL)`),
+    check("tasks_assignee_pair", sql`(${t.assigneeType} IS NULL) = (${t.assigneeId} IS NULL)`),
+  ],
+);
+
+export const taskDependencies = pgTable(
+  "task_dependencies",
+  {
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    dependsOnTaskId: uuid("depends_on_task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    source: dependencySource("source").notNull().default("manual"),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.dependsOnTaskId] }),
+    index("task_dependencies_depends_on_idx").on(t.dependsOnTaskId),
+    check("task_dependencies_not_self", sql`${t.taskId} <> ${t.dependsOnTaskId}`),
+  ],
+);
+
+export const checklistItems = pgTable(
+  "checklist_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    text: text("text").notNull(),
+    done: boolean("done").notNull().default(false),
+    position: integer("position").notNull(),
+    version,
+    ...timestamps,
+  },
+  (t) => [index("checklist_items_task_idx").on(t.taskId, t.position)],
+);
+
+export const labels = pgTable(
+  "labels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    color: text("color"),
+    version,
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("labels_project_name_idx").on(t.projectId, sql`lower(${t.name})`)],
+);
+
+export const taskLabels = pgTable(
+  "task_labels",
+  {
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    labelId: uuid("label_id")
+      .notNull()
+      .references(() => labels.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.labelId] }),
+    index("task_labels_label_idx").on(t.labelId),
+  ],
+);
+
+export const comments = pgTable(
+  "comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    bodyMd: text("body_md").notNull(),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id").notNull(),
+    /** Snapshot of the actor's display name (a token can be renamed or revoked later). */
+    actorName: text("actor_name").notNull(),
+    version,
+    createdAt: timestamps.createdAt,
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+  },
+  (t) => [index("comments_task_idx").on(t.taskId, t.createdAt)],
+);
+
+/** Every change, with who did it and before → after (RF-15). Written by the service layer. */
+export const activity = pgTable(
+  "activity",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id").notNull(),
+    actorName: text("actor_name").notNull(),
+    action: text("action").notNull(),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id"),
+    diff: jsonb("diff").$type<Record<string, unknown>>(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    index("activity_project_created_idx").on(t.projectId, t.createdAt),
+    index("activity_task_created_idx").on(t.taskId, t.createdAt),
+  ],
+);
+
+/** Agent tokens (PRD 5.4): only the SHA-256 hash is stored. */
+export const agentTokens = pgTable("agent_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  last4: text("last4").notNull(),
+  scope: tokenScope("scope").notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamps.createdAt,
+});
+
+/** `Idempotency-Key` replay store (PRD 5.5), kept 24 h. */
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    tokenId: uuid("token_id")
+      .notNull()
+      .references(() => agentTokens.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    statusCode: integer("status_code").notNull(),
+    response: jsonb("response").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    primaryKey({ columns: [t.tokenId, t.key] }),
+    index("idempotency_keys_created_idx").on(t.createdAt),
+  ],
+);

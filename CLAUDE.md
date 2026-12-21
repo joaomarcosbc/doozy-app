@@ -26,17 +26,22 @@ themselves when the folder doesn't exist (CI).
 
 Node 24 (`.nvmrc`, run `nvm use`), pnpm (version pinned in `packageManager`).
 
-| Command                                       | What it does                                                                                         |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                                    | Dev server on http://localhost:3000                                                                  |
-| `pnpm build` / `pnpm start`                   | Production build / serve it                                                                          |
-| `pnpm lint`                                   | ESLint (`eslint-config-next` + Prettier compat)                                                      |
-| `pnpm format` / `pnpm format:check`           | Prettier (with the Tailwind class sorter)                                                            |
-| `pnpm typecheck`                              | `next typegen && tsc --noEmit` (route types need `typegen` first)                                    |
-| `pnpm test`                                   | Vitest, all projects (unit; integration from T0.2)                                                   |
-| `pnpm test:watch`                             | Vitest in watch mode                                                                                 |
-| `pnpm test:e2e`                               | Playwright. Locally against `next dev` on port 3100; with `CI=1`, against `next build && next start` |
-| `pnpm db:generate` / `db:migrate` / `db:seed` | Drizzle migrations and seed (from T0.2)                                                              |
+| Command                                    | What it does                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                 | Dev server on http://localhost:3000                                                                  |
+| `pnpm build` / `pnpm start`                | Production build / serve it                                                                          |
+| `pnpm lint`                                | ESLint (`eslint-config-next` + Prettier compat)                                                      |
+| `pnpm format` / `pnpm format:check`        | Prettier (with the Tailwind class sorter)                                                            |
+| `pnpm typecheck`                           | `next typegen && tsc --noEmit` (route types need `typegen` first)                                    |
+| `pnpm test`                                | Vitest, all projects: unit and integration (integration needs `pnpm db:up`)                          |
+| `pnpm test:unit` / `pnpm test:integration` | One Vitest project                                                                                   |
+| `pnpm test:watch`                          | Vitest in watch mode                                                                                 |
+| `pnpm test:e2e`                            | Playwright. Locally against `next dev` on port 3100; with `CI=1`, against `next build && next start` |
+| `pnpm db:up`                               | Starts Postgres 17 (docker compose, `127.0.0.1:55432`)                                               |
+| `pnpm db:generate`                         | Generates a SQL migration in `drizzle/` from `src/server/db/schema.ts`                               |
+| `pnpm db:migrate`                          | Applies migrations (`src/server/db/migrate.ts`)                                                      |
+| `pnpm db:seed`                             | Replaces the example project `EX`                                                                    |
+| `pnpm db:studio`                           | Drizzle Studio                                                                                       |
 
 First E2E run on a machine: `pnpm exec playwright install chromium`.
 
@@ -73,6 +78,31 @@ packages/cli/              `doozy` CLI (phase 2)
 tests/                     unit/, integration/, e2e/, fixtures/ (synthetic only)
 drizzle/                   Generated SQL migrations
 ```
+
+## Database
+
+- Drizzle ORM 0.45 with `pg` (node-postgres) in every environment: Docker locally and in CI, Neon in
+  production (pooled `DATABASE_URL`; `attachDatabasePool` on Vercel). Same driver everywhere, TCP on Fluid
+  Compute, interactive transactions. See ADR-0006 in the brain.
+- Schema: `src/server/db/schema.ts`. Shared enums and constants: `src/lib/domain.ts`.
+- **Migrations are SQL files in `drizzle/`, generated and committed. Never `drizzle-kit push`.** Change the
+  schema, run `pnpm db:generate`, read the SQL, commit both. Don't edit an applied migration; add a new one.
+  After rebasing onto a branch that added a migration, regenerate yours: the migrator skips migrations whose
+  journal timestamp is older than the last applied one (`tests/unit/migrations.test.ts` checks the order).
+- `pnpm db:migrate` uses Drizzle's programmatic migrator under a Postgres advisory lock, over
+  `DATABASE_URL_UNPOOLED` when set. Not `drizzle-kit migrate`, which can fail silently.
+- Table constraints referenced by foreign keys must be `unique()` constraints, not `uniqueIndex()`:
+  drizzle-kit creates indexes after foreign keys.
+- `tasks.rank` is `text COLLATE "C"`: fractional-index keys compare byte-wise.
+- The DB enforces invariants where it can: key format; `(project_id, number)`; a task's
+  `(column_id, project_id, status)` must match its column (so moving a task updates column and status in
+  the same statement, and a non-empty column can't change status or be deleted); `completed_at` ⇔ `done`;
+  Inbox shape. Services still validate first and return domain errors.
+- `project_key_aliases` holds every key a project has had, including the current one; the project service
+  writes it with `projects.key` in the same transaction, which keeps keys unique across history.
+- `pnpm db:seed` only runs against a local host unless `ALLOW_SEED=1`.
+- Integration tests: call `setupTestDb()` at the top of the file to get a fresh, migrated database cloned
+  from a per-run template (`tests/helpers/global-setup.ts`). Concurrent runs don't interfere.
 
 ## Conventions
 

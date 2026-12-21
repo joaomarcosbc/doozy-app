@@ -1,0 +1,28 @@
+/** Fixed task statuses (PRD 5.1). Columns map to these; nothing decides by a column's name. */
+export const TASK_STATUSES = ["backlog", "todo", "in_progress", "review", "done"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+
+export const ACTOR_TYPES = ["user", "agent", "github", "system"] as const;
+export type ActorType = (typeof ACTOR_TYPES)[number];
+
+export const TOKEN_SCOPES = ["read", "write"] as const;
+export type TokenScope = (typeof TOKEN_SCOPES)[number];
+
+export const TASK_SOURCES = ["manual", "plan"] as const;
+export const DEPENDENCY_SOURCES = ["plan", "manual"] as const;
+export const BRAIN_SOURCES = ["github", "upload"] as const;
+
+/** Project key: 2–6 uppercase letters (RF-01). Mirrored by a CHECK constraint in the DB. */
+export const PROJECT_KEY_PATTERN = /^[A-Z]{2,6}$/;
+
+/** Default board for a new project (RF-03), in display order. */
+export const DEFAULT_COLUMNS: ReadonlyArray<{ name: string; status: TaskStatus }> = [
+  { name: "Backlog", status: "backlog" },
+  { name: "A fazer", status: "todo" },
+  { name: "Fazendo", status: "in_progress" },
+  { name: "Revisão", status: "review" },
+  { name: "Feito", status: "done" },
+];
