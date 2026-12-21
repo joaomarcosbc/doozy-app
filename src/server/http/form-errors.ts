@@ -25,6 +25,12 @@ export function toFormState(error: unknown): FormState {
     }
     case "conflict": {
       const reason = error.details.reason as string | undefined;
+      if (reason === "checklist_changed") {
+        return {
+          conflict: true,
+          message: "O checklist mudou em outro lugar. Recarregamos; confira e tente de novo.",
+        };
+      }
       if (reason && CONFLICT_REASON_MESSAGES[reason])
         return { message: CONFLICT_REASON_MESSAGES[reason] };
       const field = error.details.field as string | undefined;

@@ -44,8 +44,9 @@ export function useMutation() {
     startTransition(async () => {
       const next = await action();
       setResult(next);
-      if (next.conflict) router.refresh();
-      else if (next.ok) onDone?.();
+      if (next.ok) onDone?.();
+      // Stale data (a version conflict, or something deleted elsewhere): read it again.
+      else if (!next.fieldErrors) router.refresh();
     });
   return { pending, result, run };
 }
@@ -69,9 +70,12 @@ export function TaskPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const uid = useId();
 
-  // Escape closes the panel (unless a field or dialog is handling it).
   useEffect(() => {
     heading.current?.focus();
+  }, []);
+
+  // Escape closes the panel (unless a field or dialog is handling it).
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || confirmDelete) return;
       const target = e.target as HTMLElement;
@@ -132,7 +136,7 @@ export function TaskPanel({
           title={task.title}
           pending={pending}
           error={fieldError("title")}
-          onSave={(title) => save({ title })}
+          onSave={(title, done) => save({ title }, done)}
         />
 
         <dl className="grid grid-cols-[7rem_1fr] items-center gap-x-4 gap-y-3 text-sm">
@@ -183,19 +187,12 @@ export function TaskPanel({
             <Label htmlFor={`${uid}-due`}>Prazo</Label>
           </dt>
           <dd className="flex items-center gap-2">
-            <Input
+            <DueDateInput
               key={task.dueDate ?? ""}
               id={`${uid}-due`}
-              type="date"
-              className="w-44"
-              defaultValue={task.dueDate ?? ""}
-              disabled={pending}
-              aria-invalid={!!fieldError("dueDate")}
-              onChange={(e) => {
-                const value = e.target.value;
-                if (value === (task.dueDate ?? "")) return;
-                save({ dueDate: value || null });
-              }}
+              value={task.dueDate}
+              invalid={!!fieldError("dueDate")}
+              onSave={(dueDate) => save({ dueDate })}
             />
             {due !== null && due < 0 ? (
               <span className="text-xs font-medium text-destructive">Atrasado</span>
@@ -295,7 +292,7 @@ function TitleEditor({
   title: string;
   pending: boolean;
   error?: string;
-  onSave: (title: string) => void;
+  onSave: (title: string, done: () => void) => void;
 }) {
   const [editing, setEditing] = useState(false);
   if (!editing) {
@@ -321,8 +318,9 @@ function TitleEditor({
       onSubmit={(e) => {
         e.preventDefault();
         const value = new FormData(e.currentTarget).get("title") as string;
-        if (value.trim() && value.trim() !== title) onSave(value);
-        setEditing(false);
+        // Stays open until saved, so a refused title keeps the text and shows why.
+        if (value.trim() && value.trim() !== title) onSave(value, () => setEditing(false));
+        else setEditing(false);
       }}
     >
       <h2 id={id} className="sr-only">
@@ -392,7 +390,10 @@ function BlockedEditor({
       onSubmit={(e) => {
         e.preventDefault();
         const value = (new FormData(e.currentTarget).get("reason") as string).trim();
-        if (value) onSave(true, value);
+        if (value) {
+          onSave(true, value);
+          setAsking(false);
+        }
       }}
     >
       <Label htmlFor={`${uid}-reason`}>Por que está bloqueado?</Label>
@@ -420,5 +421,45 @@ function BlockedEditor({
         </Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * The due date, saved when the field is left (or on Enter), not on every change: while typing,
+ * the browser reports each partial date ("0002-12-21" after the first digit of the year).
+ */
+function DueDateInput({
+  id,
+  value,
+  invalid,
+  onSave,
+}: {
+  id: string;
+  value: string | null;
+  invalid: boolean;
+  onSave: (value: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(value ?? "");
+  const commit = () => {
+    // An incomplete date reads as "" (invalid); a cleared field is also "", but then valid.
+    if (draft === (value ?? "")) return;
+    onSave(draft || null);
+  };
+  return (
+    <Input
+      id={id}
+      type="date"
+      className="w-44"
+      value={draft}
+      aria-invalid={invalid}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={(e) => {
+        if (e.currentTarget.validity.badInput) return;
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.currentTarget.validity.badInput) commit();
+      }}
+    />
   );
 }

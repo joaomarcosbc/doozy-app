@@ -21,7 +21,7 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
   const svc = await userServiceContext();
   let task;
   try {
-    task = await getTask(svc, `${decodeURIComponent(key)}-${n}`);
+    task = await getTask(svc, `${safeDecode(key)}-${n}`);
   } catch (error) {
     if (error instanceof DomainError && error.code === "not_found") notFound();
     throw error;
@@ -41,4 +41,13 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
       today={todayISO()}
     />
   );
+}
+
+/** A malformed %-escape in the URL is a missing page, not a crash. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    notFound();
+  }
 }

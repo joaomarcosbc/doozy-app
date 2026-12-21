@@ -86,19 +86,14 @@ export async function deleteTaskAction(
   expectedVersion: number,
   projectKey: string,
 ): Promise<FormState> {
+  // Checked before deleting: where to go next must not fail after the card is gone.
+  const key = z.union([z.literal(""), z.string().regex(/^[A-Z]{2,6}$/)]).parse(projectKey);
   const svc = await userServiceContext();
   const result = await run(() =>
     deleteTask(svc, id.parse(taskId), { expectedVersion: version.parse(expectedVersion) }),
   );
   if (!result.ok) return result;
-  redirect(
-    `/projects/${encodeURIComponent(
-      z
-        .string()
-        .regex(/^[A-Z]{2,6}$/)
-        .parse(projectKey),
-    )}`,
-  );
+  redirect(key ? `/projects/${key}` : "/inbox");
 }
 
 export async function addChecklistItemAction(taskId: string, text: string): Promise<FormState> {

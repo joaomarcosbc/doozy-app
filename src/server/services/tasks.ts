@@ -29,7 +29,7 @@ import {
 import { firstColumnOf } from "./columns";
 import { withTransaction, type ServiceContext } from "./context";
 import { diffFields } from "./diff";
-import { notFound, validationFailed } from "./errors";
+import { conflict, notFound, validationFailed } from "./errors";
 import { findProject } from "./projects";
 import { parseInput } from "./validation";
 import { updateVersioned } from "./versioning";
@@ -143,7 +143,12 @@ async function setLabels(tx: Tx, task: Task, names: string[]) {
   if (names.length > 0) {
     await tx
       .insert(labels)
-      .values(names.map((name) => ({ projectId, name })))
+      // Sorted, so two writes creating the same new labels take their index locks in one order.
+      .values(
+        [...names]
+          .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+          .map((name) => ({ projectId, name })),
+      )
       .onConflictDoNothing();
   }
   const wanted = names.length
@@ -352,8 +357,11 @@ export async function updateTask(
       dueDate: patch.dueDate,
     };
 
+    // Checked only when the patch touches blocking, so a row blocked without a reason (seed, script)
+    // can still have its other fields edited.
+    const touchesBlock = patch.blocked !== undefined || patch.blockedReason !== undefined;
     const blocked = patch.blocked ?? found.blocked;
-    if (blocked) {
+    if (touchesBlock && blocked) {
       const reason = (
         patch.blockedReason !== undefined ? patch.blockedReason : found.blockedReason
       )?.trim();
@@ -364,7 +372,7 @@ export async function updateTask(
       }
       values.blocked = true;
       values.blockedReason = reason;
-    } else {
+    } else if (touchesBlock) {
       values.blocked = false;
       values.blockedReason = null;
     }
@@ -374,6 +382,13 @@ export async function updateTask(
     if (!inInbox && patch.status && patch.status !== found.status) {
       await shareProject(tx, found.projectId!);
       const target = await firstColumnOf(tx, found.projectId!, patch.status);
+      // Moves only share the project lock; this one serializes moves into the same column, so
+      // two of them can't both compute the same end rank.
+      await tx
+        .select({ id: columns.id })
+        .from(columns)
+        .where(eq(columns.id, target.id))
+        .for("no key update");
       const [current] = await tx
         .select({ name: columns.name })
         .from(columns)
@@ -605,15 +620,15 @@ export async function reorderChecklist(
       .where(eq(checklistItems.taskId, task.id))
       .orderBy(asc(checklistItems.position));
     const known = new Set(current.map((i) => i.id));
-    if (
-      itemIds.length !== current.length ||
-      new Set(itemIds).size !== itemIds.length ||
-      itemIds.some((id) => !known.has(id))
-    ) {
+    if (new Set(itemIds).size !== itemIds.length) {
       throw validationFailed(
         [{ path: ["itemIds"], message: "List every checklist item exactly once" }],
         "Invalid checklist order",
       );
+    }
+    if (itemIds.length !== current.length || itemIds.some((id) => !known.has(id))) {
+      // Another write added or removed an item since the caller read the list.
+      throw conflict("The checklist changed; read it again", { reason: "checklist_changed" });
     }
     if (itemIds.every((id, i) => current[i].id === id)) return current;
     for (const [position, id] of itemIds.entries()) {

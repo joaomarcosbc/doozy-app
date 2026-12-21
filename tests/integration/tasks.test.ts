@@ -282,6 +282,55 @@ describe("cards", () => {
     expect(column?.status).toBe(row.status);
   });
 
+  it("concurrent moves into the same column get distinct ranks", async () => {
+    const project = await createProject(svc(), { key: "RNK", name: "Ranks" });
+    for (let i = 0; i < 8; i++) await createTask(svc(), { project: "RNK", title: `t${i}` });
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) => updateTask(svc(), `RNK-${i + 1}`, { status: "review" })),
+    );
+    const rows = await testDb.db.select().from(tasks).where(eq(tasks.projectId, project.id));
+    expect(rows.every((r) => r.status === "review")).toBe(true);
+    expect(new Set(rows.map((r) => r.rank)).size).toBe(8);
+  });
+
+  it("concurrent writes creating the same new labels in opposite order both succeed", async () => {
+    await createProject(svc(), { key: "LBO", name: "Label order" });
+    await createTask(svc(), { project: "LBO", title: "a" });
+    await createTask(svc(), { project: "LBO", title: "b" });
+    const names = Array.from({ length: 20 }, (_, i) => `l${i}`);
+    await Promise.all([
+      updateTask(svc(), "LBO-1", { labels: names }),
+      updateTask(svc(), "LBO-2", { labels: [...names].reverse() }),
+    ]);
+    expect((await getTask(svc(), "LBO-1")).labels).toHaveLength(20);
+    expect((await getTask(svc(), "LBO-2")).labels).toHaveLength(20);
+  });
+
+  it("edits a card blocked without a reason (seed, script) without asking for one", async () => {
+    await createProject(svc(), { key: "BNR", name: "Blocked no reason" });
+    const card = await createTask(svc(), { project: "BNR", title: "x" });
+    await testDb.db.update(tasks).set({ blocked: true }).where(eq(tasks.id, card.id));
+    expect(await updateTask(svc(), "BNR-1", { title: "y2" })).toMatchObject({ blocked: true });
+    await expectDomainError(updateTask(svc(), "BNR-1", { blocked: true }), "validation_failed");
+  });
+
+  it("reordering a checklist that changed elsewhere is a conflict", async () => {
+    await createProject(svc(), { key: "CKC", name: "Checklist conflict" });
+    await createTask(svc(), { project: "CKC", title: "x" });
+    const a = await addChecklistItem(svc(), "CKC-1", { text: "a" });
+    const b = await addChecklistItem(svc(), "CKC-1", { text: "b" });
+    await addChecklistItem(svc(), "CKC-1", { text: "c" }); // another tab
+    const error = await expectDomainError(
+      reorderChecklist(svc(), "CKC-1", { itemIds: [b.id, a.id] }),
+      "conflict",
+    );
+    expect(error.details.reason).toBe("checklist_changed");
+    await expectDomainError(
+      reorderChecklist(svc(), "CKC-1", { itemIds: [a.id, a.id, b.id] }),
+      "validation_failed",
+    );
+  });
+
   it("a read token can read cards but not write them", async () => {
     await createProject(svc(), { key: "RDO", name: "Read only" });
     await createTask(svc(), { project: "RDO", title: "x" });

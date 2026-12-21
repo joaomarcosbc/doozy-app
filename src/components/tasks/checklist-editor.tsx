@@ -63,7 +63,7 @@ export function ChecklistEditor({ taskId, items }: { taskId: string; items: Chec
                 className="flex-1"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const text = (new FormData(e.currentTarget).get("text") as string).trim();
+                  const text = String(new FormData(e.currentTarget).get("text") ?? "").trim();
                   if (text && text !== item.text) {
                     run(() => updateChecklistItemAction(item.id, item.version, { text }));
                   }
