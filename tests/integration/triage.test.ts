@@ -63,8 +63,7 @@ describe("triage", () => {
       .where(and(eq(activity.taskId, loose.id), eq(activity.action, "task.triaged")));
     expect(entry.diff).toEqual({
       ref: { from: inboxRef(loose), to: "TRI-2" },
-      project: { from: null, to: "TRI" },
-      status: { from: "backlog", to: "backlog" },
+      project: { from: null, to: "TRI" }, // status stays backlog: not repeated
     });
     expect(entry.projectId).toBe(project.id);
   });

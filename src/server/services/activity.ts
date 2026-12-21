@@ -6,10 +6,9 @@ import { listActivityInput, type ListActivityInput } from "@/lib/schemas/comment
 import { activity, projects, tasks } from "@/server/db/schema";
 
 import type { ServiceContext } from "./context";
-import { validationFailed } from "./errors";
+import { notFound, validationFailed } from "./errors";
 import { findProject } from "./projects";
 import { findTask, formatTaskRef } from "./tasks";
-import { notFound } from "./errors";
 import { parseInput } from "./validation";
 
 export type ActivityItem = {
@@ -40,7 +39,10 @@ function decodeCursor(cursor: string): { at: string; id: string } {
   const valid =
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(at ?? "") &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? "");
-  if (!valid) throw validationFailed([{ path: ["cursor"], message: "Invalid cursor" }]);
+  // A real instant too (the pattern lets "2026-13-45" through; Postgres would refuse it).
+  const ms = valid ? Date.parse(`${at!.slice(0, 23)}Z`) : NaN;
+  const real = !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 23) === at!.slice(0, 23);
+  if (!real) throw validationFailed([{ path: ["cursor"], message: "Invalid cursor" }]);
   return { at: at!, id: id! };
 }
 

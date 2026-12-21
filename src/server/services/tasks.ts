@@ -22,6 +22,7 @@ import {
 } from "@/lib/schemas/task";
 import type { DbOrTx, Tx } from "@/server/db/client";
 import {
+  activity,
   checklistItems,
   columns,
   inboxNumberSeq,
@@ -34,7 +35,7 @@ import {
 
 import { firstColumnOf } from "./columns";
 import { withTransaction, type ServiceContext } from "./context";
-import { diffFields } from "./diff";
+import { clipText, diffFields } from "./diff";
 import { conflict, notFound, validationFailed } from "./errors";
 import { findProject } from "./projects";
 import { parseInput } from "./validation";
@@ -415,7 +416,10 @@ export async function updateTask(
     const labelsBefore = patch.labels ? await labelNamesOf(tx, found.id) : [];
     const labelsChanged = !!patch.labels && !sameNames(labelsBefore, patch.labels);
     // Labels live in another table; touching the row makes the change bump the card's version.
-    if (labelsChanged) values.updatedAt = new Date();
+    // Strictly later than the stored one, or a write in the same millisecond would look like no change.
+    if (labelsChanged) {
+      values.updatedAt = new Date(Math.max(Date.now(), found.updatedAt.getTime() + 1));
+    }
 
     const { before, after, changed } = await updateVersioned(tx, tasks, found.id, values, {
       entity: "task",
@@ -426,7 +430,10 @@ export async function updateTask(
 
     const diff: Record<string, unknown> = diffFields(before, after, TRACKED);
     if (before.descriptionMd !== after.descriptionMd) {
-      diff.description = { from: before.descriptionMd, to: after.descriptionMd };
+      diff.description = {
+        from: clipText(before.descriptionMd),
+        to: clipText(after.descriptionMd),
+      };
     }
     if (fromColumn !== undefined) diff.column = { from: fromColumn, to: toColumn };
     if (labelsChanged) diff.labels = { from: labelsBefore, to: await labelNamesOf(tx, after.id) };
@@ -662,9 +669,16 @@ export async function triageTask(
       diff: {
         ref: { from: formatTaskRef(found, null), to: formatTaskRef(after, project.key) },
         project: { from: null, to: project.key },
-        status: { from: found.status, to: after.status },
+        ...(found.status !== after.status
+          ? { status: { from: found.status, to: after.status } }
+          : {}),
       },
     });
+    // What happened in the Inbox (capture, edits, comments) now belongs to the project's feed.
+    await tx
+      .update(activity)
+      .set({ projectId: project.id })
+      .where(and(eq(activity.taskId, after.id), isNull(activity.projectId)));
     return after;
   });
 }

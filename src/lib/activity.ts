@@ -74,6 +74,7 @@ function changeLine(field: string, value: unknown, today?: string): ChangeLine |
     from: formatValue(field, value.from, today),
     to: formatValue(field, value.to, today),
   };
+  if (line.from === line.to) return null; // "status: Backlog → Backlog" says nothing
   if (LONG.has(field)) line.long = true;
   return line;
 }

@@ -28,6 +28,7 @@ import {
   removeChecklistItem,
   reorderChecklist,
   triageTask,
+  triageTasks,
   unarchiveTask,
   updateChecklistItem,
   updateTask,
@@ -103,6 +104,10 @@ describe("comments (RF-09)", () => {
       ["comment.deleted", "João"],
     ]);
     expect(comments[2].diff).toEqual({ body: { from: "feito pelo agente", to: "corrigido" } });
+    // A deleted comment's text leaves the history too; the entries stay.
+    expect(comments[0].diff).toBeNull();
+    expect(comments[3].diff).toBeNull();
+    expect(describeActivity(comments[0]).summary).toBe("comentou");
   });
 
   it("rejects empty bodies and missing cards or comments", async () => {
@@ -114,6 +119,25 @@ describe("comments (RF-09)", () => {
       updateComment(svc(), "00000000-0000-4000-8000-000000000000", { bodyMd: "oi" }),
       "not_found",
     );
+    await expectDomainError(deleteComment(svc(), "nao-e-uuid"), "not_found");
+  });
+
+  it("commenting while the card is deleted never deadlocks", async () => {
+    await createProject(svc(), { key: "CMC", name: "Corrida" });
+    for (let i = 0; i < 15; i++) {
+      const task = await createTask(svc(), { project: "CMC", title: `t${i}` });
+      const c = await addComment(svc(ORCA), task.id, { bodyMd: "antes" });
+      const results = await Promise.allSettled([
+        updateComment(svc(ORCA), c.id, { bodyMd: "durante" }),
+        deleteTask(svc(), task.id),
+        addComment(svc(ORCA), task.id, { bodyMd: "junto" }),
+      ]);
+      // Each one either happened or found the card gone: a domain error, never a deadlock.
+      for (const r of results) {
+        if (r.status === "rejected") expect(r.reason).toBeInstanceOf(DomainError);
+      }
+      expect(results[1].status).toBe("fulfilled");
+    }
   });
 });
 
@@ -174,6 +198,7 @@ describe("history (RF-15)", () => {
       "checklist.removed",
       "task.archived",
       "task.unarchived",
+      "task.created", // in the Inbox, then triaged into the project
       "task.triaged",
       "task.created",
       "task.deleted",
@@ -221,9 +246,18 @@ describe("history (RF-15)", () => {
       ["task.updated", "orca"],
       ["task.triaged", "João"],
     ]);
-    expect(describeActivity(items[0]).summary).toBe(
-      `triou: INBOX-${captured.inboxNumber} virou HSB-1`,
-    );
+    expect(describeActivity(items[0])).toEqual({
+      summary: `triou: INBOX-${captured.inboxNumber} virou HSB-1`,
+      changes: [{ field: "projeto", from: "vazio", to: "HSB" }],
+    });
+    // The Inbox part of its story moves to the project's feed with it.
+    const feed = await listProjectActivity(svc(), "HSB");
+    expect(feed.items.map((i) => i.action).reverse()).toEqual([
+      "project.created",
+      "task.created",
+      "task.updated",
+      "task.triaged",
+    ]);
   });
 
   it("pages newest first with a cursor, without gaps or repeats", async () => {
@@ -245,6 +279,33 @@ describe("history (RF-15)", () => {
       listProjectActivity(svc(), "HSC", { cursor: "lixo" }),
       "validation_failed",
     );
+    const impossible = Buffer.from(
+      "2026-13-45T99:99:99.000000Z|00000000-0000-4000-8000-000000000000",
+    ).toString("base64url");
+    await expectDomainError(
+      listProjectActivity(svc(), "HSC", { cursor: impossible }),
+      "validation_failed",
+    );
     await expectDomainError(listProjectActivity(svc(), "NOPE"), "not_found");
+  });
+
+  it("pages entries written in one transaction (same timestamp) without gaps or repeats", async () => {
+    await createProject(svc(), { key: "HSD", name: "Lote" });
+    const inbox = [];
+    for (let i = 0; i < 7; i++) inbox.push(await createTask(svc(), { title: `lote ${i}` }));
+    await triageTasks(svc(), { tasks: inbox.map((t) => t.id), project: "HSD" });
+    const all = (await listProjectActivity(svc(), "HSD", { limit: 100 })).items;
+    const triaged = all.filter((i) => i.action === "task.triaged");
+    expect(triaged).toHaveLength(7);
+    expect(new Set(triaged.map((i) => new Date(i.createdAt).getTime())).size).toBe(1);
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await listProjectActivity(svc(), "HSD", { limit: 2, cursor });
+      seen.push(...page.items.map((i) => i.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen).toEqual(all.map((i) => i.id));
   });
 });
