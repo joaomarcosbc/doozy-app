@@ -2,6 +2,8 @@ import type { Database, DbOrTx, Tx } from "@/server/db/client";
 import { activity } from "@/server/db/schema";
 import type { Actor } from "@/server/auth/actor";
 
+import { requireWrite } from "./access";
+
 /**
  * What every service call needs: a database (or an open transaction) and who is acting.
  * Built once per request. Inside withTransaction, `ctx.svc` carries the transaction, so a service
@@ -35,11 +37,14 @@ export type TxContext = {
  * throws, nothing is kept (RF-15, project-context "Uma camada de serviços").
  * Called with a context that already holds a transaction, it opens a savepoint inside it instead
  * of a second connection, so nested service calls share one transaction.
+ * Every transaction is a write, so a `read` token is refused here (`forbidden`) before anything
+ * runs (PRD 5.4). Reads don't open transactions.
  */
 export async function withTransaction<T>(
   { db, actor }: ServiceContext,
   fn: (ctx: TxContext) => Promise<T>,
 ): Promise<T> {
+  requireWrite({ actor });
   // Database and Tx both expose transaction(); on a Tx, Drizzle opens a savepoint.
   return (db as Database).transaction(async (tx) => {
     const record = async (entry: ActivityEntry) => {

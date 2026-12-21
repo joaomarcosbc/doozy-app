@@ -11,7 +11,7 @@ import { setupTestDb } from "../helpers/db";
 
 const testDb = setupTestDb();
 const JOAO: Actor = { type: "user", id: "u-joao", name: "João" };
-const AGENT: Actor = { type: "agent", id: "t-1", name: "Claude Code — notebook" };
+const AGENT: Actor = { type: "agent", id: "t-1", name: "Claude Code — notebook", scope: "write" };
 const svc = (actor: Actor = JOAO): ServiceContext => ({ db: testDb.db, actor });
 
 async function activityCount() {

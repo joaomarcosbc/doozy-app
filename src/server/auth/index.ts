@@ -5,10 +5,12 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 
 import { getDb } from "@/server/db/client";
+import { unauthorized } from "@/server/services/errors";
 
-import { userActor, type Actor } from "./actor";
+import type { Actor } from "./actor";
 import { isAllowedGithubLogin } from "./allowlist";
 import { createAuth, type Auth } from "./auth";
+import { actorFromHeaders } from "./request-actor";
 
 let instance: Auth | undefined;
 
@@ -88,10 +90,19 @@ export async function requireUser(): Promise<CurrentUser> {
 }
 
 /**
- * The Actor for the current request: João's session for now; agent tokens join in T1.9.
- * Null when the request is anonymous.
+ * The Actor for the current request: an agent token (`Authorization: Bearer dz_…`) or João's
+ * session. Null when the request is anonymous or its token is unknown or revoked (→ 401).
+ * Deduplicated per request; never cached across requests, so revoking a token is immediate.
  */
-export async function getActor(): Promise<Actor | null> {
-  const user = await getCurrentUser();
-  return user ? userActor(user) : null;
+export const getActor = cache(async (): Promise<Actor | null> => {
+  // Read the request before the database (Cache Components; see getCurrentUser).
+  const requestHeaders = await headers();
+  return actorFromHeaders(requestHeaders, { db: getDb, sessionUser: getCurrentUser });
+});
+
+/** Like getActor, but throws `unauthorized` (401 through toErrorResponse) when there is none. */
+export async function requireActor(): Promise<Actor> {
+  const actor = await getActor();
+  if (!actor) throw unauthorized();
+  return actor;
 }
