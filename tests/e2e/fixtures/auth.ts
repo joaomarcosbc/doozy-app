@@ -56,6 +56,17 @@ async function createSession(): Promise<string> {
   }
 }
 
+/** Runs `fn` with a client on the app's (local, guarded) database, for assertions. */
+export async function withAppDb<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: DATABASE_URL });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end();
+  }
+}
+
 /** `test` whose page is signed in as João. */
 export const test = base.extend({
   // Playwright's fixture callback is conventionally `use`; renamed so React's hook lint leaves it be.

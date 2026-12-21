@@ -1,6 +1,7 @@
-import { LogOut } from "lucide-react";
+import { KeyRound, LogOut } from "lucide-react";
+import Link from "next/link";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { getCurrentUser } from "@/server/auth";
 import { signOut } from "@/server/auth/actions";
 
@@ -14,6 +15,10 @@ export async function UserMenu() {
         <img src={user.avatarUrl} alt="" className="size-6 rounded-full" />
       ) : null}
       <span className="hidden text-sm sm:inline">{user.name}</span>
+      <Link href="/settings/tokens" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+        <KeyRound aria-hidden />
+        Tokens
+      </Link>
       <form action={signOut}>
         <Button type="submit" variant="ghost" size="sm">
           <LogOut aria-hidden />

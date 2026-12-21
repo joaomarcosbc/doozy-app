@@ -38,8 +38,8 @@ describe("allowlist", () => {
 describe("actor", () => {
   it("labels actors as in the PRD history", () => {
     expect(actorLabel(userActor({ id: "u1", name: "João" }))).toBe("user");
-    expect(actorLabel({ type: "agent", id: "t1", name: "Claude Code — notebook" })).toBe(
-      "agent:Claude Code — notebook",
-    );
+    expect(
+      actorLabel({ type: "agent", id: "t1", name: "Claude Code — notebook", scope: "read" }),
+    ).toBe("agent:Claude Code — notebook");
   });
 });

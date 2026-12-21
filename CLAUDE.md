@@ -123,7 +123,18 @@ drizzle/                   Generated SQL migrations
   excluded, routes authenticate themselves). The `(app)` layout validates the session in `<Suspense>`.
 - Cache Components: read the request (`await headers()`) **before** touching the DB or `getAuth()`, so
   prerendering never opens a connection.
-- `Actor` (`src/server/auth/actor.ts`): `{ type: 'user' | 'agent' | 'github' | 'system', id, name }`.
+- `Actor` (`src/server/auth/actor.ts`): `{ type: 'user' | 'agent' | 'github' | 'system', id, name }`;
+  agents also carry `scope` (`read` | `write`).
+- Agent tokens (PRD 5.4, T1.9): `dz_` + 32 random bytes in base62 (`src/server/auth/agent-token.ts`).
+  `agent_tokens` keeps only the SHA-256 and the last 4 characters; the value is returned once by
+  `createAgentToken` and shown once on `/settings/tokens`. `getActor()` reads `Authorization` first:
+  `Bearer dz_…` → `authenticateAgentToken` → `{ type: 'agent', id, name, scope }`; any other or
+  revoked credential → `null` (401), never a fallback to the cookie. Every request looks the token up
+  again, so revoking is immediate. `last_used_at` is written at most once per minute. `requireActor()`
+  throws `unauthorized` for routes. Token management (create, list, revoke) is user-only.
+- E2E signed in: import `test` from `tests/e2e/fixtures/auth.ts`. It writes a session row into the local
+  database (refuses a remote one) and signs the cookie with `BETTER_AUTH_SECRET` from the env or
+  `.env.local`. Use role locators (`getByRole`): Next keeps visited pages mounted but hidden.
 - Tests: `tests/integration/auth.test.ts` runs the real OAuth callback against a fake GitHub (`fetch` stub).
 - Local dev: `.env.local` needs `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` and a dev OAuth App's
   `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (callback `http://localhost:3000/api/auth/callback/github`).
@@ -175,6 +186,9 @@ Rules:
 - **Every write goes through `withTransaction(svc, fn)` and calls `record()`** for each change. If `fn`
   throws, the change and its activity are both rolled back. Activity `diff` is before → after
   (`diffFields`) for updates, a small snapshot for creations.
+- **Scopes** (`src/server/services/access.ts`): `withTransaction` calls `requireWrite(svc)` first, so a
+  `read` token can't write anything (`forbidden`, 403). Actions only João's session may do (deleting a
+  project, managing tokens) call `requireUserActor(svc)` at the top of the service.
 - Validate with the shared zod schemas in `src/lib/schemas/` (`parseInput`), never trust the caller.
 - Editable rows have `version`; update them with `updateVersioned()`, which locks the row, checks
   `expectedVersion` and bumps it. A mismatch throws `version_conflict` carrying the current row.
