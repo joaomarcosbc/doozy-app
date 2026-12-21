@@ -163,3 +163,31 @@ test("an Inbox card's panel moves it to a project and opens it there", async ({ 
   await expect(page).toHaveURL(`/projects/${key}/tasks/1`);
   await expect(page.getByRole("complementary").getByRole("heading", { name: title })).toBeVisible();
 });
+
+test("c during a keyboard drag belongs to the drag, not the capture", async ({ page }) => {
+  const key = await createProject(page);
+  await page.getByRole("button", { name: "Adicionar cartão em A fazer" }).click();
+  const input = page.getByRole("textbox", { name: "Título do novo cartão em A fazer" });
+  await input.fill("Arrastando");
+  await input.press("Enter");
+  await input.press("Escape");
+  await page.getByRole("link", { name: new RegExp(`^${key}-1:`) }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator('[id^="DndLiveRegion"]')).toHaveText(/^[A-Z]+-\d+ em A fazer/);
+  await page.keyboard.press("c");
+  await expect(capture(page)).toBeHidden();
+  await page.keyboard.press("Escape");
+});
+
+test("the capture starts in the Inbox even after one into a project", async ({ page }) => {
+  const key = await createProject(page);
+  await openCapture(page);
+  await capture(page).getByRole("textbox", { name: "Título" }).fill(unique("no projeto"));
+  await capture(page)
+    .getByRole("combobox", { name: "Projeto" })
+    .selectOption({ label: `${key} · Inbox ${key}` });
+  await capture(page).getByRole("textbox", { name: "Título" }).press("Enter");
+  await expect(capture(page)).toBeHidden();
+  await openCapture(page);
+  await expect(capture(page).getByRole("combobox", { name: "Projeto" })).toHaveValue("");
+});

@@ -19,13 +19,18 @@ import { Label } from "@/components/ui/label";
 
 export type CaptureProject = { id: string; key: string; name: string };
 
-/** Typing in a field, or another dialog or menu is open: `c` is just a letter there. */
+/**
+ * `c` is just a letter here: typing in a field, a card being dragged with the keyboard (dnd-kit
+ * listens on the whole document), or another dialog or menu open on screen. Pages Next keeps
+ * mounted but hidden don't count.
+ */
 function isBusy(target: EventTarget | null) {
-  const el = target as HTMLElement | null;
-  if (el?.closest("input, textarea, select, [contenteditable=''], [contenteditable=true]")) {
-    return true;
-  }
-  return !!document.querySelector("[role=dialog], [role=alertdialog], [role=menu]");
+  const el = target instanceof HTMLElement ? target : null;
+  if (el && (el.isContentEditable || el.closest("input, textarea, select"))) return true;
+  const open = document.querySelectorAll(
+    "[role=dialog], [role=alertdialog], [role=menu], [data-dragging]",
+  );
+  return [...open].some((node) => node.checkVisibility());
 }
 
 /**
@@ -44,13 +49,19 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
   const [pending, setPending] = useState(false);
   const title = useRef<HTMLInputElement>(null);
 
+  // Every capture starts empty and in the Inbox (the spec's default), whatever the last one used.
+  const start = () => {
+    setResult({});
+    setProjectId("");
+    setOpen(true);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "c" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-      if (e.defaultPrevented || isBusy(e.target)) return;
+      if (e.defaultPrevented || e.isComposing || isBusy(e.target)) return;
       e.preventDefault(); // the "c" isn't typed into the title
-      setResult({});
-      setOpen(true);
+      start();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -65,7 +76,12 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
 
   const submit = (andOpen: boolean) => {
     const value = title.current?.value ?? "";
-    if (!value.trim() || pending) return;
+    if (pending) return;
+    if (!value.trim()) {
+      setResult({ fieldErrors: { title: "Informe um título" } });
+      title.current?.focus();
+      return;
+    }
     setPending(true);
     quickCaptureAction(value, projectId || null)
       .then((next) => {
@@ -83,15 +99,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
 
   return (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-keyshortcuts="c"
-        onClick={() => {
-          setResult({});
-          setOpen(true);
-        }}
-      >
+      <Button variant="ghost" size="sm" aria-keyshortcuts="c" onClick={start}>
         <Plus aria-hidden />
         Capturar
         <kbd className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
@@ -126,7 +134,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 autoComplete="off"
                 aria-invalid={!!error}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && e.shiftKey) {
+                  if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     submit(true);
                   }
@@ -141,7 +149,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 onChange={(e) => setProjectId(e.target.value)}
                 className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm dark:bg-input/30"
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     submit(e.shiftKey);
                   }

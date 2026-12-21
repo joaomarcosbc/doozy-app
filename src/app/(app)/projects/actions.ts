@@ -47,7 +47,7 @@ export async function createProjectAction(
   } catch (error) {
     return { ...toFormState(error), values };
   }
-  revalidatePath("/projects", "layout");
+  revalidatePath("/", "layout"); // projects show in the header capture and the Inbox too
   redirect(`/projects/${key}`);
 }
 
@@ -72,7 +72,7 @@ export async function updateProjectAction(
   } catch (error) {
     return { ...toFormState(error), values };
   }
-  revalidatePath("/projects", "layout");
+  revalidatePath("/", "layout"); // projects show in the header capture and the Inbox too
   // The URL carries the key; after a rename, move to the new one.
   redirect(`/projects/${key}/settings?saved=1`);
 }
@@ -92,6 +92,6 @@ export async function setProjectArchivedAction(
   } catch (error) {
     return toFormState(error);
   }
-  revalidatePath("/projects", "layout");
+  revalidatePath("/", "layout"); // projects show in the header capture and the Inbox too
   return { ok: true, message: archive ? "Projeto arquivado." : "Projeto desarquivado." };
 }

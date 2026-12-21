@@ -258,7 +258,13 @@ export function BoardColumns({
           },
         }}
       >
-        <ol ref={root} aria-label="Quadro" className="flex gap-3">
+        {/* `data-dragging` tells global shortcuts (quick capture) that keys belong to the drag. */}
+        <ol
+          ref={root}
+          aria-label="Quadro"
+          data-dragging={activeId ? "" : undefined}
+          className="flex gap-3"
+        >
           {columns.map((column) => (
             <BoardColumn
               key={column.id}

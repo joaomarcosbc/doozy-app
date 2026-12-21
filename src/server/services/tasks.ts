@@ -199,13 +199,18 @@ export async function createTask(svc: ServiceContext, input: CreateTaskInput): P
     let task: Task;
     let projectKey: string | null = null;
     if (data.project) {
-      const project = await findProject(tx, data.project);
-      if (!project) throw notFound("project", data.project);
-      const [{ next }] = await tx
+      const found = await findProject(tx, data.project);
+      if (!found) throw notFound("project", data.project);
+      const [project] = await tx
         .update(projects)
         .set({ nextTaskNumber: sql`${projects.nextTaskNumber} + 1` })
-        .where(eq(projects.id, project.id))
-        .returning({ next: projects.nextTaskNumber });
+        .where(eq(projects.id, found.id))
+        .returning();
+      // An archived project takes no new cards (checked on the row the increment locked).
+      if (project.archivedAt) {
+        throw conflict("The project is archived", { reason: "project_archived" });
+      }
+      const next = project.nextTaskNumber;
       projectKey = project.key;
 
       let column: typeof columns.$inferSelect | undefined;
@@ -603,16 +608,27 @@ export async function triageTask(
     if (found.projectId !== null) {
       throw conflict("The card is not in the Inbox", { reason: "not_in_inbox" });
     }
-    const project = await findProject(tx, projectRef);
-    if (!project) throw notFound("project", projectRef);
+    if (found.archivedAt) {
+      throw conflict("The card is archived; unarchive it first", { reason: "task_archived" });
+    }
+    const resolved = await findProject(tx, projectRef);
+    if (!resolved) throw notFound("project", projectRef);
+    // Taking the number locks the project; its key and archived state are checked on that row,
+    // as they are once the lock is granted.
+    const [project] = await tx
+      .update(projects)
+      .set({ nextTaskNumber: sql`${projects.nextTaskNumber} + 1` })
+      .where(eq(projects.id, resolved.id))
+      .returning({
+        id: projects.id,
+        key: projects.key,
+        archivedAt: projects.archivedAt,
+        next: projects.nextTaskNumber,
+      });
     if (project.archivedAt) {
       throw conflict("The project is archived", { reason: "project_archived" });
     }
-    const [{ next }] = await tx
-      .update(projects)
-      .set({ nextTaskNumber: sql`${projects.nextTaskNumber} + 1` })
-      .where(eq(projects.id, project.id))
-      .returning({ next: projects.nextTaskNumber });
+    const next = project.next;
     const column = await firstColumnOf(tx, project.id, "backlog");
     await tx
       .select({ id: columns.id })
@@ -655,12 +671,22 @@ export async function triageTask(
 export async function triageTasks(svc: ServiceContext, input: TriageTasksInput): Promise<Task[]> {
   const data = parseInput(triageTasksInput, input);
   return withTransaction(svc, async ({ tx, svc: txSvc }) => {
-    const found = await Promise.all(data.tasks.map((ref) => requireTask(tx, ref)));
+    // One lookup at a time: a transaction has a single connection.
+    const found: Task[] = [];
+    for (const ref of data.tasks) found.push(await requireTask(tx, ref));
     const unique = [...new Map(found.map((t) => [t.id, t])).values()];
     // Numbered in Inbox order; the card locks are taken in id order first (no deadlocks).
-    for (const task of [...unique].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-      await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id)).for("update");
-    }
+    await tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        inArray(
+          tasks.id,
+          unique.map((t) => t.id),
+        ),
+      )
+      .orderBy(asc(tasks.id))
+      .for("update");
     const ordered = [...unique].sort((a, b) => (a.inboxNumber ?? 0) - (b.inboxNumber ?? 0));
     const triaged: Task[] = [];
     for (const task of ordered) {

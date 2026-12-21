@@ -90,6 +90,15 @@ describe("triage", () => {
     );
     expect(error.details.reason).toBe("project_archived");
     expect((await getTask(svc(), loose.id)).projectId).toBeNull();
+    // Nor can a card be created there.
+    await expectDomainError(createTask(svc(), { project: "TRC", title: "z" }), "conflict");
+    // An archived Inbox card isn't triaged (it isn't in the list either).
+    await archiveTask(svc(), loose.id);
+    const archivedError = await expectDomainError(
+      triageTask(svc(), loose.id, { project: "TRB" }),
+      "conflict",
+    );
+    expect(archivedError.details.reason).toBe("task_archived");
   });
 
   it("triages in batch, numbered in Inbox order, all or nothing", async () => {

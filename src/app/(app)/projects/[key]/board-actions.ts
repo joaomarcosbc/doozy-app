@@ -16,7 +16,7 @@ import {
 // PT-BR feedback; the board re-renders with the new state.
 
 function done(message?: string): FormState {
-  revalidatePath("/projects", "layout");
+  revalidatePath("/", "layout");
   return { ok: true, message };
 }
 

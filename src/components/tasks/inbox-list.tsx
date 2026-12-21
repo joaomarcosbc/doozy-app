@@ -3,7 +3,7 @@
 import { Ban, CalendarDays } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition } from "react";
+import { useEffect, useId, useState, useTransition } from "react";
 
 import { triageTaskAction, triageTasksAction } from "@/app/(app)/task-actions";
 import type { CaptureProject } from "@/components/tasks/quick-capture";
@@ -66,6 +66,12 @@ export function InboxList({
   const [perCard, setPerCard] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
   const [pending, startTransition] = useTransition();
+  // The list stays mounted when you leave: an old confirmation shouldn't greet you on return.
+  useEffect(() => {
+    if (!message || message.error) return;
+    const timer = setTimeout(() => setMessage(undefined), 6000);
+    return () => clearTimeout(timer);
+  }, [message]);
 
   // Selection only of cards still listed (others were triaged meanwhile).
   const visible = new Set(items.map((i) => i.id));
