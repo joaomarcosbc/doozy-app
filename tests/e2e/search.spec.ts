@@ -61,6 +61,18 @@ test("`/` with KEY-N in any case goes straight to the card", async ({ page }) =>
   await expect(page).toHaveURL(`/projects/${key}/tasks/2`);
 });
 
+test("Enter right after typing KEY-N waits for that card instead of the search page", async ({
+  page,
+}) => {
+  const key = await createProject(page, "Rapido");
+  await addCard(page, "Backlog", "Único");
+
+  const palette = await openPalette(page);
+  await palette.fill(`${key}-1`);
+  await palette.press("Enter"); // before the debounced search has answered
+  await expect(page).toHaveURL(`/projects/${key}/tasks/1`);
+});
+
 test("the search page filters by status and keeps the filters in the URL", async ({ page }) => {
   const key = await createProject(page, "Filtros");
   const word = key.toLowerCase();

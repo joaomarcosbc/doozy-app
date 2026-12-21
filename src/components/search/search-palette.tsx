@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { searchAction } from "@/app/(app)/search-actions";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { isComposing } from "@/lib/keyboard";
 import { STATUS_LABELS } from "@/lib/labels";
 import type { SearchResult } from "@/server/services/search";
 
@@ -33,6 +34,14 @@ export function SearchPalette({
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Only the latest request's answer is shown; slower, older ones are dropped.
   const seq = useRef(0);
+  const inFlight = useRef<{ id: number; request: Promise<SearchResult[] | null> }>(undefined);
+  const list = useRef<HTMLUListElement>(null);
+
+  // The picked option stays in view while moving with the arrows.
+  useEffect(() => {
+    if (active < 0) return;
+    list.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -61,19 +70,27 @@ export function SearchPalette({
       setActive(-1);
       return;
     }
-    timer.current = setTimeout(() => {
-      searchAction(value)
-        .then((found) => {
-          if (id !== seq.current) return;
+    timer.current = setTimeout(() => void run(value, id), DEBOUNCE_MS);
+  };
+
+  /** Runs the search; the answer is shown only if no newer one was asked for. Null on failure. */
+  const run = (value: string, id: number): Promise<SearchResult[] | null> => {
+    const request = searchAction(value)
+      .then((found) => {
+        if (id === seq.current) {
           setResults(found);
           setSearched(value);
           setFailed(false);
           setActive(found.length > 0 ? 0 : -1);
-        })
-        .catch(() => {
-          if (id === seq.current) setFailed(true);
-        });
-    }, DEBOUNCE_MS);
+        }
+        return found;
+      })
+      .catch(() => {
+        if (id === seq.current) setFailed(true);
+        return null;
+      });
+    inFlight.current = { id, request };
+    return request;
   };
 
   const go = (href: string) => {
@@ -83,7 +100,7 @@ export function SearchPalette({
   const allResults = () => go(`/search?${new URLSearchParams({ q: query.trim() })}`);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (isComposing(e.nativeEvent)) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (results.length === 0) return;
@@ -92,9 +109,18 @@ export function SearchPalette({
     } else if (e.key === "Enter") {
       e.preventDefault();
       const picked = results[active];
-      // A result shown for an older query isn't what Enter means.
-      if (picked && searched === query) go(picked.href);
-      else if (query.trim()) allResults();
+      if (picked && searched === query) return go(picked.href);
+      if (!query.trim()) return;
+      // Enter right after typing (`sca-42` ⏎): wait for this query's own answer and open its exact
+      // card, rather than act on what an older query found.
+      clearTimeout(timer.current);
+      const id = seq.current;
+      const answer = inFlight.current?.id === id ? inFlight.current.request : run(query, id);
+      void answer.then((found) => {
+        if (id !== seq.current || found === null) return;
+        if (found[0]?.exact) go(found[0].href);
+        else allResults();
+      });
     }
   };
 
@@ -130,6 +156,7 @@ export function SearchPalette({
           className="h-12 w-full rounded-t-xl border-b bg-transparent px-4 text-base outline-none placeholder:text-muted-foreground"
         />
         <ul
+          ref={list}
           id={listId}
           role="listbox"
           aria-label="Resultados"
@@ -167,7 +194,9 @@ export function SearchPalette({
               ? "Não foi possível buscar. Confira a conexão."
               : query.trim() && !stale && results.length === 0
                 ? "Nada encontrado."
-                : "↑↓ escolhe · Enter abre · Esc fecha"}
+                : query.trim() && !stale
+                  ? `${results.length} ${results.length === 1 ? "resultado" : "resultados"} · ↑↓ escolhe · Enter abre`
+                  : "↑↓ escolhe · Enter abre · Esc fecha"}
           </span>
           {query.trim() ? (
             <button type="button" className="underline" onClick={allResults}>

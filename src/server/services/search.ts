@@ -74,7 +74,7 @@ export async function searchTasks(
   if (data.archived === "exclude") filters.push(isNull(tasks.archivedAt));
   if (data.archived === "only") filters.push(isNotNull(tasks.archivedAt));
 
-  // `ABC-42`, `inbox-7`: that card, first, whatever the filters say.
+  // `ABC-42`, `inbox-7`: that card first, if it passes the filters.
   let exact: Awaited<ReturnType<typeof findTask>>;
   if (parseTaskRef(data.q)?.kind !== "id" && parseTaskRef(data.q)) {
     exact = await findTask(db, data.q);
@@ -152,9 +152,11 @@ export async function searchTasks(
       })
       .from(tasks)
       .leftJoin(projects, eq(projects.id, tasks.projectId))
-      .where(eq(tasks.id, exact.id));
-    all.unshift({ ...row, exact: true });
-    if (all.length > data.limit) all.pop();
+      .where(and(eq(tasks.id, exact.id), ...filters));
+    if (row) {
+      all.unshift({ ...row, exact: true });
+      if (all.length > data.limit) all.pop();
+    }
   }
   if (all.length === 0) return [];
 

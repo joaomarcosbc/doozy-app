@@ -56,6 +56,17 @@ describe("search", () => {
     await updateProject(svc(), "SCA", { key: "SCB" });
     const [renamed] = await searchTasks(svc(), { q: "sca-42" });
     expect(renamed).toMatchObject({ ref: "SCB-42", exact: true });
+    // The exact card obeys the filters too.
+    expect((await searchTasks(svc(), { q: "sca-42", status: "done" })).some((r) => r.exact)).toBe(
+      false,
+    );
+    expect(await searchTasks(svc(), { q: "sca-42", archived: "only" })).toEqual([]);
+    const [filtered] = await searchTasks(svc(), {
+      q: "sca-42",
+      project: "SCB",
+      archived: "exclude",
+    });
+    expect(filtered).toMatchObject({ ref: "SCB-42", exact: true });
 
     const loose = await createTask(svc(), { title: "solto na inbox" });
     const [inbox] = await searchTasks(svc(), { q: `inbox-${loose.inboxNumber}` });

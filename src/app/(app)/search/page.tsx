@@ -58,7 +58,13 @@ async function Results({ searchParams }: { searchParams: Promise<Params> }) {
   ]);
   const results = parsed.success ? await searchTasks(svc, parsed.data) : [];
   const filtered =
-    parsed.success && (raw.q || raw.project || raw.status || raw.priority || raw.label);
+    parsed.success &&
+    (raw.q ||
+      raw.project ||
+      raw.status ||
+      raw.priority ||
+      raw.label ||
+      parsed.data.archived !== "include");
 
   return (
     <>

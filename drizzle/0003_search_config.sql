@@ -1,6 +1,7 @@
 -- Search (T1.7, PRD RF-13): Portuguese full-text search that ignores accents, so "migracao"
 -- finds "Migração". `doozy_pt` is the built-in `portuguese` configuration with `unaccent` before
--- the stemmer. Generated columns in the next migration use it.
+-- the stemmer. The generated `search_vector` columns below use it; they're not in the Drizzle
+-- schema (see CLAUDE.md, Database).
 CREATE EXTENSION IF NOT EXISTS unaccent;--> statement-breakpoint
 DO $$
 BEGIN

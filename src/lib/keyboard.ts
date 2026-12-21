@@ -13,9 +13,14 @@ export function keyboardIsBusy(target: EventTarget | null): boolean {
   return [...open].some((node) => node.checkVisibility());
 }
 
+/** Composing text (IME). Safari fires the committing keydown with `isComposing` false, keyCode 229. */
+export function isComposing(e: KeyboardEvent): boolean {
+  return e.isComposing || e.keyCode === 229;
+}
+
 /** A plain key press a shortcut may take: no Ctrl/⌘/Alt, not repeating, not composing (IME). */
 export function isPlainKey(e: KeyboardEvent): boolean {
   return (
-    !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.isComposing && !e.defaultPrevented
+    !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !isComposing(e) && !e.defaultPrevented
   );
 }

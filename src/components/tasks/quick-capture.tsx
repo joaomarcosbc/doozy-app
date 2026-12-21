@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { isPlainKey, keyboardIsBusy } from "@/lib/keyboard";
+import { isComposing, isPlainKey, keyboardIsBusy } from "@/lib/keyboard";
 
 export type CaptureProject = { id: string; key: string; name: string };
 
@@ -120,7 +120,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 autoComplete="off"
                 aria-invalid={!!error}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && e.shiftKey && !isComposing(e.nativeEvent)) {
                     e.preventDefault();
                     submit(true);
                   }
@@ -135,7 +135,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 onChange={(e) => setProjectId(e.target.value)}
                 className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm dark:bg-input/30"
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !isComposing(e.nativeEvent)) {
                     e.preventDefault();
                     submit(e.shiftKey);
                   }
