@@ -8,9 +8,9 @@ import { getDb } from "@/server/db/client";
 import { unauthorized } from "@/server/services/errors";
 
 import type { Actor } from "./actor";
-import { isAllowedGithubLogin } from "./allowlist";
 import { createAuth, type Auth } from "./auth";
 import { actorFromHeaders } from "./request-actor";
+import { isStillAllowed } from "./still-allowed";
 
 let instance: Auth | undefined;
 
@@ -73,7 +73,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   if (!session) return null;
   const { user } = session;
   // Sessions outlive allowlist changes; re-check on every request.
-  if (!isAllowedGithubLogin(user.githubLogin)) return null;
+  if (!(await isStillAllowed(getDb(), user))) return null;
   return {
     id: user.id,
     name: user.name,
