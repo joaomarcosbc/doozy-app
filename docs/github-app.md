@@ -1,0 +1,81 @@
+# GitHub App
+
+Doozy reads GitHub through **one GitHub App** (ADR-0003 in the brain), installed on João's account. It only
+reads: brains (plan, questions, decisions) and code repos (branches, PRs, CI). It writes nothing to GitHub.
+
+## 1. Create the App (once)
+
+GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**
+(<https://github.com/settings/apps/new>). Fill in:
+
+| Field                                                  | Value                                                                                                                                                                         |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub App name                                        | `Doozy (joaomarcosbc)` (any unique name; it becomes the slug)                                                                                                                 |
+| Homepage URL                                           | `https://doozy.joaomarcos.dev`                                                                                                                                                |
+| Callback URL                                           | leave empty                                                                                                                                                                   |
+| Request user authorization (OAuth) during installation | off                                                                                                                                                                           |
+| Setup URL                                              | `https://doozy.joaomarcos.dev/api/github/setup`                                                                                                                               |
+| Redirect on update                                     | **on** (changing the repos also comes back to Doozy)                                                                                                                          |
+| Webhook → Active                                       | **on**                                                                                                                                                                        |
+| Webhook URL                                            | `https://doozy.joaomarcos.dev/api/github/webhook`                                                                                                                             |
+| Webhook secret                                         | a new random value: `openssl rand -hex 32` (keep it for step 2)                                                                                                               |
+| Repository permissions                                 | **Contents: Read-only**, **Metadata: Read-only** (mandatory), **Pull requests: Read-only**, **Checks: Read-only**, **Commit statuses: Read-only**. Everything else: No access |
+| Organization and account permissions                   | none                                                                                                                                                                          |
+| Subscribe to events                                    | **Push**, **Pull request**, **Check suite**, **Check run**                                                                                                                    |
+| Where can this GitHub App be installed?                | **Only on this account**                                                                                                                                                      |
+
+`installation` and `installation_repositories` events reach every App without subscribing.
+
+Click **Create GitHub App**. On the App's page:
+
+- **App ID**: shown under "About".
+- **Slug**: the last part of the App's public link (`https://github.com/apps/<slug>`).
+- **Private keys → Generate a private key**: downloads a `.pem` file.
+
+## 2. Give the values to Vercel
+
+Project `doozy-app` on Vercel → **Settings → Environment Variables**, environment **Production** only
+(webhooks always go to the production URL). Mark the key and the secret as **Sensitive**.
+
+| Variable                    | Value                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `GITHUB_APP_ID`             | the App ID                                                                           |
+| `GITHUB_APP_SLUG`           | the slug                                                                             |
+| `GITHUB_APP_PRIVATE_KEY`    | the whole content of the `.pem`, line breaks included (GitHub's PKCS#1 format works) |
+| `GITHUB_APP_WEBHOOK_SECRET` | the webhook secret from step 1                                                       |
+
+For the key, open the `.pem` in a text editor, copy everything (from `-----BEGIN` to the last `-----`)
+and paste it as the value.
+
+Then **redeploy production** (Deployments → the latest → Redeploy): environment changes only apply to new
+deployments. Delete the `.pem` afterwards, or keep it in a password manager; a lost key is replaced by
+generating a new one on the App's page.
+
+## 3. Install
+
+Open <https://doozy.joaomarcos.dev/settings/github> → **Instalar** → choose the account →
+**All repositories** (P13: read-only, and new repos come in on their own) → **Install**.
+
+GitHub sends you back to `/api/github/setup`, which reads the installation from the API and opens
+`/settings/github` with the list of repositories. Later changes arrive by webhook; **Atualizar lista**
+fetches them again.
+
+## Checking
+
+- `/settings/github` lists the repositories.
+- On the App's page, **Advanced → Recent Deliveries**: deliveries answered `200` (redeliver any that failed). A `401` means the webhook
+  secret on Vercel differs from the App's; a `503` means `GITHUB_APP_WEBHOOK_SECRET` is not set.
+
+## How it works
+
+- `POST /api/github/webhook` checks `X-Hub-Signature-256` (HMAC of the raw body with the webhook secret)
+  before anything else; a missing or wrong signature gets `401` and changes nothing.
+- Each `X-GitHub-Delivery` is processed once: its row in `github_deliveries` is written in the same
+  transaction as its effects, so a redelivery of a processed delivery is acknowledged and skipped, and a
+  delivery that failed leaves nothing behind. **GitHub does not retry failed deliveries**: redeliver them
+  from **Advanced → Recent Deliveries → Redeliver** (an automatic redelivery job comes before T2.8).
+  Rows are kept 30 days.
+- `installation` and `installation_repositories` keep `github_installations` up to date. `push`,
+  `pull_request`, `check_suite` and `check_run` are only recorded until their handlers arrive (T2.4, T2.8).
+- `/api/github/setup` and **Atualizar lista** list the installations and their repositories with the App's
+  key (`@octokit/app`) and replace what is stored.

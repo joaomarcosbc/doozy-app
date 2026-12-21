@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   customType,
@@ -29,8 +30,8 @@ import {
   TOKEN_SCOPES,
 } from "@/lib/domain";
 
-// PRD §6. Phase 2/3 tables (github_installations, task_links, plan_imports, questions, decisions,
-// suggestions, ai_runs, digests) are added by their own tasks.
+// PRD §6. Phase 2/3 tables (task_links, plan_imports, questions, decisions, suggestions, ai_runs,
+// digests) are added by their own tasks.
 
 export const taskStatus = pgEnum("task_status", TASK_STATUSES);
 export const taskPriority = pgEnum("task_priority", TASK_PRIORITIES);
@@ -430,4 +431,39 @@ export const idempotencyKeys = pgTable(
     primaryKey({ columns: [t.tokenId, t.key] }),
     index("idempotency_keys_created_idx").on(t.createdAt),
   ],
+);
+
+/** A repository the GitHub App can read, as stored in `github_installations.repos`. */
+export type GitHubRepo = { id: number; fullName: string; private: boolean; defaultBranch?: string };
+
+/**
+ * GitHub App installations (T2.1, ADR-0003): one per account the App is installed on, with the
+ * repositories it can read. Written from the `installation*` webhooks and by a sync from the API.
+ */
+export const githubInstallations = pgTable("github_installations", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  installationId: bigint("installation_id", { mode: "number" }).notNull().unique(),
+  accountLogin: text("account_login").notNull(),
+  accountType: text("account_type").notNull(),
+  /** `all` or `selected` (GitHub's `repository_selection`). */
+  repositorySelection: text("repository_selection").notNull(),
+  repos: jsonb("repos").$type<GitHubRepo[]>().notNull().default([]),
+  suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+  ...timestamps,
+});
+
+/**
+ * Webhook deliveries already processed, by `X-GitHub-Delivery` (PRD §7: idempotent webhooks).
+ * Written in the same transaction as the delivery's effects; rows older than 30 days are pruned.
+ */
+export const githubDeliveries = pgTable(
+  "github_deliveries",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    event: text("event").notNull(),
+    action: text("action"),
+    installationId: bigint("installation_id", { mode: "number" }),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("github_deliveries_received_idx").on(t.receivedAt)],
 );
