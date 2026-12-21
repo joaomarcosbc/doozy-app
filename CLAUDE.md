@@ -132,8 +132,9 @@ drizzle/                   Generated SQL migrations
   revoked credential → `null` (401), never a fallback to the cookie. Every request looks the token up
   again, so revoking is immediate. `last_used_at` is written at most once per minute. `requireActor()`
   throws `unauthorized` for routes. Token management (create, list, revoke) is user-only.
-- E2E signed in: `tests/e2e/helpers/session.ts` writes a session row and signs the cookie with
-  `BETTER_AUTH_SECRET` (tests skip without it; CI sets it).
+- E2E signed in: import `test` from `tests/e2e/fixtures/auth.ts`. It writes a session row into the local
+  database (refuses a remote one) and signs the cookie with `BETTER_AUTH_SECRET` from the env or
+  `.env.local`. Use role locators (`getByRole`): Next keeps visited pages mounted but hidden.
 - Tests: `tests/integration/auth.test.ts` runs the real OAuth callback against a fake GitHub (`fetch` stub).
 - Local dev: `.env.local` needs `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` and a dev OAuth App's
   `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (callback `http://localhost:3000/api/auth/callback/github`).

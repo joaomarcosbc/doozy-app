@@ -1,13 +1,8 @@
 import { createHash } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, withAppDb } from "./fixtures/auth";
 
-import { SESSION_SECRET, signIn, withAppDb } from "./helpers/session";
-
-test.skip(!SESSION_SECRET, "needs BETTER_AUTH_SECRET (and the server's DATABASE_URL)");
-
-test("create a token, see it once, copy it, and revoke it", async ({ page, context, baseURL }) => {
-  const signOut = await signIn(context, baseURL!);
+test("create a token, see it once, copy it, and revoke it", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const name = `E2E ${Date.now()}`;
 
@@ -17,8 +12,8 @@ test("create a token, see it once, copy it, and revoke it", async ({ page, conte
     await expect(page).toHaveURL(/\/settings\/tokens$/);
     await expect(page).toHaveTitle("Tokens de agente · Doozy");
 
-    await page.getByLabel("Nome").fill(name);
-    await page.getByLabel("Leitura e escrita").check();
+    await page.getByRole("textbox", { name: "Nome" }).fill(name);
+    await page.getByRole("radio", { name: "Leitura e escrita" }).check();
     await page.getByRole("button", { name: "Criar token" }).click();
 
     const shown = page.getByTestId("new-token-value");
@@ -58,16 +53,17 @@ test("create a token, see it once, copy it, and revoke it", async ({ page, conte
     );
     expect(revoked.rows[0].revoked_at).not.toBeNull();
   } finally {
-    await signOut();
+    await withAppDb((db) =>
+      db.query("UPDATE agent_tokens SET revoked_at = now() WHERE name = $1", [name]),
+    );
   }
 });
 
-test("dismissing the confirmation keeps the token", async ({ page, context, baseURL }) => {
-  const signOut = await signIn(context, baseURL!);
+test("dismissing the confirmation keeps the token", async ({ page }) => {
   const name = `E2E keep ${Date.now()}`;
   try {
     await page.goto("/settings/tokens");
-    await page.getByLabel("Nome").fill(name);
+    await page.getByRole("textbox", { name: "Nome" }).fill(name);
     await page.getByRole("button", { name: "Criar token" }).click();
     await expect(page.getByTestId("new-token-value")).toBeVisible();
     const row = page.getByRole("row").filter({ hasText: name });
@@ -81,6 +77,5 @@ test("dismissing the confirmation keeps the token", async ({ page, context, base
     await withAppDb((db) =>
       db.query("UPDATE agent_tokens SET revoked_at = now() WHERE name = $1", [name]),
     );
-    await signOut();
   }
 });
