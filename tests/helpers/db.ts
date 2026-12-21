@@ -47,7 +47,12 @@ export function setupTestDb() {
     handle.url = urlFor(name);
     const { db, pool } = createDb(handle.url);
     handle.db = db;
-    close = () => pool.end();
+    close = () => {
+      // DROP … WITH (FORCE) below ends any connection a test left checked out; that "terminating
+      // connection" error is expected here and must not surface as an unhandled error.
+      pool.on("error", () => {});
+      return pool.end();
+    };
   });
 
   afterAll(async () => {
