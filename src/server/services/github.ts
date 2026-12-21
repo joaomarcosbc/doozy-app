@@ -1,4 +1,4 @@
-import { asc, eq, lt, sql } from "drizzle-orm";
+import { asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Tx } from "@/server/db/client";
@@ -280,4 +280,26 @@ function fromPayload(i: z.output<typeof installationPayload>): Omit<Installation
 
 function toRepo(r: z.output<typeof repoPayload>): GitHubRepo {
   return { id: r.id, fullName: r.full_name, private: r.private ?? true };
+}
+
+/**
+ * Every repository the App can read now, keyed by lowercase `owner/name` (GitHub names are
+ * case-insensitive). Suspended installations can't read anything, so they're left out.
+ */
+export async function listInstalledRepos(
+  svc: ServiceContext,
+): Promise<Map<string, GitHubRepo & { installationId: number }>> {
+  const rows = await svc.db
+    .select()
+    .from(githubInstallations)
+    .where(isNull(githubInstallations.suspendedAt))
+    .orderBy(asc(githubInstallations.createdAt));
+  const repos = new Map<string, GitHubRepo & { installationId: number }>();
+  for (const row of rows) {
+    for (const repo of row.repos) {
+      const key = repo.fullName.toLowerCase();
+      if (!repos.has(key)) repos.set(key, { ...repo, installationId: row.installationId });
+    }
+  }
+  return repos;
 }

@@ -36,7 +36,7 @@ test("rename the key, then the old key still opens the project", async ({ page }
 
   await page.getByRole("link", { name: "Configurações" }).click();
   await page.getByRole("textbox", { name: "Chave" }).fill(newKey);
-  await page.getByRole("button", { name: "Salvar" }).click();
+  await page.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(page).toHaveURL(`/projects/${newKey}/settings?saved=1`);
 
   await page.goto(`/projects/${key}`);
@@ -75,4 +75,45 @@ test("a taken key shows an error and keeps what was typed", async ({ page }) => 
   }
   await expect(page.getByText("Essa chave já está em uso")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Nome" })).toHaveValue(`Segundo ${key}`);
+});
+
+test("link a brain: defaults fill the paths, errors keep the form, saving shows the result", async ({
+  page,
+}) => {
+  const key = uniqueKey();
+  await page.goto("/projects/new");
+  await page.getByRole("textbox", { name: "Nome" }).fill(`Vínculo ${key}`);
+  await page.getByRole("textbox", { name: "Chave" }).fill(key);
+  await page.getByRole("button", { name: "Criar projeto" }).click();
+  await expect(page).toHaveURL(`/projects/${key}`);
+
+  await page.goto(`/projects/${key}/settings`);
+  const link = page.getByRole("region", { name: "Repositórios e brain" });
+  await expect(link.getByRole("textbox", { name: "Plano de implementação" })).toHaveValue(
+    "produto/Plano-Implementacao.md",
+  );
+  await expect(link.getByRole("textbox", { name: "Decisões" })).toHaveValue("decisoes.md");
+
+  // GitHub source without a repo: the field says so, and what was typed stays.
+  await link.getByRole("combobox", { name: "Fonte do brain" }).selectOption("github");
+  await link.getByRole("textbox", { name: "Perguntas" }).fill("");
+  await link.getByRole("button", { name: "Salvar vínculo" }).click();
+  await expect(link.getByText("Escolha o repo do brain")).toBeVisible();
+  await expect(link.getByRole("textbox", { name: "Perguntas" })).toHaveValue("");
+
+  await link.getByRole("combobox", { name: "Fonte do brain" }).selectOption("upload");
+  await link.getByRole("textbox", { name: "Caminho local do brain" }).fill("~/dev/exemplo/brain");
+  await link.getByRole("checkbox", { name: /Automação de PR/ }).uncheck();
+  await link.getByRole("button", { name: "Salvar vínculo" }).click();
+  await expect(page).toHaveURL(`/projects/${key}/settings?saved=link`);
+  await expect(link.getByText("Vínculo salvo.")).toBeVisible();
+
+  // After saving, an empty questions path stays empty (not refilled with the default).
+  await page.reload();
+  await expect(link.getByRole("combobox", { name: "Fonte do brain" })).toHaveValue("upload");
+  await expect(link.getByRole("textbox", { name: "Perguntas" })).toHaveValue("");
+  await expect(link.getByRole("checkbox", { name: /Automação de PR/ })).not.toBeChecked();
+
+  await page.goto(`/projects/${key}/activity`);
+  await expect(page.getByText("fonte do brain").first()).toBeVisible();
 });

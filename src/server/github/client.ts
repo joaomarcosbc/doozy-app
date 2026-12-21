@@ -5,12 +5,17 @@ import { App } from "@octokit/app";
 import type { GitHubRepo } from "@/server/db/schema";
 import type { InstallationSnapshot } from "@/server/services/github";
 
-import type { GitHubAppCredentials } from "./config";
+import { githubAppCredentials, type GitHubAppCredentials } from "./config";
 
 /** The GitHub API calls the App makes. An interface so tests can stub it. */
 export interface GitHubAppClient {
   /** Every installation of the App, with the repositories each can read. */
   listInstallations(): Promise<InstallationSnapshot[]>;
+  /**
+   * Whether `path` is a file on the repo's default branch. `false` for a missing file or a folder;
+   * other failures (credentials, rate limit, GitHub down) throw.
+   */
+  fileExists(installationId: number, fullName: string, path: string): Promise<boolean>;
 }
 
 export function createGitHubAppClient({
@@ -50,5 +55,29 @@ export function createGitHubAppClient({
       }
       return snapshots;
     },
+    async fileExists(installationId, fullName, path) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      try {
+        // No `ref`: the contents API reads the default branch. The `object` media type answers
+        // with metadata only, whatever the file's size.
+        const { data } = await octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
+          owner,
+          repo,
+          path,
+          headers: { accept: "application/vnd.github.object+json" },
+        });
+        return (data as { type?: string }).type === "file";
+      } catch (error) {
+        if ((error as { status?: number }).status === 404) return false;
+        throw error;
+      }
+    },
   };
+}
+
+/** The App's client from the server's env, or `null` when the App isn't configured. */
+export function githubClientFromEnv(): GitHubAppClient | null {
+  const credentials = githubAppCredentials();
+  return credentials ? createGitHubAppClient(credentials) : null;
 }

@@ -55,6 +55,7 @@ for (const theme of ["light", "dark"] as const) {
         `/projects/${key}/tasks/1`,
         (p) => p.getByRole("complementary").getByRole("heading", { name: "Cartão de exemplo" }),
       ],
+      [`/projects/${key}/settings`, (p) => p.getByRole("button", { name: "Salvar vínculo" })],
       [`/projects/${key}/activity`, (p) => p.getByText(`criou ${key}-1`).first()],
       ["/search?q=exemplo", (p) => p.getByRole("link", { name: /Cartão de exemplo/ }).first()],
       ["/settings/tokens", (p) => p.getByRole("heading", { name: "Tokens", level: 1 })],

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { PROJECT_KEY_PATTERN } from "@/lib/domain";
+import { BRAIN_SOURCES, PROJECT_KEY_PATTERN } from "@/lib/domain";
 
 /** Shared by forms, the API and MCP (ADR-0005: one schema, many entry points). */
 export const projectKey = z
@@ -42,3 +42,57 @@ export const listProjectsInput = z
   .strict()
   .default({ archived: false });
 export type ListProjectsInput = z.input<typeof listProjectsInput>;
+
+/** `owner/name`, as GitHub spells it. */
+const repoName = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/, "Repo no formato dono/nome");
+
+/** A file inside the brain: relative to its root, forward slashes, no `..`. */
+const brainPath = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .refine(
+    (p) =>
+      !p.startsWith("/") &&
+      !p.includes("\\") &&
+      !p.split("/").some((part) => part === ".." || part === "." || part === ""),
+    "Caminho relativo à raiz do brain (ex.: produto/Plano.md), sem .. nem / no começo",
+  );
+
+/**
+ * The project's link to its repos and brain (PRD RF-21, 5.8). Sent whole: every field, every time.
+ * Paths are kept even without a brain source, so switching the source off and on keeps them.
+ */
+export const projectLinkInput = z
+  .object({
+    appRepo: repoName.nullable(),
+    brainSource: z.enum(BRAIN_SOURCES).nullable(),
+    brainRepo: repoName.nullable(),
+    planPath: brainPath.nullable(),
+    questionsPath: brainPath.nullable(),
+    decisionsPath: brainPath.nullable(),
+    /** On João's machine (for the CLI and prompts, PRD 5.13): free text, `~` allowed. */
+    brainLocalPath: z.string().trim().min(1).max(500).nullable(),
+    automationEnabled: z.boolean(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.brainSource === "github" && !v.brainRepo) {
+      ctx.addIssue({ code: "custom", path: ["brainRepo"], message: "Escolha o repo do brain" });
+    }
+    if (v.brainSource !== "github" && v.brainRepo) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["brainRepo"],
+        message: "Repo do brain só vale com a fonte GitHub",
+      });
+    }
+    if (v.brainSource && !v.planPath) {
+      ctx.addIssue({ code: "custom", path: ["planPath"], message: "Informe o caminho do plano" });
+    }
+  });
+export type ProjectLinkInput = z.input<typeof projectLinkInput>;
