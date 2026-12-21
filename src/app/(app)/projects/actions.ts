@@ -5,9 +5,12 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { formValues, type FormState } from "@/lib/form-state";
+import { importCounts } from "@/lib/plan";
 import type { ProjectLinkInput } from "@/lib/schemas/project";
 import { userServiceContext } from "@/server/auth/service-context";
 import { saveProjectLink } from "@/server/github/brain-files";
+import { importPlanFromGitHub } from "@/server/github/brain-import";
+import { DomainError } from "@/server/services/errors";
 import { toFormState } from "@/server/http/form-errors";
 import {
   archiveProject,
@@ -140,4 +143,42 @@ export async function setProjectArchivedAction(
   }
   revalidatePath("/", "layout"); // projects show in the header capture and the Inbox too
   return { ok: true, message: archive ? "Projeto arquivado." : "Projeto desarquivado." };
+}
+
+const IMPORT_REFUSALS: Record<string, string> = {
+  brain_not_github: "Este projeto não tem um brain no GitHub. Salve o vínculo antes.",
+  github_not_configured: "A GitHub App não está configurada neste servidor.",
+  no_access: "A GitHub App não tem acesso ao repo do brain. Confira a instalação em GitHub.",
+  project_archived: "O projeto está arquivado. Desarquive para importar.",
+};
+
+/** "Importar plano" / "Reimportar" (T2.4): reads the plan on GitHub and imports it. */
+export async function importPlanAction(ref: unknown): Promise<FormState> {
+  const svc = await userServiceContext();
+  const id = z.uuid().parse(ref);
+  let message: string;
+  try {
+    const result = await importPlanFromGitHub(svc, id);
+    const warnings = result.warnings.length;
+    message =
+      `Plano importado: ${importCounts(result)}` +
+      (warnings > 0 ? `; ${warnings} ${warnings === 1 ? "aviso" : "avisos"}.` : ".");
+  } catch (error) {
+    if (error instanceof DomainError) {
+      const reason = error.details.reason as string | undefined;
+      if (reason && IMPORT_REFUSALS[reason]) return { ok: false, message: IMPORT_REFUSALS[reason] };
+      if (error.code === "validation_failed") {
+        const issues = (error.details.issues ?? []) as Array<{ message: string }>;
+        return {
+          ok: false,
+          message: `O plano não foi importado: ${issues.map((i) => i.message).join(" ")}`,
+        };
+      }
+      return { ...toFormState(error), ok: false };
+    }
+    console.error("plan import failed", error);
+    return { ok: false, message: "Não deu para ler o plano no GitHub. Tente de novo." };
+  }
+  revalidatePath("/", "layout");
+  return { ok: true, message };
 }

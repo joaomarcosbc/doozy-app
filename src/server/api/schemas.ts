@@ -285,3 +285,30 @@ export function listOf<T extends z.ZodType>(item: T, paginated = false) {
     )
     .strict();
 }
+
+export const planImportResponse = z
+  .object({
+    id,
+    project_id: id,
+    source: z.enum(["github", "upload"]),
+    commit_sha: z.string().nullable(),
+    plan_path: z.string().nullable(),
+    created: z.int(),
+    updated: z.int(),
+    removed: z.int(),
+    unchanged: z.int(),
+    warnings: z.array(
+      z
+        .object({
+          code: z.string(),
+          message: z.string(),
+          line: z.int(),
+          ref: z.string().optional(),
+        })
+        .strict(),
+    ),
+    actor,
+    created_at: stamp,
+  })
+  .strict()
+  .meta({ id: "PlanImport" });

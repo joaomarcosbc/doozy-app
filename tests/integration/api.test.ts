@@ -559,3 +559,51 @@ describe("review fixes", () => {
     }
   });
 });
+
+describe("brain-sync", () => {
+  const PLAN = [
+    "# Plano",
+    "",
+    "## FASE 0 — Base",
+    "",
+    "### T0.1 — Primeira",
+    "**Depende de:** —",
+    "**Prompt:**",
+    "> Faça a primeira.",
+    "",
+    "**Critérios de aceite:**",
+    "- [ ] Feita.",
+    "",
+  ].join("\n");
+
+  it("imports an uploaded plan; the same plan again changes nothing", async () => {
+    await project("BSY");
+    const first = await post("/projects/BSY/brain-sync", { plan: PLAN, commit_sha: "abc1234" });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({
+      source: "upload",
+      commit_sha: "abc1234",
+      created: 1,
+      updated: 0,
+      actor: { type: "agent", name: "claude-code" },
+      warnings: [],
+    });
+    const again = await post("/projects/BSY/brain-sync", { plan: PLAN });
+    expect(again.body).toMatchObject({ created: 0, updated: 0, unchanged: 1 });
+    const board = await api.get("/projects/BSY/board", READ);
+    expect(board.body.columns[0].cards.map((c: { title: string }) => c.title)).toEqual([
+      "T0.1 — Primeira",
+    ]);
+  });
+
+  it("refuses a plan with repeated refs, a read token and unknown fields", async () => {
+    await project("BSZ");
+    const twice = `${PLAN}\n### T0.1 — De novo\n`;
+    const dup = await post("/projects/BSZ/brain-sync", { plan: twice });
+    expect(dup.status).toBe(422);
+    expect(dup.body.error.code).toBe("validation_failed");
+    expect((await post("/projects/BSZ/brain-sync", { plan: PLAN }, READ)).status).toBe(403);
+    expect((await post("/projects/BSZ/brain-sync", { plan: PLAN, extra: 1 })).status).toBe(422);
+    expect((await post("/projects/NOPE/brain-sync", { plan: PLAN })).status).toBe(404);
+  });
+});

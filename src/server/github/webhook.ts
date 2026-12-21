@@ -4,9 +4,17 @@ import { GITHUB_ACTOR } from "@/server/auth/actor";
 import type { DbOrTx } from "@/server/db/client";
 import { toErrorResponse } from "@/server/http/errors";
 import { receiveGitHubWebhook } from "@/server/services/github";
+
+import { readPushedPlans } from "./brain-import";
+import { githubClientFromEnv, type GitHubAppClient } from "./client";
 import { unauthorized, validationFailed } from "@/server/services/errors";
 
-export type WebhookDeps = { db: () => DbOrTx; secret: () => string | null };
+export type WebhookDeps = {
+  db: () => DbOrTx;
+  secret: () => string | null;
+  /** The App's API client, for reads a delivery needs before its transaction (a pushed plan). */
+  client?: () => Pick<GitHubAppClient, "headCommit" | "readFile"> | null;
+};
 
 /**
  * `POST /api/github/webhook` (T2.1). Checks `X-Hub-Signature-256` against the raw body before
@@ -50,9 +58,17 @@ export async function handleGitHubWebhook(req: Request, deps: WebhookDeps): Prom
   }
 
   try {
+    const svc = { db: deps.db(), actor: GITHUB_ACTOR };
+    // GitHub reads happen here, before the delivery's transaction; if one fails, nothing is
+    // recorded and the delivery can be redelivered.
+    const prefetch =
+      event === "push"
+        ? { plans: await readPushedPlans(svc, payload, (deps.client ?? githubClientFromEnv)()) }
+        : {};
     const result = await receiveGitHubWebhook(
-      { db: deps.db(), actor: GITHUB_ACTOR },
+      svc,
       { deliveryId, event, payload: payload as Record<string, unknown> },
+      prefetch,
     );
     return Response.json(result);
   } catch (error) {

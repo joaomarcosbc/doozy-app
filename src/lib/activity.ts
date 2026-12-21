@@ -1,5 +1,6 @@
 import { formatDate } from "./dates";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./labels";
+import { importCounts } from "./plan";
 
 /** One readable line of a change: "prioridade: Média → Alta". `long` values (Markdown) fold away. */
 export type ChangeLine = { field: string; from?: string; to?: string; long?: boolean };
@@ -41,7 +42,29 @@ const FIELD_LABELS: Record<string, string> = {
   decisionsPath: "caminho das decisões",
   brainLocalPath: "caminho local do brain",
   automationEnabled: "automação de PR",
+  planRef: "tarefa do plano",
+  planDone: "feita no plano",
+  planDoneAt: "data no plano",
+  planRemovedAt: "removida do plano",
+  planPrompt: "prompt",
+  planCriteria: "critérios",
+  planPendencies: "pendências",
+  planNotes: "notas do plano",
+  epicId: "fase",
+  dependencies: "dependências",
 };
+
+/** Plan fields recorded only as "changed" (long text, ids): named in the summary instead. */
+const PLAN_TEXT_FIELDS = [
+  "planPrompt",
+  "planCriteria",
+  "planPendencies",
+  "planNotes",
+  "epicId",
+  "dependencies",
+];
+
+const num = (n: unknown) => (typeof n === "number" ? n : 0);
 
 const FIELD_ORDER = Object.keys(FIELD_LABELS);
 
@@ -163,6 +186,27 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       return { summary: "editou um comentário", changes: changes() };
     case "comment.deleted":
       return { summary: "excluiu um comentário", changes: [] };
+    case "task.plan_updated": {
+      const named = PLAN_TEXT_FIELDS.filter((f) => d[f] === "changed").map(label);
+      return {
+        summary: named.length
+          ? `atualizou pelo plano: ${named.join(", ")}`
+          : "atualizou pelo plano",
+        changes: changes(),
+      };
+    }
+    case "task.plan_removed":
+      return { summary: "marcou como removida do plano", changes: [] };
+    case "plan.imported":
+      return {
+        summary: `importou o plano: ${importCounts({ created: num(d.created), updated: num(d.updated), removed: num(d.removed) })}`,
+        changes: [],
+      };
+    case "plan.import_failed":
+      return {
+        summary: `não importou o plano${d.commit ? ` (commit ${str(d.commit)})` : ""}: ${str(d.message)}`,
+        changes: [],
+      };
     case "project.created":
       return { summary: `criou o projeto ${str(d.key)}`.trim(), changes: [] };
     case "project.updated":

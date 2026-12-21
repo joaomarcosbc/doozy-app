@@ -1,8 +1,9 @@
-import { Ban, CalendarDays, CheckSquare } from "lucide-react";
+import { Ban, CalendarDays, CheckSquare, GitCompareArrows } from "lucide-react";
 
 import { daysBetween, formatDate } from "@/lib/dates";
 import type { TaskPriority } from "@/lib/domain";
 import { PRIORITY_LABELS } from "@/lib/labels";
+import { DIVERGENCE_LABELS, planDivergence } from "@/lib/plan";
 import type { TaskCardSummary } from "@/server/services/board";
 
 const PRIORITY_STYLES: Record<TaskPriority, string> = {
@@ -33,6 +34,7 @@ export function TaskCard({
         : due <= 3
           ? "Vence em breve, prazo"
           : "Prazo";
+  const divergence = planDivergence(task);
   return (
     <article
       data-testid="task-card"
@@ -63,8 +65,19 @@ export function TaskCard({
           ))}
         </ul>
       ) : null}
-      {task.blocked || task.dueDate || task.checklist.total > 0 ? (
+      {task.blocked ||
+      task.dueDate ||
+      task.checklist.total > 0 ||
+      divergence ||
+      task.planRemoved ? (
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          {divergence ? (
+            <span className="inline-flex items-center gap-1 font-medium text-violet-700 dark:text-violet-300">
+              <GitCompareArrows aria-hidden className="size-3.5" />
+              {DIVERGENCE_LABELS[divergence]}
+            </span>
+          ) : null}
+          {task.planRemoved ? <span className="italic">Removida do plano</span> : null}
           {task.blocked ? (
             <span className="inline-flex items-center gap-1 font-medium text-destructive">
               <Ban aria-hidden className="size-3.5" />

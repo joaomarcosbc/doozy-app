@@ -4,13 +4,18 @@ import { Suspense } from "react";
 
 import { ArchiveProjectButton } from "@/components/projects/archive-project-button";
 import { ProjectForm } from "@/components/projects/project-form";
+import { ImportPlanButton } from "@/components/projects/import-plan-button";
 import { ProjectLinkForm } from "@/components/projects/project-link-form";
+import { formatDateTime } from "@/lib/dates";
+import { importCounts } from "@/lib/plan";
 import { BRAIN_PATH_FIELDS, type BrainPathField } from "@/server/github/brain-files";
 import { listInstalledRepos } from "@/server/services/github";
+import { lastPlanImport, type PlanImport } from "@/server/services/plan-import";
 import { LINK_FIELDS } from "@/server/services/project-link";
 import type { Project } from "@/server/services/projects";
 
 import {
+  importPlanAction,
   setProjectArchivedAction,
   updateProjectAction,
   updateProjectLinkAction,
@@ -37,6 +42,7 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
   const query = await searchParams;
   const saved = query.saved === "1";
   const repos = [...(await listInstalledRepos(svc)).values()].map((r) => r.fullName).sort();
+  const lastImport = await lastPlanImport(svc, project.id);
   const archived = project.archivedAt !== null;
   return (
     <>
@@ -83,6 +89,18 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
           initial={project}
           repos={repos}
         />
+      </section>
+      <section className="grid max-w-xl gap-3 border-t pt-6" aria-labelledby="plan-heading">
+        <h2 id="plan-heading" className="font-medium">
+          Plano de implementação
+        </h2>
+        <PlanImportStatus project={project} last={lastImport} />
+        {project.brainSource === "github" && project.brainRepo && project.planPath ? (
+          <ImportPlanButton
+            label={lastImport ? "Reimportar" : "Importar plano"}
+            action={importPlanAction.bind(null, project.id)}
+          />
+        ) : null}
       </section>
       <section className="grid max-w-xl gap-3 border-t pt-6">
         <h2 className="font-medium">{archived ? "Projeto arquivado" : "Arquivar"}</h2>
@@ -151,6 +169,56 @@ function LinkCheck({
         </>
       ) : null}
       {unchecked ? <p>Não deu para conferir os arquivos: {unchecked}.</p> : null}
+    </div>
+  );
+}
+
+/** What the last import did, and how the plan gets here (T2.4). */
+function PlanImportStatus({ project, last }: { project: Project; last: PlanImport | null }) {
+  const how =
+    project.brainSource === "github"
+      ? "Cada push na branch padrão do brain que mexe no plano reimporta sozinho. O botão lê o plano agora."
+      : project.brainSource === "upload"
+        ? `Envie o plano pela CLI (doozy sync-brain) ou pela API: POST /api/v1/projects/${project.key}/brain-sync.`
+        : "Vincule um brain acima para importar o plano.";
+  return (
+    <div className="grid gap-2 text-sm">
+      <p className="text-muted-foreground">
+        Cada tarefa do plano vira um cartão. Reimportar atualiza o texto e nunca mexe em status,
+        coluna, ordem, etiquetas, comentários ou checklist. {how}
+      </p>
+      {last ? (
+        <div className="grid gap-1 rounded-lg border p-3">
+          <p>
+            Última importação em {formatDateTime(last.createdAt)}, por {last.actorName}
+            {last.commitSha ? (
+              <>
+                {" "}
+                (commit <code className="font-mono">{last.commitSha.slice(0, 7)}</code>)
+              </>
+            ) : null}
+            .
+          </p>
+          <p className="text-muted-foreground">{importCounts(last)}.</p>
+          {last.warnings.length > 0 ? (
+            <details>
+              <summary className="cursor-pointer">
+                {last.warnings.length} {last.warnings.length === 1 ? "aviso" : "avisos"} do plano
+              </summary>
+              <ul className="mt-2 grid gap-1 pl-4 text-muted-foreground">
+                {last.warnings.map((w, i) => (
+                  <li key={i} className="break-words">
+                    Linha {w.line}
+                    {w.ref ? ` (${w.ref})` : ""}: {w.message}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
+      ) : (
+        <p className="text-muted-foreground">Nenhuma importação ainda.</p>
+      )}
     </div>
   );
 }

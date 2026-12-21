@@ -1,3 +1,5 @@
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+
 import { projectLinkInput, type ProjectLinkInput } from "@/lib/schemas/project";
 import { projects } from "@/server/db/schema";
 
@@ -69,4 +71,22 @@ export async function updateProjectLink(
     }
     return after;
   });
+}
+
+/** Live projects whose brain is this GitHub repo (several may share one), oldest first. */
+export async function listProjectsByBrainRepo(
+  svc: ServiceContext,
+  fullName: string,
+): Promise<Project[]> {
+  return svc.db
+    .select()
+    .from(projects)
+    .where(
+      and(
+        eq(projects.brainSource, "github"),
+        sql`lower(${projects.brainRepo}) = ${fullName.toLowerCase()}`,
+        isNull(projects.archivedAt),
+      ),
+    )
+    .orderBy(asc(projects.createdAt));
 }

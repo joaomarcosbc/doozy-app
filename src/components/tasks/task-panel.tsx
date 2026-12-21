@@ -11,6 +11,7 @@ import {
   triageTaskAction,
   updateTaskAction,
 } from "@/app/(app)/task-actions";
+import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { Comments } from "@/components/tasks/comments";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
@@ -120,6 +121,19 @@ export function TaskPanel({
         {message ? (
           <p role="alert" className="text-sm text-destructive">
             {message}
+          </p>
+        ) : null}
+
+        {task.project ? (
+          <PlanDivergenceNotice
+            task={task}
+            pending={pending}
+            onMove={(status) => save({ status })}
+          />
+        ) : null}
+        {task.planRemovedAt ? (
+          <p className="text-sm text-muted-foreground italic">
+            Esta tarefa saiu do plano. O cartão continua aqui, com o histórico.
           </p>
         ) : null}
 

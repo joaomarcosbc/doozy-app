@@ -467,3 +467,35 @@ export const githubDeliveries = pgTable(
   },
   (t) => [index("github_deliveries_received_idx").on(t.receivedAt)],
 );
+
+/** A warning the plan parser raised, as kept with an import (PRD 5.9). */
+export type PlanImportWarning = { code: string; message: string; line: number; ref?: string };
+
+/**
+ * Every plan import (T2.4, PRD §6): where it came from, who ran it and what it did. The newest row is
+ * the project's current plan state; the counts are also in the project's history.
+ */
+export const planImports = pgTable(
+  "plan_imports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** `github` (read by the App, on a button or a push) or `upload` (API/CLI, RF-22a). */
+    source: brainSource("source").notNull(),
+    /** The brain commit read; null for uploads that didn't say. */
+    commitSha: text("commit_sha"),
+    planPath: text("plan_path"),
+    created: integer("created").notNull(),
+    updated: integer("updated").notNull(),
+    removed: integer("removed").notNull(),
+    unchanged: integer("unchanged").notNull(),
+    warnings: jsonb("warnings").$type<PlanImportWarning[]>().notNull().default([]),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id").notNull(),
+    actorName: text("actor_name").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("plan_imports_project_created_idx").on(t.projectId, t.createdAt)],
+);
