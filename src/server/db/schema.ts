@@ -64,6 +64,9 @@ const version = integer("version").notNull().default(1);
 
 const KEY_CHECK = (column: string) => sql.raw(`${column} ~ '^[A-Z]{2,6}$'`);
 
+// Auth tables (Better Auth, T0.3). Column names follow the PRD; the Better Auth field mapping lives in
+// src/server/auth/auth.ts. Only João's account ever gets a row (ADR-0005).
+
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
   githubLogin: text("github_login").unique(),
@@ -73,6 +76,60 @@ export const users = pgTable("users", {
   avatarUrl: text("avatar_url"),
   ...timestamps,
 });
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    token: text("token").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    ...timestamps,
+  },
+  (t) => [index("sessions_user_idx").on(t.userId)],
+);
+
+/** OAuth accounts linked to a user (GitHub only). Provider tokens are encrypted by Better Auth. */
+export const accounts = pgTable(
+  "accounts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    ...timestamps,
+  },
+  (t) => [
+    index("accounts_user_idx").on(t.userId),
+    uniqueIndex("accounts_provider_account_idx").on(t.providerId, t.accountId),
+  ],
+);
+
+/** Short-lived values (OAuth state, PKCE verifier). */
+export const verifications = pgTable(
+  "verifications",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ...timestamps,
+  },
+  (t) => [index("verifications_identifier_idx").on(t.identifier)],
+);
 
 export const projects = pgTable(
   "projects",

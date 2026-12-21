@@ -85,6 +85,8 @@ drizzle/                   Generated SQL migrations
   production (pooled `DATABASE_URL`; `attachDatabasePool` on Vercel). Same driver everywhere, TCP on Fluid
   Compute, interactive transactions. See ADR-0006 in the brain.
 - Schema: `src/server/db/schema.ts`. Shared enums and constants: `src/lib/domain.ts`.
+- `src/server/db/env.ts` is safe for app code; `load-env.ts` (reads `.env*` files) is for scripts only:
+  importing filesystem code into the app makes Turbopack trace the whole project.
 - **Migrations are SQL files in `drizzle/`, generated and committed. Never `drizzle-kit push`.** Change the
   schema, run `pnpm db:generate`, read the SQL, commit both. Don't edit an applied migration; add a new one.
   After rebasing onto a branch that added a migration, regenerate yours: the migrator skips migrations whose
@@ -103,6 +105,26 @@ drizzle/                   Generated SQL migrations
 - `pnpm db:seed` only runs against a local host unless `ALLOW_SEED=1`.
 - Integration tests: call `setupTestDb()` at the top of the file to get a fresh, migrated database cloned
   from a per-run template (`tests/helpers/global-setup.ts`). Concurrent runs don't interfere.
+
+## Auth
+
+- Better Auth 1.7 (`src/server/auth/auth.ts`), GitHub only, Drizzle adapter with the plural tables
+  `users`, `sessions`, `accounts`, `verifications`. Mounted at `/api/auth/*`.
+- **One account.** `user.validateUserInfo` checks the fresh GitHub profile's `login` (and numeric `id`,
+  when `ALLOWED_GITHUB_ID` is set) against `ALLOWED_GITHUB_LOGIN` on user creation and on every sign-in; anything else lands on
+  `/login?error=access_restricted` with nothing written. `databaseHooks.session.create.before` is a second
+  gate. Account linking and the self-service user endpoints (`/update-user`, …) are disabled.
+- `src/server/auth/index.ts`: `getAuth()`, `getCurrentUser()` (per-request), `requireUser()` (redirects to
+  `/login`), `getActor()`. `getCurrentUser()` re-checks the allowlist, so a changed allowlist ends old
+  sessions at once. Sign in/out are Server Actions (`src/server/auth/actions.ts`).
+- Protection: `src/proxy.ts` redirects requests without a session cookie to `/login` (optimistic; `/api/*`
+  excluded, routes authenticate themselves). The `(app)` layout validates the session in `<Suspense>`.
+- Cache Components: read the request (`await headers()`) **before** touching the DB or `getAuth()`, so
+  prerendering never opens a connection.
+- `Actor` (`src/server/auth/actor.ts`): `{ type: 'user' | 'agent' | 'github' | 'system', id, name }`.
+- Tests: `tests/integration/auth.test.ts` runs the real OAuth callback against a fake GitHub (`fetch` stub).
+- Local dev: `.env.local` needs `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` and a dev OAuth App's
+  `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (callback `http://localhost:3000/api/auth/callback/github`).
 
 ## Conventions
 

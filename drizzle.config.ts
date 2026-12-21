@@ -1,6 +1,7 @@
 import { defineConfig } from "drizzle-kit";
 
-import { databaseUrl, loadLocalEnv } from "./src/server/db/env";
+import { databaseUrl } from "./src/server/db/env";
+import { loadLocalEnv } from "./src/server/db/load-env";
 
 loadLocalEnv();
 

@@ -1,0 +1,25 @@
+import { LogOut } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { getCurrentUser } from "@/server/auth";
+import { signOut } from "@/server/auth/actions";
+
+export async function UserMenu() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  return (
+    <div className="flex items-center gap-2">
+      {user.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element -- tiny avatar, no optimization needed
+        <img src={user.avatarUrl} alt="" className="size-6 rounded-full" />
+      ) : null}
+      <span className="hidden text-sm sm:inline">{user.name}</span>
+      <form action={signOut}>
+        <Button type="submit" variant="ghost" size="sm">
+          <LogOut aria-hidden />
+          Sair
+        </Button>
+      </form>
+    </div>
+  );
+}

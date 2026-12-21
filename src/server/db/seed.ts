@@ -10,7 +10,8 @@ import { Pool } from "pg";
 import { DEFAULT_COLUMNS, type TaskPriority, type TaskStatus } from "@/lib/domain";
 
 import type { Database } from "./client";
-import { databaseUrl, loadLocalEnv } from "./env";
+import { databaseUrl } from "./env";
+import { loadLocalEnv } from "./load-env";
 import { isMainModule } from "./migrate";
 import * as schema from "./schema";
 

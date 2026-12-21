@@ -9,7 +9,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Client } from "pg";
 
-import { databaseUrl, loadLocalEnv } from "./env";
+import { databaseUrl } from "./env";
+import { loadLocalEnv } from "./load-env";
 
 export const MIGRATIONS_FOLDER = "./drizzle";
 
