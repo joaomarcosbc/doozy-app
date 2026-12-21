@@ -24,6 +24,12 @@ export type AuthConfig = {
    * profile. Requests on the production URL itself aren't proxied.
    */
   productionURL?: string;
+  /**
+   * This deployment's own origin, for the proxy. Required with productionURL: sign-in runs in a
+   * Server Action (no request URL), and the plugin would otherwise fall back to VERCEL_URL, which is
+   * the deployment URL, not the custom domain, and proxy production through itself.
+   */
+  currentURL?: string;
   /** Shared by Production and Preview for the proxy payloads only (not BETTER_AUTH_SECRET). */
   proxySecret?: string;
   secret?: string;
@@ -48,6 +54,15 @@ function restricted(): never {
  */
 export function createAuth(config: AuthConfig) {
   const allowed = config.allowed ?? allowedGithub();
+  if (config.productionURL && !config.currentURL) {
+    throw new Error("createAuth: currentURL is required with productionURL");
+  }
+  // Production only forwards GitHub's callback to previews; it never completes a proxied sign-in.
+  // Its completion endpoints would accept any profile encrypted with the proxy secret (which every
+  // preview holds) and sign João in without GitHub, so they're off there.
+  const isProduction =
+    !!config.productionURL &&
+    new URL(config.productionURL).origin === new URL(config.currentURL!).origin;
 
   const options = {
     appName: "Doozy",
@@ -106,6 +121,7 @@ export function createAuth(config: AuthConfig) {
       "/delete-user",
       "/link-social",
       "/unlink-account",
+      ...(isProduction ? ["/callback/github/oauth-proxy", "/oauth-proxy-callback"] : []),
     ],
     onAPIError: { errorURL: "/login" },
     databaseHooks: {
@@ -143,7 +159,13 @@ export function createAuth(config: AuthConfig) {
     },
     plugins: [
       ...(config.productionURL
-        ? [oAuthProxy({ productionURL: config.productionURL, secret: config.proxySecret })]
+        ? [
+            oAuthProxy({
+              productionURL: config.productionURL,
+              currentURL: config.currentURL,
+              secret: config.proxySecret,
+            }),
+          ]
         : []),
       // Must be last: lets Server Actions set auth cookies.
       nextCookies(),

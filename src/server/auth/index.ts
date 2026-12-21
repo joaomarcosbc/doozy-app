@@ -13,24 +13,27 @@ import { createAuth, type Auth } from "./auth";
 let instance: Auth | undefined;
 
 /**
- * Where auth runs. Production and local: BETTER_AUTH_URL. Previews have many URLs (per deployment
- * and per branch), so the base URL comes from the request host, limited to AUTH_PREVIEW_HOSTS, and
- * OAuth is proxied through AUTH_PRODUCTION_URL (set in Production and Preview).
+ * Where auth runs. Production and local: BETTER_AUTH_URL. A preview answers on its branch URL and
+ * its deployment URL (Vercel's system env vars), so the base URL comes from the request host,
+ * limited to exactly those two; no wildcard, since anyone can create a project whose vercel.app name
+ * matches one. OAuth is proxied through AUTH_PRODUCTION_URL (set in Production and Preview), and
+ * the session lands on the branch URL.
  */
 export function authUrls(env: Record<string, string | undefined>) {
-  if (env.VERCEL_ENV === "preview" && env.AUTH_PREVIEW_HOSTS) {
+  if (env.VERCEL_ENV === "preview") {
+    const hosts = [env.VERCEL_BRANCH_URL, env.VERCEL_URL].filter((h): h is string => !!h);
     return {
-      baseURL: {
-        allowedHosts: env.AUTH_PREVIEW_HOSTS.split(",")
-          .map((h) => h.trim())
-          .filter(Boolean),
-        protocol: "https" as const,
-      },
+      baseURL: { allowedHosts: hosts, protocol: "https" as const },
       productionURL: env.AUTH_PRODUCTION_URL,
+      currentURL: hosts[0] && `https://${hosts[0]}`,
     };
   }
   // Production needs the oauth-proxy plugin too: it handles the callback and forwards to the preview.
-  return { baseURL: env.BETTER_AUTH_URL, productionURL: env.AUTH_PRODUCTION_URL };
+  return {
+    baseURL: env.BETTER_AUTH_URL,
+    productionURL: env.AUTH_PRODUCTION_URL,
+    currentURL: env.BETTER_AUTH_URL,
+  };
 }
 
 /** The app's Better Auth instance (env: BETTER_AUTH_SECRET, BETTER_AUTH_URL, GITHUB_CLIENT_*). */

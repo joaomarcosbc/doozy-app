@@ -21,6 +21,7 @@ const nextConfig: NextConfig = {
         headers: securityHeaders({
           dev: process.env.NODE_ENV === "development",
           vercelEnv: process.env.VERCEL_ENV,
+          authProductionURL: process.env.AUTH_PRODUCTION_URL,
         }),
       },
     ];

@@ -6,25 +6,52 @@
  * content-security-policy.md). So scripts and styles allow 'unsafe-inline' (Next.js inlines its RSC
  * payload and the theme script); everything else is locked down to this origin.
  */
-export function contentSecurityPolicy(env: { dev: boolean; vercelEnv?: string }): string {
+type HeaderEnv = {
+  dev: boolean;
+  vercelEnv?: string;
+  /** AUTH_PRODUCTION_URL: a preview's OAuth round trip ends with a redirect through production. */
+  authProductionURL?: string;
+};
+
+// Vercel Toolbar, injected on previews (vercel.com/docs/vercel-toolbar/managing-toolbar).
+const TOOLBAR = {
+  script: ["https://vercel.live"],
+  style: ["https://vercel.live"],
+  img: ["https://vercel.live", "https://vercel.com"],
+  font: ["https://vercel.live", "https://assets.vercel.com"],
+  connect: ["https://vercel.live", "wss://ws-us3.pusher.com"],
+  frame: ["https://vercel.live"],
+};
+
+export function contentSecurityPolicy(env: HeaderEnv): string {
   const preview = env.vercelEnv === "preview";
+  const toolbar = (k: keyof typeof TOOLBAR) => (preview ? TOOLBAR[k] : []);
+  const productionOrigin =
+    preview && env.authProductionURL ? [new URL(env.authProductionURL).origin] : [];
   const directives: Record<string, string[]> = {
     "default-src": ["'self'"],
     "script-src": [
       "'self'",
       "'unsafe-inline'",
       ...(env.dev ? ["'unsafe-eval'"] : []),
-      ...(preview ? ["https://vercel.live"] : []),
+      ...toolbar("script"),
     ],
-    "style-src": ["'self'", "'unsafe-inline'"],
-    "img-src": ["'self'", "data:", "blob:", "https://avatars.githubusercontent.com"],
-    "font-src": ["'self'", ...(preview ? ["https://vercel.live"] : [])],
-    "connect-src": ["'self'", ...(preview ? ["https://vercel.live"] : [])],
-    "frame-src": preview ? ["https://vercel.live"] : ["'none'"],
+    "style-src": ["'self'", "'unsafe-inline'", ...toolbar("style")],
+    "img-src": [
+      "'self'",
+      "data:",
+      "blob:",
+      "https://avatars.githubusercontent.com",
+      ...toolbar("img"),
+    ],
+    "font-src": ["'self'", ...toolbar("font")],
+    "connect-src": ["'self'", ...toolbar("connect")],
+    "frame-src": preview ? TOOLBAR.frame : ["'none'"],
     "object-src": ["'none'"],
     "base-uri": ["'self'"],
-    // Signing in without JavaScript posts the form and is redirected to GitHub.
-    "form-action": ["'self'", "https://github.com"],
+    // Signing in without JavaScript posts the form and follows redirects to GitHub (and, on a
+    // preview, back through production): browsers check form-action on every redirect hop.
+    "form-action": ["'self'", "https://github.com", ...productionOrigin],
     "frame-ancestors": ["'none'"],
   };
   const policy = Object.entries(directives).map(([k, v]) => `${k} ${v.join(" ")}`);
@@ -33,14 +60,16 @@ export function contentSecurityPolicy(env: { dev: boolean; vercelEnv?: string })
   return policy.join("; ");
 }
 
-export function securityHeaders(env: { dev: boolean; vercelEnv?: string }) {
+export function securityHeaders(env: HeaderEnv) {
   return [
     { key: "Content-Security-Policy", value: contentSecurityPolicy(env) },
     ...(env.vercelEnv
       ? [
           {
             key: "Strict-Transport-Security",
-            value: "max-age=63072000; includeSubDomains; preload",
+            // No `preload`: the preload list only takes apex domains, and preloading joaomarcos.dev
+            // would force HTTPS on all its subdomains for good.
+            value: "max-age=63072000; includeSubDomains",
           },
         ]
       : []),

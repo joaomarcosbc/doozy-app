@@ -21,6 +21,7 @@ const prodAuth = () =>
     db: prodDb.db,
     baseURL: PROD,
     productionURL: PROD,
+    currentURL: PROD,
     proxySecret: PROXY_SECRET,
     secret: "prod-secret-prod-secret-prod-secret-0123",
     github,
@@ -31,6 +32,7 @@ const previewAuth = () =>
     db: previewDb.db,
     baseURL: PREVIEW,
     productionURL: PROD,
+    currentURL: PREVIEW,
     proxySecret: PROXY_SECRET,
     secret: "preview-secret-preview-secret-preview-01",
     github,
@@ -102,7 +104,21 @@ async function counts(db: typeof prodDb) {
   return { users: u.n, sessions: s.n };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+/** Sign-in as the Server Action runs it: no request, only headers. */
+async function serverActionSignIn(auth: ReturnType<typeof prodAuth>) {
+  // On Vercel, VERCEL_URL is the deployment URL, never the custom domain.
+  vi.stubEnv("VERCEL_URL", "doozy-app-abc123-team.vercel.app");
+  const { url } = await auth.api.signInSocial({
+    body: { provider: "github", callbackURL: "/" },
+    headers: new Headers(),
+  });
+  return new URL(url!);
+}
 
 describe("preview sign-in through the production callback", () => {
   it("leaves sign-in on production itself unproxied", async () => {
@@ -115,6 +131,35 @@ describe("preview sign-in through the production callback", () => {
     );
     const authorize = new URL(((await start.json()) as { url: string }).url);
     expect(authorize.searchParams.get("redirect_uri")).toBe(`${PROD}/api/auth/callback/github`);
+  });
+
+  it("keeps a production Server Action sign-in on production", async () => {
+    const authorize = await serverActionSignIn(prodAuth());
+    expect(authorize.searchParams.get("redirect_uri")).toBe(`${PROD}/api/auth/callback/github`);
+  });
+
+  it("sends a preview Server Action sign-in back to the preview's own URL", async () => {
+    const authorize = await serverActionSignIn(previewAuth());
+    expect(new URL(authorize.searchParams.get("redirect_uri")!).origin).toBe(PROD);
+    // The proxied callback URL travels inside the encrypted state; finish the flow to see it.
+    fakeGithub("joaomarcosbc", 1001);
+    const prodCallback = await prodAuth().handler(
+      new Request(
+        `${PROD}/api/auth/callback/github?code=c&state=${encodeURIComponent(authorize.searchParams.get("state")!)}`,
+      ),
+    );
+    expect(new URL(prodCallback.headers.get("location")!, PROD).origin).toBe(PREVIEW);
+  });
+
+  it("doesn't complete proxied sign-ins on production (forged profiles)", async () => {
+    const prod = prodAuth();
+    for (const path of ["/callback/github/oauth-proxy", "/oauth-proxy-callback"]) {
+      const res = await prod.handler(
+        new Request(`${PROD}/api/auth${path}?callbackURL=%2F&profile=forged`),
+      );
+      expect(res.status).toBe(404);
+    }
+    expect(await counts(prodDb)).toEqual({ users: 0, sessions: 0 });
   });
 
   it("refuses another account on the preview, with nothing written anywhere", async () => {

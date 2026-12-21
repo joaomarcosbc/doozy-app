@@ -34,12 +34,31 @@ describe("security headers", () => {
       "https://vercel.live",
     );
     expect(contentSecurityPolicy({ dev: false })).not.toContain("upgrade-insecure-requests");
+    // Preview sign-in without JS redirects through production; form-action covers every hop.
+    expect(
+      contentSecurityPolicy({
+        dev: false,
+        vercelEnv: "preview",
+        authProductionURL: "https://doozy.joaomarcos.dev/",
+      }),
+    ).toMatch(/form-action [^;]*https:\/\/doozy\.joaomarcos\.dev(;| )/);
+    expect(
+      contentSecurityPolicy({
+        dev: false,
+        vercelEnv: "production",
+        authProductionURL: "https://doozy.joaomarcos.dev",
+      }),
+    ).toContain("form-action 'self' https://github.com;");
   });
   it("send HSTS only on Vercel (HTTPS)", () => {
     const keys = (env: { dev: boolean; vercelEnv?: string }) =>
       securityHeaders(env).map((h) => h.key);
     expect(keys({ dev: false, vercelEnv: "production" })).toContain("Strict-Transport-Security");
     expect(keys({ dev: false })).not.toContain("Strict-Transport-Security");
+    const hsts = securityHeaders({ dev: false, vercelEnv: "production" }).find(
+      (h) => h.key === "Strict-Transport-Security",
+    );
+    expect(hsts?.value).not.toContain("preload");
     expect(keys({ dev: false })).toEqual(
       expect.arrayContaining([
         "Content-Security-Policy",
@@ -64,19 +83,22 @@ describe("auth URLs", async () => {
     ).toEqual({
       baseURL: "https://doozy.joaomarcos.dev",
       productionURL: "https://doozy.joaomarcos.dev",
+      currentURL: "https://doozy.joaomarcos.dev",
     });
   });
 
-  it("derive a preview's base URL from allowed hosts only", () => {
+  it("trust only a preview's own branch and deployment hosts", () => {
     const urls = authUrls({
       VERCEL_ENV: "preview",
-      AUTH_PREVIEW_HOSTS: "doozy-app-*-team.vercel.app, other.example.com",
+      VERCEL_BRANCH_URL: "doozy-app-git-x-team.vercel.app",
+      VERCEL_URL: "doozy-app-abc123-team.vercel.app",
       AUTH_PRODUCTION_URL: "https://doozy.joaomarcos.dev",
     });
     expect(urls.baseURL).toEqual({
-      allowedHosts: ["doozy-app-*-team.vercel.app", "other.example.com"],
+      allowedHosts: ["doozy-app-git-x-team.vercel.app", "doozy-app-abc123-team.vercel.app"],
       protocol: "https",
     });
     expect(urls.productionURL).toBe("https://doozy.joaomarcos.dev");
+    expect(urls.currentURL).toBe("https://doozy-app-git-x-team.vercel.app");
   });
 });
