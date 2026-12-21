@@ -31,12 +31,21 @@ async function load<T>(
 ) {
   const svc = await userServiceContext();
   try {
-    const data = await read(svc, decodeURIComponent(key));
+    const data = await read(svc, safeDecode(key));
     const current = currentKey(data);
     if (current !== key) redirect(`/projects/${current}${subpath}`);
     return { svc, data };
   } catch (error) {
     if (error instanceof DomainError && error.code === "not_found") notFound();
     throw error;
+  }
+}
+
+/** A malformed %-escape in the URL is a missing page, not a crash. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    notFound();
   }
 }

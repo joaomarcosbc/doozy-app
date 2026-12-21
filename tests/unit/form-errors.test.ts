@@ -23,7 +23,7 @@ describe("toFormState", () => {
   });
 
   it("maps version conflicts and missing records to PT-BR messages", () => {
-    expect(toFormState(versionConflict("project", 1, {})).message).toMatch(/Recarregue/);
+    expect(toFormState(versionConflict("project", 1, {}))).toMatchObject({ conflict: true });
     expect(toFormState(notFound("project", "X")).message).toMatch(/Não encontrado/);
   });
 

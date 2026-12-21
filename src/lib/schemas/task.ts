@@ -1,0 +1,71 @@
+import { z } from "zod";
+
+import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
+
+/** Shared by forms, the API and MCP (ADR-0005). */
+
+export const taskTitle = z.string().trim().min(1, "Informe um título").max(200);
+const description = z.string().max(20_000, "Descrição longa demais");
+const priority = z.enum(TASK_PRIORITIES);
+const status = z.enum(TASK_STATUSES);
+/** `YYYY-MM-DD`, or null to clear. */
+const dueDate = z.iso.date("Data inválida").nullable();
+const labelName = z.string().trim().min(1).max(40);
+const labelNames = z
+  .array(labelName)
+  .max(20)
+  .transform((names) => {
+    // One label per name, case-insensitively, in the order given.
+    const seen = new Set<string>();
+    return names.filter((n) => {
+      const k = n.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  });
+
+export const createTaskInput = z
+  .object({
+    /** Project id, key or old key. Omitted = Inbox (PRD RF-11). */
+    project: z.string().min(1).optional(),
+    title: taskTitle,
+    descriptionMd: description.optional(),
+    priority: priority.optional(),
+    dueDate: dueDate.optional(),
+    /** Column to add the card to (at the end). Default: first column of `status`, or of backlog. */
+    columnId: z.uuid().optional(),
+    status: status.optional(),
+    labels: labelNames.optional(),
+  })
+  .strict();
+export type CreateTaskInput = z.input<typeof createTaskInput>;
+
+export const updateTaskInput = z
+  .object({
+    title: taskTitle.optional(),
+    descriptionMd: description.optional(),
+    priority: priority.optional(),
+    dueDate: dueDate.optional(),
+    /** Moves the card to the first column with this status, at the end (PRD 5.1). */
+    status: status.optional(),
+    blocked: z.boolean().optional(),
+    blockedReason: z.string().trim().max(500).nullable().optional(),
+    /** Replaces the card's labels; missing ones are created in the project. */
+    labels: labelNames.optional(),
+  })
+  .strict();
+export type UpdateTaskInput = z.input<typeof updateTaskInput>;
+
+export const checklistText = z.string().trim().min(1, "Escreva o item").max(500);
+
+export const addChecklistItemInput = z.object({ text: checklistText }).strict();
+export type AddChecklistItemInput = z.input<typeof addChecklistItemInput>;
+
+export const updateChecklistItemInput = z
+  .object({ text: checklistText.optional(), done: z.boolean().optional() })
+  .strict();
+export type UpdateChecklistItemInput = z.input<typeof updateChecklistItemInput>;
+
+export const reorderChecklistInput = z.object({ itemIds: z.array(z.uuid()).min(1) }).strict();
+export type ReorderChecklistInput = z.input<typeof reorderChecklistInput>;

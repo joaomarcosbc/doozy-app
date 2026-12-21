@@ -1,0 +1,53 @@
+import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
+
+import { TaskPanel } from "@/components/tasks/task-panel";
+import { todayISO } from "@/lib/dates";
+import { userServiceContext } from "@/server/auth/service-context";
+import { DomainError } from "@/server/services/errors";
+import { getTask, listLabels } from "@/server/services/tasks";
+
+/** The card's detail panel over the board (RF-08). Shareable URL: /projects/KEY/tasks/N. */
+export default function TaskPage({ params }: PageProps<"/projects/[key]/tasks/[n]">) {
+  return (
+    <Suspense>
+      <Task params={params} />
+    </Suspense>
+  );
+}
+
+async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "params">) {
+  const { key, n } = await params;
+  const svc = await userServiceContext();
+  let task;
+  try {
+    task = await getTask(svc, `${safeDecode(key)}-${n}`);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "not_found") notFound();
+    throw error;
+  }
+  // An old or lowercase key: show the card under the current one.
+  if (task.project && (task.project.key !== key || String(task.number) !== n)) {
+    redirect(`/projects/${task.project.key}/tasks/${task.number}`);
+  }
+  const labels = task.project ? await listLabels(svc, task.project.id) : [];
+  // Keyed by card, not version: a conflict re-read keeps the panel and its warning, while
+  // uncontrolled fields re-key on the values they show.
+  return (
+    <TaskPanel
+      key={task.id}
+      task={task}
+      projectLabels={labels.map((l) => l.name)}
+      today={todayISO()}
+    />
+  );
+}
+
+/** A malformed %-escape in the URL is a missing page, not a crash. */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    notFound();
+  }
+}

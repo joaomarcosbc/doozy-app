@@ -5,6 +5,8 @@ export type FormState = {
   message?: string;
   /** First error per field, keyed by the input's `name`. */
   fieldErrors?: Record<string, string>;
+  /** Someone else changed the record (version_conflict): reload before editing again. */
+  conflict?: boolean;
   /** The submitted values, so React's form reset doesn't wipe them on error. */
   values?: Record<string, string>;
 };
