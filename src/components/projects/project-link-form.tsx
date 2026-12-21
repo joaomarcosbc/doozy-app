@@ -31,13 +31,11 @@ export function ProjectLinkForm({
   action,
   initial,
   repos,
-  notice,
 }: {
   action: (state: FormState, formData: FormData) => Promise<FormState>;
   initial: ProjectLinkValues;
   /** `owner/name` of every repo the App can read. */
   repos: string[];
-  notice?: React.ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(action, INITIAL_FORM_STATE);
   const uid = useId();
@@ -49,7 +47,7 @@ export function ProjectLinkForm({
   }, [state]);
 
   // A project that was never linked starts with the brain pattern's paths; after that, an empty
-  // path is a choice (LabVet has no questions file) and stays empty.
+  // path is a choice (not every brain has a questions file) and stays empty.
   const neverLinked =
     !initial.brainSource && !initial.planPath && !initial.questionsPath && !initial.decisionsPath;
   const start = (name: "planPath" | "questionsPath" | "decisionsPath") =>
@@ -65,16 +63,25 @@ export function ProjectLinkForm({
     error(name) ? `${id(name)}-error` : hint ? `${id(name)}-hint` : undefined;
   const submitted = state !== INITIAL_FORM_STATE;
 
+  // GitHub names ignore case: a saved `acme/brain` is the installed `Acme/Brain`, and selecting
+  // that spelling keeps it linked (the service stores GitHub's spelling).
+  const installed = (saved: string | null) =>
+    saved ? (repos.find((r) => r.toLowerCase() === saved.toLowerCase()) ?? null) : null;
+  const savedRepo = (saved: string | null) => installed(saved) ?? saved ?? "";
   const repoOptions = (saved: string | null) => {
-    const list =
-      saved && !repos.some((r) => r.toLowerCase() === saved.toLowerCase())
-        ? [saved, ...repos]
-        : repos;
-    return list.map((repo) => (
-      <option key={repo} value={repo}>
-        {repos.includes(repo) ? repo : `${repo} (sem acesso da App)`}
-      </option>
-    ));
+    const lost = saved && !installed(saved) ? [saved] : [];
+    return [
+      ...lost.map((repo) => (
+        <option key={repo} value={repo}>
+          {repo} (sem acesso da App)
+        </option>
+      )),
+      ...repos.map((repo) => (
+        <option key={repo} value={repo}>
+          {repo}
+        </option>
+      )),
+    ];
   };
 
   return (
@@ -98,7 +105,7 @@ export function ProjectLinkForm({
         <select
           id={id("appRepo")}
           name="appRepo"
-          defaultValue={text("appRepo", initial.appRepo ?? "")}
+          defaultValue={text("appRepo", savedRepo(initial.appRepo))}
           className={SELECT}
           aria-invalid={!!error("appRepo")}
           aria-describedby={describedBy("appRepo", true)}
@@ -129,7 +136,7 @@ export function ProjectLinkForm({
           <select
             id={id("brainRepo")}
             name="brainRepo"
-            defaultValue={text("brainRepo", initial.brainRepo ?? "")}
+            defaultValue={text("brainRepo", savedRepo(initial.brainRepo))}
             className={SELECT}
             aria-invalid={!!error("brainRepo")}
             aria-describedby={describedBy("brainRepo")}
@@ -208,7 +215,7 @@ export function ProjectLinkForm({
           {pending ? "Salvando…" : "Salvar vínculo"}
         </Button>
         <div role="status" aria-live="polite" className="text-sm text-muted-foreground">
-          {submitted ? state.message : notice}
+          {submitted ? state.message : null}
         </div>
       </div>
     </form>

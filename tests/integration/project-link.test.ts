@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
 import { activity } from "@/server/db/schema";
-import { checkBrainFiles } from "@/server/github/brain-files";
+import { checkBrainFiles, saveProjectLink } from "@/server/github/brain-files";
 import type { GitHubAppClient } from "@/server/github/client";
 import { DomainError } from "@/server/services/errors";
 import { syncGitHubInstallations, type InstallationSnapshot } from "@/server/services/github";
@@ -68,11 +68,13 @@ async function failure(promise: Promise<unknown>): Promise<DomainError> {
 }
 
 /** A fake GitHub: the files that exist, per `repo:path`; anything else is missing. */
-function files(existing: string[], calls: string[] = []): Pick<GitHubAppClient, "fileExists"> {
+function files(existing: string[], calls: string[] = []): Pick<GitHubAppClient, "filesExist"> {
   return {
-    async fileExists(installationId, fullName, path) {
-      calls.push(`${installationId}:${fullName}:${path}`);
-      return existing.includes(`${fullName}:${path}`);
+    async filesExist(installationId, fullName, paths) {
+      return paths.map((path) => {
+        calls.push(`${installationId}:${fullName}:${path}`);
+        return existing.includes(`${fullName}:${path}`);
+      });
     },
   };
 }
@@ -204,6 +206,12 @@ describe("updateProjectLink", () => {
     expect(
       ((await issues({ ...LINK, appRepo: "not a repo" })) as Array<{ path: string }>)[0].path,
     ).toBe("appRepo");
+    const source = (await issues({
+      ...LINK,
+      brainSource: "ftp" as never,
+      planPath: "p.md",
+    })) as Array<{ path: string }>;
+    expect(source.map((i) => i.path)).toEqual(["brainSource"]);
   });
 
   it("saves an upload brain without any installation", async () => {
@@ -257,12 +265,37 @@ describe("checkBrainFiles", () => {
     await install(snapshot(6, ["acme/warn-brain"]));
     const p = await project();
     const link = { ...LINK, ...github, brainRepo: "acme/warn-brain", planPath: "nao/existe.md" };
-    const saved = await updateProjectLink(svc(), p.key, link);
-    expect(saved.planPath).toBe("nao/existe.md");
-    expect(await checkBrainFiles(svc(), saved, files(["acme/warn-brain:decisoes.md"]))).toEqual({
-      status: "checked",
-      missing: ["planPath", "questionsPath"],
-    });
+    const { project: saved, check } = await saveProjectLink(
+      svc(),
+      p.key,
+      link,
+      {},
+      files(["acme/warn-brain:decisoes.md"]),
+    );
+    expect(saved).toMatchObject({ planPath: "nao/existe.md", version: p.version + 1 });
+    expect(check).toEqual({ status: "checked", missing: ["planPath", "questionsPath"] });
+
+    // GitHub failing doesn't undo the save either.
+    const down = {
+      filesExist: async () => {
+        throw new Error("GitHub down");
+      },
+    };
+    const error = console.error;
+    console.error = () => {};
+    try {
+      const again = await saveProjectLink(
+        svc(),
+        p.key,
+        { ...link, brainLocalPath: "~/b" },
+        {},
+        down,
+      );
+      expect(again.project.brainLocalPath).toBe("~/b");
+      expect(again.check).toEqual({ status: "unavailable", reason: "error" });
+    } finally {
+      console.error = error;
+    }
   });
 
   it("skips empty paths and non-GitHub brains", async () => {
@@ -292,7 +325,7 @@ describe("checkBrainFiles", () => {
       reason: "no_access",
     });
     const broken = {
-      fileExists: async () => {
+      filesExist: async () => {
         throw Object.assign(new Error("Bad credentials"), { status: 401 });
       },
     };

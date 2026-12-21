@@ -7,6 +7,7 @@ import { ProjectForm } from "@/components/projects/project-form";
 import { ProjectLinkForm } from "@/components/projects/project-link-form";
 import { BRAIN_PATH_FIELDS, type BrainPathField } from "@/server/github/brain-files";
 import { listInstalledRepos } from "@/server/services/github";
+import { LINK_FIELDS } from "@/server/services/project-link";
 import type { Project } from "@/server/services/projects";
 
 import {
@@ -75,7 +76,9 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
         </div>
         {query.saved === "link" ? <LinkCheck project={project} query={query} /> : null}
         <ProjectLinkForm
-          key={project.version}
+          // Remounts after each save (`at`) or when the saved link changes, not when an edit
+          // elsewhere on the page bumps the version.
+          key={JSON.stringify([LINK_FIELDS.map((f) => project[f]), query.at])}
           action={updateProjectLinkAction.bind(null, project.id, project.version)}
           initial={project}
           repos={repos}
@@ -125,7 +128,7 @@ function LinkCheck({
     return (
       <p role="status" className="max-w-xl text-sm text-muted-foreground">
         Vínculo salvo.
-        {project.brainSource === "github" ? " Os arquivos do brain estão na branch padrão." : ""}
+        {one(query.checked) === "1" ? " Os arquivos do brain estão na branch padrão." : ""}
       </p>
     );
   }

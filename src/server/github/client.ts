@@ -12,10 +12,10 @@ export interface GitHubAppClient {
   /** Every installation of the App, with the repositories each can read. */
   listInstallations(): Promise<InstallationSnapshot[]>;
   /**
-   * Whether `path` is a file on the repo's default branch. `false` for a missing file or a folder;
-   * other failures (credentials, rate limit, GitHub down) throw.
+   * For each path, whether it is a file on the repo's default branch (`false` for a missing file
+   * or a folder). Other failures (credentials, rate limit, GitHub down) throw.
    */
-  fileExists(installationId: number, fullName: string, path: string): Promise<boolean>;
+  filesExist(installationId: number, fullName: string, paths: string[]): Promise<boolean[]>;
 }
 
 export function createGitHubAppClient({
@@ -55,23 +55,27 @@ export function createGitHubAppClient({
       }
       return snapshots;
     },
-    async fileExists(installationId, fullName, path) {
+    async filesExist(installationId, fullName, paths) {
       const [owner, repo] = fullName.split("/");
-      const octokit = await app.getInstallationOctokit(installationId);
-      try {
-        // No `ref`: the contents API reads the default branch. The `object` media type answers
-        // with metadata only, whatever the file's size.
-        const { data } = await octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
-          owner,
-          repo,
-          path,
-          headers: { accept: "application/vnd.github.object+json" },
-        });
-        return (data as { type?: string }).type === "file";
-      } catch (error) {
-        if ((error as { status?: number }).status === 404) return false;
-        throw error;
-      }
+      const octokit = await app.getInstallationOctokit(installationId); // one token for all paths
+      return Promise.all(
+        paths.map(async (path) => {
+          try {
+            // No `ref`: the contents API reads the default branch. The `object` media type
+            // answers with metadata only, whatever the file's size.
+            const { data } = await octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
+              owner,
+              repo,
+              path,
+              headers: { accept: "application/vnd.github.object+json" },
+            });
+            return (data as { type?: string }).type === "file";
+          } catch (error) {
+            if ((error as { status?: number }).status === 404) return false;
+            throw error;
+          }
+        }),
+      );
     },
   };
 }

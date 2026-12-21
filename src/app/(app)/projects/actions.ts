@@ -5,10 +5,10 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { formValues, type FormState } from "@/lib/form-state";
+import type { ProjectLinkInput } from "@/lib/schemas/project";
 import { userServiceContext } from "@/server/auth/service-context";
-import { checkBrainFiles } from "@/server/github/brain-files";
+import { saveProjectLink } from "@/server/github/brain-files";
 import { toFormState } from "@/server/http/form-errors";
-import { updateProjectLink } from "@/server/services/project-link";
 import {
   archiveProject,
   createProject,
@@ -89,11 +89,11 @@ export async function updateProjectLinkAction(
   const svc = await userServiceContext();
   const bound = parseBound(ref, version);
   const values = formValues(formData);
-  const brainSource =
-    values.brainSource === "github" || values.brainSource === "upload" ? values.brainSource : null;
-  let project;
+  // The schema rejects anything that isn't a source; only the empty choice means "no brain".
+  const brainSource = (orNull(values.brainSource) ?? null) as ProjectLinkInput["brainSource"];
+  let saved;
   try {
-    project = await updateProjectLink(
+    saved = await saveProjectLink(
       svc,
       bound.ref,
       {
@@ -111,9 +111,10 @@ export async function updateProjectLinkAction(
   } catch (error) {
     return { ...toFormState(error), values };
   }
-  // The save already happened; a failed check only means "couldn't look".
-  const check = await checkBrainFiles(svc, project);
-  const query = new URLSearchParams({ saved: "link" });
+  const { project, check } = saved;
+  // `at` makes every save a new URL, so the form remounts and drops a previous error.
+  const query = new URLSearchParams({ saved: "link", at: Date.now().toString(36) });
+  if (check.status === "checked") query.set("checked", "1");
   if (check.status === "checked" && check.missing.length > 0) {
     query.set("missing", check.missing.join(","));
   }

@@ -27,7 +27,7 @@ export type ProjectLink = Pick<Project, (typeof LINK_FIELDS)[number]>;
  * Saves the project's repos, brain source and brain paths, all fields at once. A repo must be one
  * the GitHub App can read (stored as GitHub spells it); a repo that's already saved stays valid
  * even if the App lost access, so unrelated edits still save. Nothing stops two projects from
- * sharing a brain with different plans (one brain, LabVet and PLANVET). Whether the files exist
+ * sharing a brain with different plans (one client brain, two products). Whether the files exist
  * is checked after saving (`checkBrainFiles`), as a warning.
  */
 export async function updateProjectLink(

@@ -105,7 +105,7 @@ test("link a brain: defaults fill the paths, errors keep the form, saving shows 
   await link.getByRole("textbox", { name: "Caminho local do brain" }).fill("~/dev/exemplo/brain");
   await link.getByRole("checkbox", { name: /Automação de PR/ }).uncheck();
   await link.getByRole("button", { name: "Salvar vínculo" }).click();
-  await expect(page).toHaveURL(`/projects/${key}/settings?saved=link`);
+  await expect(page).toHaveURL(new RegExp(`/projects/${key}/settings\\?saved=link`));
   await expect(link.getByText("Vínculo salvo.")).toBeVisible();
 
   // After saving, an empty questions path stays empty (not refilled with the default).
