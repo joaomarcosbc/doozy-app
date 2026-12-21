@@ -250,8 +250,9 @@ Rules:
 - The service worker caches only `/offline.html` and the icons. **Never cache pages or API responses**:
   they carry João's data. Navigations go to the network; when that fails, the offline page is shown.
   Bump `CACHE` in `sw.js` when the shell changes.
-- `experimental.useOffline` is on: navigations and Server Actions wait and retry when the network comes
-  back, and `OfflineBanner` says so.
+- No offline data mode: actions fail without a network, as before, and `OfflineBanner` (browser
+  `online`/`offline` events) says so. `experimental.useOffline` was tried and dropped: it queues Server
+  Actions silently, so a move looked saved while nothing was.
 - `src/proxy.ts` lets root-level static files (`*.js`, `*.html`, `*.webmanifest`…) and `/icons/*` through
   without a session; anything new the PWA needs before sign-in must match there.
 - Screens João uses on the phone (Hoje, Inbox, quick capture, card panel) must work at 375 px: header labels

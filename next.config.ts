@@ -6,8 +6,6 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,
-  // Offline detection and retry of navigations and Server Actions (T2.11), read by useOffline.
-  experimental: { useOffline: true },
   turbopack: {
     rules: {
       "*.css": {
