@@ -1,0 +1,181 @@
+import { formatDate } from "./dates";
+import { PRIORITY_LABELS, STATUS_LABELS } from "./labels";
+
+/** One readable line of a change: "prioridade: Média → Alta". `long` values (Markdown) fold away. */
+export type ChangeLine = { field: string; from?: string; to?: string; long?: boolean };
+
+export type DescribedActivity = { summary: string; changes: ChangeLine[] };
+
+type Entry = { action: string; diff: Record<string, unknown> | null };
+type FieldChange = { from: unknown; to: unknown };
+
+const isChange = (v: unknown): v is FieldChange =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && "from" in v && "to" in v;
+
+const FIELD_LABELS: Record<string, string> = {
+  ref: "referência",
+  project: "projeto",
+  key: "chave",
+  name: "nome",
+  title: "título",
+  status: "status",
+  column: "coluna",
+  priority: "prioridade",
+  dueDate: "prazo",
+  blocked: "bloqueado",
+  blockedReason: "motivo do bloqueio",
+  labels: "etiquetas",
+  description: "descrição",
+  color: "cor",
+  icon: "ícone",
+  text: "texto",
+  done: "feito",
+  order: "ordem",
+  body: "texto",
+  scope: "escopo",
+};
+
+const FIELD_ORDER = Object.keys(FIELD_LABELS);
+
+/** Fields whose values are Markdown or other long text: shown folded, before and after. */
+const LONG = new Set(["description", "body"]);
+
+const EMPTY = "vazio";
+
+function formatValue(field: string, value: unknown, today?: string): string {
+  if (value === null || value === undefined || value === "") {
+    if (field === "dueDate") return "sem prazo";
+    return EMPTY;
+  }
+  if (field === "status" && typeof value === "string" && value in STATUS_LABELS) {
+    return STATUS_LABELS[value as keyof typeof STATUS_LABELS];
+  }
+  if (field === "priority" && typeof value === "string" && value in PRIORITY_LABELS) {
+    return PRIORITY_LABELS[value as keyof typeof PRIORITY_LABELS];
+  }
+  if (field === "dueDate" && typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)) {
+    return formatDate(value, today);
+  }
+  if (typeof value === "boolean") return value ? "sim" : "não";
+  if (Array.isArray(value)) return value.length === 0 ? "nenhuma" : value.map(String).join(", ");
+  if (field === "scope" && value === "read") return "leitura";
+  if (field === "scope" && value === "write") return "escrita";
+  return String(value);
+}
+
+const label = (field: string) => FIELD_LABELS[field] ?? field;
+
+/** "changed" (older entries recorded a description edit without its text). */
+function changeLine(field: string, value: unknown, today?: string): ChangeLine | null {
+  if (field === "description" && value === "changed") return { field: label(field) };
+  if (!isChange(value)) return null;
+  const line: ChangeLine = {
+    field: label(field),
+    from: formatValue(field, value.from, today),
+    to: formatValue(field, value.to, today),
+  };
+  if (LONG.has(field)) line.long = true;
+  return line;
+}
+
+/** Every `{ from, to }` in the diff, in the diff's order, minus the fields named in `skip`. */
+function changesOf(diff: Record<string, unknown> | null, skip: string[] = [], today?: string) {
+  if (!diff) return [];
+  // jsonb doesn't keep key order: show fields in a fixed one (FIELD_LABELS'), unknown ones last.
+  const rank = (field: string) => {
+    const i = FIELD_ORDER.indexOf(field);
+    return i === -1 ? FIELD_ORDER.length : i;
+  };
+  return Object.entries(diff)
+    .filter(([field]) => !skip.includes(field))
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([field, value]) => changeLine(field, value, today))
+    .filter((c): c is ChangeLine => c !== null);
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/**
+ * An activity entry in PT-BR (RF-15): what happened, and before → after per field, e.g.
+ * "prioridade: Média → Alta"; "movido de Fazendo para Revisão".
+ */
+export function describeActivity({ action, diff }: Entry, today?: string): DescribedActivity {
+  const d = diff ?? {};
+  const changes = (skip?: string[]) => changesOf(diff, skip, today);
+  switch (action) {
+    case "task.created":
+      return { summary: `criou ${str(d.ref)}`.trim(), changes: [] };
+    case "task.updated":
+      return { summary: "editou o cartão", changes: changes() };
+    case "task.moved": {
+      const column = isChange(d.column) ? d.column : null;
+      return {
+        summary: column
+          ? `moveu de ${formatValue("column", column.from)} para ${formatValue("column", column.to)}`
+          : "moveu o cartão",
+        changes: changes(["column"]),
+      };
+    }
+    case "task.triaged": {
+      const ref = isChange(d.ref) ? d.ref : null;
+      return {
+        summary: ref ? `triou: ${str(ref.from)} virou ${str(ref.to)}` : "triou o cartão",
+        changes: changes(["ref"]),
+      };
+    }
+    case "task.archived":
+      return { summary: "arquivou o cartão", changes: [] };
+    case "task.unarchived":
+      return { summary: "desarquivou o cartão", changes: [] };
+    case "task.deleted":
+      return { summary: `excluiu ${str(d.ref)}`.trim(), changes: [] };
+    case "checklist.added":
+      return { summary: `adicionou ao checklist: ${str(d.text)}`, changes: [] };
+    case "checklist.updated": {
+      const done = isChange(d.done) ? d.done : null;
+      const item = str(d.item);
+      if (done && !isChange(d.text)) {
+        return {
+          summary: done.to ? `marcou como feito: ${item}` : `desmarcou: ${item}`,
+          changes: [],
+        };
+      }
+      return { summary: `editou um item do checklist`, changes: changes(["item"]) };
+    }
+    case "checklist.removed":
+      return { summary: `removeu do checklist: ${str(d.text)}`, changes: [] };
+    case "checklist.reordered":
+      return { summary: "reordenou o checklist", changes: changes() };
+    case "comment.added":
+      return { summary: "comentou", changes: [] };
+    case "comment.updated":
+      return { summary: "editou um comentário", changes: changes() };
+    case "comment.deleted":
+      return { summary: "excluiu um comentário", changes: [] };
+    case "project.created":
+      return { summary: `criou o projeto ${str(d.key)}`.trim(), changes: [] };
+    case "project.updated":
+      return { summary: "editou o projeto", changes: changes() };
+    case "project.archived":
+      return { summary: "arquivou o projeto", changes: [] };
+    case "project.unarchived":
+      return { summary: "desarquivou o projeto", changes: [] };
+    case "column.created":
+      return {
+        summary: `criou a coluna ${str(d.name)} (${formatValue("status", d.status)})`,
+        changes: [],
+      };
+    case "column.updated":
+      return { summary: "editou uma coluna", changes: changes() };
+    case "column.reordered":
+      return { summary: "reordenou as colunas", changes: changes() };
+    case "column.deleted":
+      return { summary: `excluiu a coluna ${str(d.name)}`, changes: [] };
+    case "token.created":
+      return { summary: `criou o token ${str(d.name)}`, changes: [] };
+    case "token.revoked":
+      return { summary: `revogou o token ${str(d.name)}`, changes: [] };
+    default:
+      return { summary: action, changes: changes() };
+  }
+}

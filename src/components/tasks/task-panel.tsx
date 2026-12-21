@@ -12,9 +12,11 @@ import {
   updateTaskAction,
 } from "@/app/(app)/task-actions";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
+import { Comments } from "@/components/tasks/comments";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
 import { LabelsEditor } from "@/components/tasks/labels-editor";
 import type { CaptureProject } from "@/components/tasks/quick-capture";
+import { useMutation } from "@/components/tasks/use-mutation";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -29,29 +31,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { daysBetween } from "@/lib/dates";
 import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
-import type { FormState } from "@/lib/form-state";
 import { PRIORITY_LABELS, STATUS_LABELS } from "@/lib/labels";
 import type { UpdateTaskInput } from "@/lib/schemas/task";
+import type { CommentView } from "@/server/services/comments";
 import type { TaskDetail } from "@/server/services/tasks";
-
-/**
- * Runs a Server Action and reports back. On `version_conflict` it re-reads the card (PRD 5.5) and
- * the warning stays on screen: the panel is keyed by card, not version, so it keeps this state.
- */
-export function useMutation() {
-  const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [result, setResult] = useState<FormState>({});
-  const run = (action: () => Promise<FormState>, onDone?: () => void) =>
-    startTransition(async () => {
-      const next = await action();
-      setResult(next);
-      if (next.ok) onDone?.();
-      // Stale data (a version conflict, or something deleted elsewhere): read it again.
-      else if (!next.fieldErrors) router.refresh();
-    });
-  return { pending, result, run };
-}
 
 const selectClass =
   "h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50 dark:bg-input/30";
@@ -61,8 +44,13 @@ export function TaskPanel({
   projectLabels,
   today,
   projects = [],
+  comments,
+  history,
 }: {
   task: TaskDetail;
+  comments: CommentView[];
+  /** The card's history, rendered on the server. */
+  history: React.ReactNode;
   projectLabels: string[];
   today: string;
   /** Inbox cards: the projects it can be triaged into. */
@@ -236,6 +224,15 @@ export function TaskPanel({
         />
 
         <ChecklistEditor taskId={task.id} items={task.checklist} />
+
+        <Comments taskId={task.id} comments={comments} />
+
+        <section aria-labelledby={`${uid}-history`} className="grid gap-3">
+          <h3 id={`${uid}-history`} className="text-sm font-medium">
+            Histórico
+          </h3>
+          {history}
+        </section>
 
         <div className="flex flex-wrap gap-2 border-t pt-4">
           <Button

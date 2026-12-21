@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
 import { todayISO } from "@/lib/dates";
 import { userServiceContext } from "@/server/auth/service-context";
@@ -30,7 +31,11 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
   if (task.project && (task.project.key !== key || String(task.number) !== n)) {
     redirect(`/projects/${task.project.key}/tasks/${task.number}`);
   }
-  const labels = task.project ? await listLabels(svc, task.project.id) : [];
+  const today = todayISO();
+  const [labels, extras] = await Promise.all([
+    task.project ? listLabels(svc, task.project.id) : [],
+    loadCardExtras(svc, task.id, today),
+  ]);
   // Keyed by card, not version: a conflict re-read keeps the panel and its warning, while
   // uncontrolled fields re-key on the values they show.
   return (
@@ -38,7 +43,9 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
       key={task.id}
       task={task}
       projectLabels={labels.map((l) => l.name)}
-      today={todayISO()}
+      today={today}
+      comments={extras.comments}
+      history={extras.history}
     />
   );
 }

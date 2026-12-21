@@ -425,7 +425,9 @@ export async function updateTask(
     if (!changed) return after;
 
     const diff: Record<string, unknown> = diffFields(before, after, TRACKED);
-    if (before.descriptionMd !== after.descriptionMd) diff.description = "changed";
+    if (before.descriptionMd !== after.descriptionMd) {
+      diff.description = { from: before.descriptionMd, to: after.descriptionMd };
+    }
     if (fromColumn !== undefined) diff.column = { from: fromColumn, to: toColumn };
     if (labelsChanged) diff.labels = { from: labelsBefore, to: await labelNamesOf(tx, after.id) };
     if (Object.keys(diff).length > 0) {

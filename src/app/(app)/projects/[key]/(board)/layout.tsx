@@ -1,4 +1,4 @@
-import { Settings } from "lucide-react";
+import { History, Settings } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -48,13 +48,22 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
             </p>
           </div>
         </div>
-        <Link
-          href={`/projects/${project.key}/settings`}
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-        >
-          <Settings aria-hidden />
-          Configurações
-        </Link>
+        <nav aria-label="Seções do projeto" className="flex gap-2">
+          <Link
+            href={`/projects/${project.key}/activity`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <History aria-hidden />
+            Atividade
+          </Link>
+          <Link
+            href={`/projects/${project.key}/settings`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Settings aria-hidden />
+            Configurações
+          </Link>
+        </nav>
       </div>
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">

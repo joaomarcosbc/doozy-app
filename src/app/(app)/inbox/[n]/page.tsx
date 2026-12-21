@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
+import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
 import { todayISO } from "@/lib/dates";
 import { userServiceContext } from "@/server/auth/service-context";
@@ -28,13 +29,19 @@ async function Task({ params }: Pick<PageProps<"/inbox/[n]">, "params">) {
     if (error instanceof DomainError && error.code === "not_found") notFound();
     throw error;
   }
-  const projects = await listProjects(svc);
+  const today = todayISO();
+  const [projects, extras] = await Promise.all([
+    listProjects(svc),
+    loadCardExtras(svc, task.id, today),
+  ]);
   return (
     <TaskPanel
       key={task.id}
       task={task}
       projectLabels={[]}
-      today={todayISO()}
+      today={today}
+      comments={extras.comments}
+      history={extras.history}
       projects={projects.map(({ id, key, name }) => ({ id, key, name }))}
     />
   );
