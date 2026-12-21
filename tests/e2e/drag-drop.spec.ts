@@ -130,3 +130,48 @@ test("a move the server refuses is undone on screen", async ({ page }) => {
   await expect(titlesIn(page, "A fazer")).toHaveText([/Fica/]);
   expect(await statusOf(key, 1)).toBe("todo");
 });
+
+async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, from.y, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 15 });
+  await page.mouse.up();
+}
+
+test("mouse: the empty lower part of a column takes a drop, at the end", async ({ page }) => {
+  const key = await createProject(page);
+  await addCards(page, "Backlog", ["Vai"]);
+  await addCards(page, "A fazer", ["Um", "Dois"]);
+  const card = (await cardLink(page, key, 1).boundingBox())!;
+  const target = (await column(page, "A fazer").boundingBox())!;
+  // Well below the last card and its form, near the bottom of the column.
+  await drag(
+    page,
+    { x: card.x + card.width / 2, y: card.y + card.height / 2 },
+    { x: target.x + target.width / 2, y: target.y + target.height - 20 },
+  );
+  await expect(titlesIn(page, "A fazer")).toHaveText([/Um/, /Dois/, /Vai/]);
+  await expect.poll(() => statusOf(key, 1)).toBe("todo");
+  await page.reload();
+  await expect(titlesIn(page, "A fazer")).toHaveText([/Um/, /Dois/, /Vai/]);
+});
+
+test("a failed request undoes the move and keeps the board", async ({ page }) => {
+  const key = await createProject(page);
+  await addCards(page, "A fazer", ["Offline"]);
+  // Server Action POSTs fail as if the network dropped.
+  await page.route(`**/projects/${key}**`, (route) =>
+    route.request().method() === "POST" && route.request().headers()["next-action"]
+      ? route.abort("internetdisconnected")
+      : route.fallback(),
+  );
+  await cardLink(page, key, 1).focus();
+  await press(page, "Space", /^[A-Z]+-\d+ em A fazer/);
+  await press(page, "ArrowRight", /em Fazendo/);
+  await press(page, "Space", /solto em Fazendo/);
+  await expect(page.getByRole("alert").filter({ hasText: /Não foi possível mover/ })).toBeVisible();
+  await expect(titlesIn(page, "A fazer")).toHaveText([/Offline/]);
+  await expect(page.getByRole("list", { name: "Quadro" })).toBeVisible();
+  expect(await statusOf(key, 1)).toBe("todo");
+});

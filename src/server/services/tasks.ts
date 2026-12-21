@@ -507,21 +507,23 @@ async function rankBetweenNeighbours(
   target: { afterId?: string | null; beforeId?: string | null },
 ): Promise<string | null> {
   const others = and(eq(tasks.columnId, columnId), ne(tasks.id, task.id));
-  const anchorRank = async (id: string, field: "afterId" | "beforeId") => {
+  const rankOf = async (id: string | null | undefined) => {
+    if (!id) return undefined;
     const [row] = await tx
       .select({ rank: tasks.rank })
       .from(tasks)
       .where(and(others, eq(tasks.id, id)));
-    if (!row) {
-      throw validationFailed([{ path: [field], message: "Not a card of that column" }]);
-    }
-    return row.rank!;
+    return row?.rank ?? undefined;
   };
+  // Neighbours are hints: one moved or archived elsewhere since the caller looked falls back to
+  // the other, then to the end of the column.
+  const afterRank = await rankOf(target.afterId);
+  const beforeRank = afterRank === undefined ? await rankOf(target.beforeId) : undefined;
 
   let prev: string | null;
   let next: string | null;
-  if (target.afterId) {
-    prev = await anchorRank(target.afterId, "afterId");
+  if (afterRank !== undefined) {
+    prev = afterRank;
     const [row] = await tx
       .select({ rank: tasks.rank })
       .from(tasks)
@@ -529,8 +531,8 @@ async function rankBetweenNeighbours(
       .orderBy(asc(tasks.rank))
       .limit(1);
     next = row?.rank ?? null;
-  } else if (target.beforeId) {
-    next = await anchorRank(target.beforeId, "beforeId");
+  } else if (beforeRank !== undefined) {
+    next = beforeRank;
     const [row] = await tx
       .select({ rank: tasks.rank })
       .from(tasks)

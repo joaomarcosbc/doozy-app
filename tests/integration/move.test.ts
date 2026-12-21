@@ -92,17 +92,17 @@ describe("moveTask", () => {
     expect(await titlesIn("MVD", "review")).toEqual(["c1", "c2", "c0"]);
   });
 
-  it("refuses a column of another project, a neighbour elsewhere, and read tokens", async () => {
+  it("refuses a column of another project, the Inbox and read tokens", async () => {
     const { byStatus, ids } = await setup("MVE", 2);
     const other = await setup("MVF", 1);
     await expectDomainError(
       moveTask(svc(), "MVE-1", { columnId: other.byStatus.todo.id }),
       "not_found",
     );
-    await expectDomainError(
-      moveTask(svc(), "MVE-1", { columnId: byStatus.todo.id, afterId: ids[1] }), // c1 is in Backlog
-      "validation_failed",
-    );
+    // A neighbour that isn't in the target column (stale) is skipped: the card goes to the end.
+    expect(
+      await moveTask(svc(), "MVE-1", { columnId: byStatus.todo.id, afterId: ids[1] }),
+    ).toMatchObject({ columnId: byStatus.todo.id });
     await expectDomainError(
       moveTask(svc(READER), "MVE-1", { columnId: byStatus.todo.id }),
       "forbidden",
@@ -112,6 +112,15 @@ describe("moveTask", () => {
       moveTask(svc(), inbox.id, { columnId: byStatus.todo.id }),
       "validation_failed",
     );
+  });
+
+  it("falls back to the other neighbour when one moved away", async () => {
+    const { byStatus, ids } = await setup("MVH", 4);
+    const backlog = byStatus.backlog.id;
+    await moveTask(svc(), "MVH-2", { columnId: byStatus.done.id }); // c1 leaves (another tab)
+    // The board still thought: put c3 after c1, before c2.
+    await moveTask(svc(), "MVH-4", { columnId: backlog, afterId: ids[1], beforeId: ids[2] });
+    expect(await titlesIn("MVH", "backlog")).toEqual(["c0", "c3", "c2"]);
   });
 
   it("concurrent drops on the same spot get distinct ranks", async () => {

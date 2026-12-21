@@ -69,13 +69,14 @@ export function BoardColumns({
   const [, startTransition] = useTransition();
   // Lists as they were when the drag started, to undo a cancelled or refused move.
   const snapshot = useRef<Lists | null>(null);
-  // Set after a pointer drag, so the click that ends it doesn't open the card.
-  const justDragged = useRef(false);
+  // Moves sent and not answered yet: server data that arrives meanwhile may not include them.
+  const [saving, setSaving] = useState(0);
 
   // New data from the server (after any save, here or elsewhere) replaces the local lists, except
-  // in the middle of a drag.
+  // in the middle of a drag or while a move is being saved (the data may predate it; the latest
+  // is taken once every move has been answered).
   const [syncedColumns, setSyncedColumns] = useState(columns);
-  if (columns !== syncedColumns && activeId === null) {
+  if (columns !== syncedColumns && activeId === null && saving === 0) {
     setSyncedColumns(columns);
     setLists(toLists(columns));
   }
@@ -154,13 +155,16 @@ export function BoardColumns({
     const from = containerOf(active.id);
     const to = containerOf(over.id);
     if (!from || !to || from === to) return;
+    // Past the middle of the card it's over, it goes after it (the empty end of a column, say).
+    const box = active.rect.current.translated;
+    const below = !!box && box.top > over.rect.top + over.rect.height / 2;
     setLists((current) => {
       const source = current[from];
       const target = current[to];
       const card = source.find((t) => t.id === String(active.id));
       if (!card) return current;
       const overIndex = target.findIndex((t) => t.id === String(over.id));
-      const index = overIndex >= 0 ? overIndex : target.length;
+      const index = overIndex >= 0 ? overIndex + (below ? 1 : 0) : target.length;
       const status = columnById.get(to)!.status;
       return {
         ...current,
@@ -174,8 +178,6 @@ export function BoardColumns({
     const before = snapshot.current;
     snapshot.current = null;
     setActiveId(null);
-    justDragged.current = true;
-    setTimeout(() => (justDragged.current = false), 0);
     const column = containerOf(active.id);
     if (!over || !column || !before) {
       if (before) setLists(before);
@@ -185,25 +187,33 @@ export function BoardColumns({
     const from = list.findIndex((t) => t.id === String(active.id));
     const to = list.findIndex((t) => t.id === String(over.id));
     if (to >= 0 && from !== to) list = arrayMove(list, from, to);
-    const next = { ...lists, [column]: list };
-    setLists(next);
+    setLists({ ...lists, [column]: list });
 
     const index = list.findIndex((t) => t.id === String(active.id));
     const original = containerOf(active.id, before);
     const originalIndex = before[original!].findIndex((t) => t.id === String(active.id));
     if (original === column && originalIndex === index) return; // dropped where it was
 
+    const undo = (message: string) => {
+      setLists(before);
+      setError(message);
+      router.refresh();
+    };
+    setSaving((n) => n + 1);
     startTransition(async () => {
-      const result = await moveTaskAction(
-        String(active.id),
-        column,
-        list[index - 1]?.id ?? null,
-        list[index + 1]?.id ?? null,
-      );
-      if (!result.ok) {
-        setLists(before);
-        setError(result.message ?? "Não foi possível mover o cartão.");
-        router.refresh();
+      try {
+        const result = await moveTaskAction(
+          String(active.id),
+          column,
+          list[index - 1]?.id ?? null,
+          list[index + 1]?.id ?? null,
+        );
+        if (!result.ok) undo(result.message ?? "Não foi possível mover o cartão.");
+      } catch {
+        // Network down, a new deploy, a server error: the board stays, the card goes back.
+        undo("Não foi possível mover o cartão. Confira a conexão e tente de novo.");
+      } finally {
+        setSaving((n) => n - 1);
       }
     });
   }
@@ -250,7 +260,6 @@ export function BoardColumns({
               projectKey={projectKey}
               columnIds={columnIds}
               today={today}
-              justDragged={justDragged}
             />
           ))}
         </ol>
@@ -276,7 +285,6 @@ function BoardColumn({
   projectKey,
   columnIds,
   today,
-  justDragged,
 }: {
   column: Column;
   cards: TaskCardSummary[];
@@ -284,12 +292,13 @@ function BoardColumn({
   projectKey: string;
   columnIds: string[];
   today: string;
-  justDragged: React.RefObject<boolean>;
 }) {
   // The column is a drop target too, so an empty one can receive a card (see `collisions`).
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
   return (
+    // The whole column takes a drop, down to the bottom of the board, not just its list.
     <li
+      ref={setNodeRef}
       data-testid="column"
       aria-label={column.name}
       className="flex w-72 shrink-0 flex-col gap-3 rounded-lg bg-muted/40 p-3"
@@ -303,7 +312,6 @@ function BoardColumn({
       />
       <SortableContext items={cards.map((t) => t.id)} strategy={verticalListSortingStrategy}>
         <ul
-          ref={setNodeRef}
           className={`grid min-h-16 content-start gap-2 rounded-md ${isOver && cards.length === 0 ? "bg-muted" : ""}`}
         >
           {cards.length === 0 ? (
@@ -312,13 +320,7 @@ function BoardColumn({
             </li>
           ) : (
             cards.map((task) => (
-              <SortableCard
-                key={task.id}
-                task={task}
-                projectKey={projectKey}
-                today={today}
-                justDragged={justDragged}
-              />
+              <SortableCard key={task.id} task={task} projectKey={projectKey} today={today} />
             ))
           )}
         </ul>
@@ -332,12 +334,10 @@ function SortableCard({
   task,
   projectKey,
   today,
-  justDragged,
 }: {
   task: TaskCardSummary;
   projectKey: string;
   today: string;
-  justDragged: React.RefObject<boolean>;
 }) {
   const {
     attributes,
@@ -364,9 +364,6 @@ function SortableCard({
         aria-roledescription={attributes["aria-roledescription"]}
         aria-describedby={attributes["aria-describedby"]}
         className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        onClick={(e) => {
-          if (justDragged.current) e.preventDefault();
-        }}
       >
         <TaskCard task={task} projectKey={projectKey} today={today} />
       </Link>
