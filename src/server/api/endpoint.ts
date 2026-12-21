@@ -42,13 +42,21 @@ export type Endpoint = {
   /** POST that takes `Idempotency-Key` (PRD 5.5). */
   idempotent?: boolean;
   run: (ctx: EndpointContext<never, never>) => Promise<unknown>;
+  /**
+   * The resource as it is now, in the API's shape: a `version_conflict` (409) carries it in
+   * `details.current` (PRD 5.5), so the client can merge and retry.
+   */
+  current?: (
+    ctx: Pick<EndpointContext<never, never>, "svc" | "params" | "out">,
+  ) => Promise<unknown>;
 };
 
 export function endpoint<
   Q extends z.ZodObject | undefined = undefined,
   B extends z.ZodType | undefined = undefined,
 >(
-  def: Omit<Endpoint, "run" | "query" | "body"> & {
+  def: Omit<Endpoint, "run" | "query" | "body" | "current"> & {
+    current?: Endpoint["current"];
     query?: Q;
     body?: B;
     run: (

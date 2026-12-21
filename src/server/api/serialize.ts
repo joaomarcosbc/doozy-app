@@ -2,6 +2,7 @@ import type { z } from "zod";
 
 import type { Actor } from "@/server/auth/actor";
 import type { ActivityItem } from "@/server/services/activity";
+import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
 import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
@@ -103,6 +104,29 @@ export function serializers(origin: string) {
     project: (p: ProjectWithColumns): Out<typeof S.projectResponse> => ({
       ...projectFields(p),
       columns: p.columns.map(column),
+    }),
+    board: (b: Board): Out<typeof S.boardResponse> => ({
+      project: projectFields(b.project),
+      columns: b.columns.map((c) => ({
+        id: c.id,
+        name: c.name,
+        status: c.status,
+        position: c.position,
+        version: c.version,
+        cards: c.tasks.map((t) => ({
+          id: t.id,
+          ref: `${b.project.key}-${t.number}`,
+          url: url(`/projects/${b.project.key}/tasks/${t.number}`),
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          due_date: t.dueDate,
+          blocked: t.blocked,
+          labels: t.labels.map((l) => l.name),
+          checklist: t.checklist,
+          version: t.version,
+        })),
+      })),
     }),
     projectSummary: (p: ProjectSummary): Out<typeof S.projectSummaryResponse> => ({
       ...projectFields(p),

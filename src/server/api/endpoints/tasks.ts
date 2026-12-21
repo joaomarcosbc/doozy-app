@@ -34,7 +34,7 @@ import {
 } from "@/server/services/tasks";
 
 import { snakeInput } from "../case";
-import { endpoint } from "../endpoint";
+import { endpoint, type Endpoint } from "../endpoint";
 import * as S from "../schemas";
 import { checklistItemOf, cursor, limit, queryBool } from "./shared";
 
@@ -91,6 +91,13 @@ async function commentOf(svc: ServiceContext, taskRef: string, commentId: string
 }
 
 const tag = "Tasks";
+
+const CURRENT_TASK: Endpoint["current"] = async ({ svc, params, out }) =>
+  out.taskDetail(await getTask(svc, params.ref));
+const CURRENT_COMMENT: Endpoint["current"] = async ({ svc, params, out }) =>
+  out.comment(await commentOf(svc, params.ref, params.id));
+const CURRENT_ITEM: Endpoint["current"] = async ({ svc, params, out }) =>
+  out.checklistItem((await checklistItemOf(svc, params.ref, params.id)).item);
 
 export const taskEndpoints = [
   endpoint({
@@ -167,6 +174,7 @@ export const taskEndpoints = [
     body: updateTaskBody.wire,
     response: S.taskDetailResponse,
     ifMatch: true,
+    current: CURRENT_TASK,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       const after = await updateTask(svc, params.ref, updateTaskBody.toService(body), {
         expectedVersion,
@@ -184,6 +192,7 @@ export const taskEndpoints = [
     scope: "write",
     response: null,
     ifMatch: true,
+    current: CURRENT_TASK,
     run: async ({ svc, params, expectedVersion }) => {
       await deleteTask(svc, params.ref, { expectedVersion });
     },
@@ -200,6 +209,7 @@ export const taskEndpoints = [
     body: moveBody,
     response: S.taskDetailResponse,
     ifMatch: true,
+    current: CURRENT_TASK,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       let columnId = body.column_id;
       if (!columnId) {
@@ -233,6 +243,7 @@ export const taskEndpoints = [
       scope: "write",
       response: S.taskDetailResponse,
       ifMatch: true,
+      current: CURRENT_TASK,
       run: async ({ svc, params, expectedVersion, out }) => {
         const fn = verb === "archive" ? archiveTask : unarchiveTask;
         const after = await fn(svc, params.ref, { expectedVersion });
@@ -251,6 +262,7 @@ export const taskEndpoints = [
     body: triageBody.wire,
     response: S.taskDetailResponse,
     ifMatch: true,
+    current: CURRENT_TASK,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       const after = await triageTask(svc, params.ref, triageBody.toService(body), {
         expectedVersion,
@@ -311,6 +323,7 @@ export const taskEndpoints = [
     body: commentBody.wire,
     response: S.commentResponse,
     ifMatch: true,
+    current: CURRENT_COMMENT,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       await commentOf(svc, params.ref, params.id);
       return out.comment(
@@ -328,6 +341,7 @@ export const taskEndpoints = [
     scope: "write",
     response: null,
     ifMatch: true,
+    current: CURRENT_COMMENT,
     run: async ({ svc, params, expectedVersion }) => {
       await commentOf(svc, params.ref, params.id);
       await deleteComment(svc, params.id, { expectedVersion });
@@ -386,6 +400,7 @@ export const taskEndpoints = [
     body: updateItemBody.wire,
     response: S.checklistItemResponse,
     ifMatch: true,
+    current: CURRENT_ITEM,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       await checklistItemOf(svc, params.ref, params.id);
       return out.checklistItem(
@@ -403,9 +418,11 @@ export const taskEndpoints = [
     summary: "Remove a checklist item",
     scope: "write",
     response: null,
-    run: async ({ svc, params }) => {
+    ifMatch: true,
+    current: CURRENT_ITEM,
+    run: async ({ svc, params, expectedVersion }) => {
       await checklistItemOf(svc, params.ref, params.id);
-      await removeChecklistItem(svc, params.id);
+      await removeChecklistItem(svc, params.id, { expectedVersion });
     },
   }),
 ];

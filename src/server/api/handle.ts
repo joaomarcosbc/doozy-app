@@ -8,11 +8,18 @@ import type { DbOrTx } from "@/server/db/client";
 import { apiRateLimits, idempotencyKeys } from "@/server/db/schema";
 import { requireWrite } from "@/server/services/access";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
-import { conflict, DomainError, unauthorized, validationFailed } from "@/server/services/errors";
+import {
+  conflict,
+  DomainError,
+  forbidden,
+  unauthorized,
+  validationFailed,
+} from "@/server/services/errors";
 import { toErrorResponse } from "@/server/http/errors";
 
 import type { Endpoint } from "./endpoint";
-import { serializers } from "./serialize";
+import { toSnake } from "./case";
+import { serializers, type Serializers } from "./serialize";
 
 export type ApiDeps = {
   db: () => DbOrTx;
@@ -82,13 +89,22 @@ async function rateLimit(db: DbOrTx, tokenId: string): Promise<void> {
       retryAfter: sql<number>`ceil(extract(epoch from (${apiRateLimits.windowStart} + interval '1 minute' - now())))::int`,
     });
   if (row.count === 1) {
-    // A new window: drop this token's old ones.
+    // A new window (at most once a minute per token): drop this token's old windows and its
+    // expired idempotency keys.
     await db
       .delete(apiRateLimits)
       .where(
         and(
           eq(apiRateLimits.tokenId, tokenId),
           lt(apiRateLimits.windowStart, sql`date_trunc('minute', now())`),
+        ),
+      );
+    await db
+      .delete(idempotencyKeys)
+      .where(
+        and(
+          eq(idempotencyKeys.tokenId, tokenId),
+          lt(idempotencyKeys.createdAt, sql`now() - ${IDEMPOTENCY_TTL}::interval`),
         ),
       );
   }
@@ -101,6 +117,16 @@ async function rateLimit(db: DbOrTx, tokenId: string): Promise<void> {
 }
 
 type Answer = { status: number; body: unknown };
+
+/** JSON with object keys sorted: the same request in another key order hashes the same. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
 
 /**
  * Runs a POST once per `Idempotency-Key` (and token): the key's row and the change commit in one
@@ -142,6 +168,56 @@ async function idempotent(
   });
 }
 
+/**
+ * Writes with João's session must come from the app itself (defence in depth on top of the
+ * SameSite cookie and the JSON-only bodies). Browsers send Sec-Fetch-Site or Origin; clients
+ * that send neither aren't browsers, so no other site is acting through them.
+ */
+function sameOrigin(headers: Headers, origin: string) {
+  const site = headers.get("sec-fetch-site");
+  const from = headers.get("origin");
+  const ok =
+    site === "same-origin" ||
+    site === "none" ||
+    (site === null && (from === null || from === origin));
+  if (!ok) throw forbidden("Cross-site request");
+}
+
+/**
+ * Domain errors in the API's terms: validation paths in snake_case under `body.`/`query.` (a
+ * service names `blockedReason`; the client sent `blocked_reason`), and a version conflict's
+ * `details.current` as this endpoint's resource, not the database row.
+ */
+async function shapeError(
+  error: DomainError,
+  ep: Endpoint,
+  params: Record<string, string>,
+  svc: ServiceContext | undefined,
+  out: Serializers,
+) {
+  if (error.code === "validation_failed" && Array.isArray(error.details.issues)) {
+    const queryNames = new Set(Object.keys(ep.query?.shape ?? {}));
+    error.details.issues = (error.details.issues as Array<{ path: string; message: string }>).map(
+      (issue) => {
+        const [head = "", ...rest] = issue.path.split(".");
+        if (["body", "query", "If-Match", "Idempotency-Key"].includes(head)) return issue;
+        const name = toSnake(head);
+        const where = queryNames.has(name) ? "query" : ep.body ? "body" : null;
+        return { ...issue, path: [where, name, ...rest].filter(Boolean).join(".") };
+      },
+    );
+  }
+  if (error.code === "version_conflict") {
+    try {
+      error.details.current =
+        svc && ep.current ? await ep.current({ svc, params, out }) : undefined;
+    } catch {
+      delete error.details.current; // gone meanwhile: the 409 still says what happened
+    }
+    if (error.details.current === undefined) delete error.details.current;
+  }
+}
+
 /** Handles one request to an endpoint: auth, limits, validation, the call, the answer. */
 export async function handle(
   req: Request,
@@ -154,14 +230,23 @@ export async function handle(
   // "bail out" signal (the route is dynamic), which must reach Next, not become a 500 here.
   const headers = req.headers;
   void headers.get("authorization");
+  const url = new URL(req.url);
+  const out = serializers(url.origin);
+  let svc: ServiceContext | undefined;
   try {
     const actor = await deps.actor(headers);
     if (!actor) throw unauthorized();
     const db = deps.db();
+    svc = { db, actor };
     if (actor.type === "agent") await rateLimit(db, actor.id);
     if (ep.scope === "write") requireWrite({ actor }); // a read token: 403 before anything runs
+    if (ep.scope === "write" && actor.type === "user") sameOrigin(headers, url.origin);
 
-    const url = new URL(req.url);
+    const names = [...url.searchParams.keys()];
+    const repeated = names.find((name, i) => names.indexOf(name) !== i);
+    if (repeated) {
+      throw validationFailed([{ path: ["query", repeated], message: "Given more than once" }]);
+    }
     const query = ep.query
       ? parse(ep.query, Object.fromEntries(url.searchParams), "query")
       : (() => {
@@ -170,10 +255,15 @@ export async function handle(
           }
           return {};
         })();
+    if (!ep.ifMatch && headers.has("if-match")) {
+      // Better a clear no than a check the client thinks it has.
+      throw validationFailed([
+        { path: ["If-Match"], message: "This endpoint doesn't take If-Match" },
+      ]);
+    }
+    const expectedVersion = ep.ifMatch ? readIfMatch(req) : undefined;
     const raw = ep.body ? await readBody(req) : undefined;
     const body = ep.body ? parse(ep.body, raw, "body") : undefined;
-    const expectedVersion = ep.ifMatch ? readIfMatch(req) : undefined;
-    const out = serializers(url.origin);
 
     const call = async (svc: ServiceContext): Promise<Answer> => {
       const result = await ep.run({
@@ -189,7 +279,6 @@ export async function handle(
         : { status: ep.status ?? 200, body: result };
     };
 
-    const svc: ServiceContext = { db, actor };
     const key = ep.idempotent ? headers.get("idempotency-key") : null;
     let answer: Answer & { replayed?: boolean };
     if (key !== null && actor.type === "agent") {
@@ -199,7 +288,7 @@ export async function handle(
         ]);
       }
       const hash = createHash("sha256")
-        .update(`${ep.method} ${url.pathname}\n${JSON.stringify(raw ?? null)}`)
+        .update(`${ep.method} ${url.pathname}\n${canonicalJson(raw)}`)
         .digest("hex");
       answer = await idempotent(svc, actor.id, key, hash, call);
     } else {
@@ -213,6 +302,7 @@ export async function handle(
     if (answer.status === 204) return new Response(null, { status: 204, headers: answerHeaders });
     return Response.json(answer.body, { status: answer.status, headers: answerHeaders });
   } catch (error) {
+    if (error instanceof DomainError) await shapeError(error, ep, rawParams, svc, out);
     const response = toErrorResponse(error, requestId);
     if (error instanceof DomainError && error.code === "rate_limited") {
       response.headers.set("retry-after", String(error.details.retry_after ?? 60));

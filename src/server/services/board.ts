@@ -57,31 +57,33 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
     .orderBy(asc(tasks.rank), asc(tasks.number));
 
   const ids = rows.map((r) => r.id);
-  const [labelRows, checklistRows] =
+  // One query at a time: this runs in a transaction, on one connection.
+  const labelRows =
     ids.length === 0
-      ? [[], []]
-      : await Promise.all([
-          svc.db
-            .select({
-              taskId: taskLabels.taskId,
-              id: labels.id,
-              name: labels.name,
-              color: labels.color,
-            })
-            .from(taskLabels)
-            .innerJoin(labels, eq(labels.id, taskLabels.labelId))
-            .where(inArray(taskLabels.taskId, ids))
-            .orderBy(asc(labels.name)),
-          svc.db
-            .select({
-              taskId: checklistItems.taskId,
-              total: count(),
-              done: sql<number>`count(*) filter (where ${checklistItems.done})::int`,
-            })
-            .from(checklistItems)
-            .where(inArray(checklistItems.taskId, ids))
-            .groupBy(checklistItems.taskId),
-        ]);
+      ? []
+      : await svc.db
+          .select({
+            taskId: taskLabels.taskId,
+            id: labels.id,
+            name: labels.name,
+            color: labels.color,
+          })
+          .from(taskLabels)
+          .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+          .where(inArray(taskLabels.taskId, ids))
+          .orderBy(asc(labels.name));
+  const checklistRows =
+    ids.length === 0
+      ? []
+      : await svc.db
+          .select({
+            taskId: checklistItems.taskId,
+            total: count(),
+            done: sql<number>`count(*) filter (where ${checklistItems.done})::int`,
+          })
+          .from(checklistItems)
+          .where(inArray(checklistItems.taskId, ids))
+          .groupBy(checklistItems.taskId);
 
   const labelsByTask = new Map<string, TaskCardSummary["labels"]>();
   for (const { taskId, ...label } of labelRows) {

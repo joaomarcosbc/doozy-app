@@ -80,6 +80,43 @@ export const projectSummaryResponse = z
 
 const projectRef = z.object({ id, key: z.string(), name: z.string() }).strict();
 
+export const boardResponse = z
+  .object({
+    project: z.object({ ...projectFields }).strict(),
+    columns: z.array(
+      z
+        .object({
+          id,
+          name: z.string(),
+          status,
+          position: z.int(),
+          version: z.int(),
+          cards: z
+            .array(
+              z
+                .object({
+                  id,
+                  ref: z.string(),
+                  url: z.url(),
+                  title: z.string(),
+                  status,
+                  priority,
+                  due_date: z.iso.date().nullable(),
+                  blocked: z.boolean(),
+                  labels: z.array(z.string()),
+                  checklist: z.object({ done: z.int(), total: z.int() }).strict(),
+                  version: z.int(),
+                })
+                .strict(),
+            )
+            .meta({ description: "In board order; use their ids as after_id / before_id" }),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: "Board" });
+
 export const checklistItemResponse = z
   .object({
     id,

@@ -5,6 +5,7 @@ import { labels, projects, taskLabels, tasks } from "@/server/db/schema";
 
 import type { ServiceContext } from "./context";
 import { afterCursor, cursorStamp, encodeCursor } from "./cursor";
+import { notFound } from "./errors";
 import { findProject } from "./projects";
 import { taskTextMatch } from "./search";
 import { formatTaskRef, type Task } from "./tasks";
@@ -31,7 +32,7 @@ export async function listTasks(
   const filters: Array<SQL | undefined> = [];
   if (data.project) {
     const project = await findProject(svc.db, data.project);
-    if (!project) return { items: [], nextCursor: null };
+    if (!project) throw notFound("project", data.project);
     filters.push(eq(tasks.projectId, project.id));
   }
   if (data.inbox === true) filters.push(isNull(tasks.projectId));

@@ -468,3 +468,94 @@ describe("labels, today and search", () => {
     expect(exact.body.data[0]).toMatchObject({ ref: "LTA-1", exact: true });
   });
 });
+
+describe("review fixes", () => {
+  it("the board shows card order; after_id / before_id move by it", async () => {
+    await project("BRA");
+    for (const title of ["a", "b", "c"]) await post("/tasks", { project: "BRA", title });
+    const board = async () =>
+      (await api.get("/projects/BRA/board", READ)).body.columns
+        .find((c: { status: string }) => c.status === "backlog")
+        .cards.map((t: { title: string }) => t.title);
+    expect(await board()).toEqual(["a", "b", "c"]);
+    const cards = (await api.get("/projects/BRA/board", READ)).body.columns[0].cards;
+    await api.call("POST", "/tasks/BRA-3/move", {
+      token: WRITE,
+      body: {
+        column_id: (await api.get("/projects/BRA", READ)).body.columns[0].id,
+        before_id: cards[0].id,
+      },
+    });
+    expect(await board()).toEqual(["c", "a", "b"]);
+  });
+
+  it("409 carries the current resource in the API's shape", async () => {
+    await project("VCA");
+    const task = await post("/tasks", { project: "VCA", title: "v1", labels: ["x"] });
+    await patch("/tasks/VCA-1", { title: "v2" }, task.body.version);
+    const stale = await patch("/tasks/VCA-1", { title: "v3" }, task.body.version);
+    expect(stale.status).toBe(409);
+    const current = stale.body.error.details.current;
+    expect(current).toMatchObject({
+      ref: "VCA-1",
+      title: "v2",
+      labels: ["x"],
+      version: task.body.version + 1,
+    });
+    expect(current.descriptionMd).toBeUndefined();
+    expect(current.description_md).toBe("");
+
+    const item = await post("/tasks/VCA-1/checklist", { text: "um" });
+    await patch(`/tasks/VCA-1/checklist/${item.body.id}`, { done: true }, item.body.version);
+    const gone = await api.call("DELETE", `/tasks/VCA-1/checklist/${item.body.id}`, {
+      token: WRITE,
+      headers: { "if-match": String(item.body.version) },
+    });
+    expect(gone.status).toBe(409);
+    expect(gone.body.error.details.current).toMatchObject({ id: item.body.id, done: true });
+  });
+
+  it("validation paths in the wire's names; repeated params, stray If-Match, unknown project", async () => {
+    await project("VPA");
+    await post("/tasks", { project: "VPA", title: "t" });
+    const blocked = await patch("/tasks/VPA-1", { blocked: true });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.details.issues[0].path).toBe("body.blocked_reason");
+    expect((await api.get("/tasks?status=todo&status=backlog", READ)).status).toBe(422);
+    const stray = await api.call("PUT", "/tasks/VPA-1/checklist/order", {
+      token: WRITE,
+      body: { item_ids: [] },
+      headers: { "if-match": "1" },
+    });
+    expect(stray.status).toBe(422);
+    expect(stray.body.error.details.issues[0].path).toBe("If-Match");
+    expect((await api.get("/tasks?project=NOPE", READ)).status).toBe(404);
+  });
+
+  it("the same Idempotency-Key with the same body in another key order replays", async () => {
+    await project("IKA");
+    const h = { "idempotency-key": "ordem" };
+    const first = await post("/tasks", { title: "a", project: "IKA" }, WRITE, h);
+    const again = await post("/tasks", { project: "IKA", title: "a" }, WRITE, h);
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    expect(again.body.id).toBe(first.body.id);
+  });
+
+  it("session writes from another site are refused", async () => {
+    api.signIn({ id: "u-joao", name: "João" });
+    try {
+      const cross = await api.call("POST", "/projects", {
+        body: { key: "XSA", name: "x" },
+        headers: { "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+      });
+      expect(cross.status).toBe(403);
+      const same = await api.call("POST", "/projects", {
+        body: { key: "XSA", name: "x" },
+        headers: { "sec-fetch-site": "same-origin", origin: "http://doozy.test" },
+      });
+      expect(same.status).toBe(201);
+    } finally {
+      api.signIn(null);
+    }
+  });
+});

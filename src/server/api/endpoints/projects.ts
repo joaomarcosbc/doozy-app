@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createColumnInput, reorderColumnsInput, updateColumnInput } from "@/lib/schemas/column";
 import { createProjectInput, updateProjectInput } from "@/lib/schemas/project";
 import { listProjectActivity } from "@/server/services/activity";
+import { getBoard } from "@/server/services/board";
 import {
   createColumn,
   deleteColumn,
@@ -19,7 +20,7 @@ import {
 } from "@/server/services/projects";
 
 import { snakeInput } from "../case";
-import { endpoint } from "../endpoint";
+import { endpoint, type Endpoint } from "../endpoint";
 import * as S from "../schemas";
 import { columnOf, cursor, limit, queryBool } from "./shared";
 
@@ -30,6 +31,11 @@ const updateColumnBody = snakeInput(updateColumnInput);
 const reorderColumnsBody = snakeInput(reorderColumnsInput);
 
 const tag = "Projects";
+
+const CURRENT_PROJECT: Endpoint["current"] = async ({ svc, params, out }) =>
+  out.project(await getProject(svc, params.key));
+const CURRENT_COLUMN: Endpoint["current"] = async ({ svc, params, out }) =>
+  out.column((await columnOf(svc, params.key, params.id)).column);
 
 export const projectEndpoints = [
   endpoint({
@@ -87,6 +93,7 @@ export const projectEndpoints = [
     body: updateProjectBody.wire,
     response: S.projectResponse,
     ifMatch: true,
+    current: CURRENT_PROJECT,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       const after = await updateProject(svc, params.key, updateProjectBody.toService(body), {
         expectedVersion,
@@ -104,6 +111,7 @@ export const projectEndpoints = [
       scope: "write",
       response: S.projectResponse,
       ifMatch: true,
+      current: CURRENT_PROJECT,
       run: async ({ svc, params, expectedVersion, out }) => {
         const fn = verb === "archive" ? archiveProject : unarchiveProject;
         const after = await fn(svc, params.key, { expectedVersion });
@@ -111,6 +119,18 @@ export const projectEndpoints = [
       },
     }),
   ),
+  endpoint({
+    method: "GET",
+    path: "/projects/{key}/board",
+    operationId: "getBoard",
+    tag,
+    summary: "The board: columns in order, each with its cards in board order",
+    description:
+      "Archived cards are left out. Card ids here are what `after_id` / `before_id` refer to when moving.",
+    scope: "read",
+    response: S.boardResponse,
+    run: async ({ svc, params, out }) => out.board(await getBoard(svc, params.key)),
+  }),
   endpoint({
     method: "GET",
     path: "/projects/{key}/activity",
@@ -181,6 +201,7 @@ export const projectEndpoints = [
     body: updateColumnBody.wire,
     response: S.columnResponse,
     ifMatch: true,
+    current: CURRENT_COLUMN,
     run: async ({ svc, params, body, expectedVersion, out }) => {
       await columnOf(svc, params.key, params.id);
       return out.column(
@@ -198,6 +219,7 @@ export const projectEndpoints = [
     scope: "write",
     response: null,
     ifMatch: true,
+    current: CURRENT_COLUMN,
     run: async ({ svc, params, expectedVersion }) => {
       await columnOf(svc, params.key, params.id);
       await deleteColumn(svc, params.id, { expectedVersion });

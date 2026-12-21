@@ -37,9 +37,10 @@ const ERRORS: Record<number, string> = {
   401: "No token or session, or a revoked token",
   403: "A read-only token on a write, or not allowed",
   404: "Not found",
-  409: "version_conflict (details.current has the current state) or conflict",
-  422: "validation_failed (details.issues)",
+  409: "version_conflict (details.current: the resource as it is now, in this endpoint's shape) or conflict",
+  422: "validation_failed (details.issues: path like body.blocked_reason or query.status, and message)",
   429: `rate_limited: more than ${RATE_LIMIT_PER_MINUTE} requests per minute for this token (Retry-After)`,
+  500: "internal_error (details.request_id, also in the x-request-id header)",
 };
 
 /** The OpenAPI 3.1 document of /api/v1 (PRD 5.6), generated from the endpoints' zod schemas. */
@@ -121,13 +122,7 @@ export function openApiDocument(endpoints: Endpoint[] = ENDPOINTS) {
       });
     }
     const status = ep.response === null ? 204 : (ep.status ?? 200);
-    const errorCodes = [
-      401,
-      404,
-      429,
-      ...(ep.scope === "write" ? [403, 409] : []),
-      ...(ep.query || ep.body || ep.ifMatch ? [422] : []),
-    ];
+    const errorCodes = [401, 404, 422, 429, 500, ...(ep.scope === "write" ? [403, 409] : [])];
     const operation: Record<string, unknown> = {
       operationId: ep.operationId,
       tags: [ep.tag],
@@ -172,7 +167,7 @@ export function openApiDocument(endpoints: Endpoint[] = ENDPOINTS) {
     components: {
       securitySchemes: {
         bearer: { type: "http", scheme: "bearer", description: "Agent token (dz_…)" },
-        session: { type: "apiKey", in: "cookie", name: "better-auth.session_token" },
+        session: { type: "apiKey", in: "cookie", name: "__Secure-better-auth.session_token" },
       },
       schemas: { ...requestSchemas, ...responseSchemas },
       responses: Object.fromEntries(
