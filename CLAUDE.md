@@ -102,7 +102,9 @@ drizzle/                   Generated SQL migrations
   Inbox shape. Services still validate first and return domain errors.
 - `project_key_aliases` holds every key a project has had, including the current one; the project service
   writes it with `projects.key` in the same transaction, which keeps keys unique across history.
-- `pnpm db:seed` only runs against a local host unless `ALLOW_SEED=1`.
+- `pnpm db:seed` only runs against a local host unless `ALLOW_SEED=1`. `next dev`, `pnpm db:migrate` and the
+  E2E session fixture refuse a non-local `DATABASE_URL` unless `ALLOW_REMOTE_DATABASE=1`: the Neon integration
+  puts the production URL in the Development environment, so `vercel env pull` would point dev at production.
 - Integration tests: call `setupTestDb()` at the top of the file to get a fresh, migrated database cloned
   from a per-run template (`tests/helpers/global-setup.ts`). Concurrent runs don't interfere.
 

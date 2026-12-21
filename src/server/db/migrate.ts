@@ -9,7 +9,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Client } from "pg";
 
-import { databaseUrl } from "./env";
+import { assertLocalDatabase, databaseUrl } from "./env";
 import { loadLocalEnv } from "./load-env";
 
 export const MIGRATIONS_FOLDER = "./drizzle";
@@ -38,6 +38,8 @@ if (isMainModule(import.meta.url)) {
   // Neon's pooler (PgBouncer) doesn't keep session-level advisory locks; migrate over a direct
   // connection when one is available.
   const url = process.env.DATABASE_URL_UNPOOLED || databaseUrl();
+  // Deploys migrate through migrate-deploy.ts; this script is for local databases.
+  assertLocalDatabase(url, "pnpm db:migrate");
   const host = new URL(url).host;
   console.log(`Applying migrations to ${host}…`);
   runMigrations(url)

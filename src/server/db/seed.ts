@@ -10,7 +10,7 @@ import { Pool } from "pg";
 import { DEFAULT_COLUMNS, type TaskPriority, type TaskStatus } from "@/lib/domain";
 
 import type { Database } from "./client";
-import { databaseUrl } from "./env";
+import { databaseUrl, isLocalDatabase } from "./env";
 import { loadLocalEnv } from "./load-env";
 import { isMainModule } from "./migrate";
 import * as schema from "./schema";
@@ -68,14 +68,12 @@ export async function seed(db: Database) {
   });
 }
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
 if (isMainModule(import.meta.url)) {
   loadLocalEnv();
   const url = databaseUrl();
   const host = new URL(url).hostname;
   // The seed replaces project EX. Only local databases, unless explicitly allowed.
-  if (!LOCAL_HOSTS.has(host) && process.env.ALLOW_SEED !== "1") {
+  if (!isLocalDatabase(url) && process.env.ALLOW_SEED !== "1") {
     console.error(`Refusing to seed ${host}: not a local database (set ALLOW_SEED=1 to override).`);
     process.exit(1);
   }
