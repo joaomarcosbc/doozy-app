@@ -38,16 +38,16 @@ import { endpoint, type Endpoint } from "../endpoint";
 import * as S from "../schemas";
 import { checklistItemOf, cursor, limit, queryBool } from "./shared";
 
-const createTaskBody = snakeInput(createTaskInput);
-const updateTaskBody = snakeInput(updateTaskInput);
+export const createTaskBody = snakeInput(createTaskInput);
+export const updateTaskBody = snakeInput(updateTaskInput);
 const triageBody = snakeInput(triageTaskInput);
 const triageManyBody = snakeInput(triageTasksInput);
-const commentBody = snakeInput(commentInput);
-const addItemBody = snakeInput(addChecklistItemInput);
-const updateItemBody = snakeInput(updateChecklistItemInput);
+export const commentBody = snakeInput(commentInput);
+export const addItemBody = snakeInput(addChecklistItemInput);
+export const updateItemBody = snakeInput(updateChecklistItemInput);
 const reorderItemsBody = snakeInput(reorderChecklistInput);
 
-const moveBody = z
+export const moveBody = z
   .object({
     column_id: z.uuid().optional().meta({ description: "A column of the card's project" }),
     status: z
@@ -62,7 +62,7 @@ const moveBody = z
     message: "Send column_id or status (one of them)",
   });
 
-const tasksQuery = z
+export const tasksQuery = z
   .object({
     project: z.string().min(1).optional().meta({ description: "Key, old key or id" }),
     inbox: queryBool.optional().meta({ description: "true: only Inbox cards" }),

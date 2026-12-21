@@ -1,0 +1,13 @@
+import "server-only";
+
+import { actorFromHeaders } from "@/server/auth/request-actor";
+import { getDb } from "@/server/db/client";
+
+import { handleMcp } from "./server";
+
+/** Production dependencies: the app's database and agent tokens; never the session cookie. */
+export const mcpRoute = (req: Request) =>
+  handleMcp(req, {
+    db: getDb,
+    actor: (headers) => actorFromHeaders(headers, { db: getDb, sessionUser: async () => null }),
+  });

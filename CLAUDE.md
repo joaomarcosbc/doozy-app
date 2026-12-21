@@ -214,6 +214,18 @@ Rules:
 - Services never read cookies, headers or `process.env`, and never decide anything by a column's name.
 - Test services in `tests/integration/` against Postgres (`setupTestDb()`), including the failure path.
 
+## MCP
+
+- `/api/mcp` (`src/server/mcp/`): `mcp-handler` 2 on MCP SDK v2 (`@modelcontextprotocol/server`), stateless
+  Streamable HTTP. The installed packages ship no docs; read their `.d.ts`.
+- Agent tokens only (no session cookie), counted in the same rate limit as `/api/v1`. The server is built per
+  request, so a `read` token's server registers only the read tools.
+- Tools (`tools.ts`) take the API's snake_case input schemas and call the API endpoints' `run` through the
+  registry, so their JSON is the API's. Each answers a short text summary plus the JSON (also as
+  `structuredContent`); domain errors come back as `isError` results with the API's error body.
+- Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
+  goes through the real server.
+
 ## Conventions
 
 - **One service layer.** Business rules only in `src/server/services/`. Server Actions, `/api/v1` routes and
