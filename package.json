@@ -19,6 +19,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/server/db/migrate.ts",
     "db:seed": "tsx src/server/db/seed.ts",
+    "db:seed:load": "tsx src/server/db/seed.ts --load",
     "db:studio": "drizzle-kit studio",
     "db:migrate:deploy": "tsx src/server/db/migrate-deploy.ts"
   },

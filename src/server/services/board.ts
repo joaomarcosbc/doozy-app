@@ -1,0 +1,97 @@
+import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
+
+import type { TaskPriority } from "@/lib/domain";
+import { checklistItems, labels, taskLabels, tasks } from "@/server/db/schema";
+
+import type { ServiceContext } from "./context";
+import { getProject, type Column, type Project } from "./projects";
+
+export type TaskCardSummary = {
+  id: string;
+  number: number;
+  title: string;
+  priority: TaskPriority;
+  dueDate: string | null;
+  blocked: boolean;
+  version: number;
+  labels: Array<{ id: string; name: string; color: string | null }>;
+  checklist: { done: number; total: number };
+};
+
+export type Board = {
+  project: Project;
+  columns: Array<Column & { tasks: TaskCardSummary[] }>;
+};
+
+/**
+ * A project's board: columns in order, each with its non-archived cards by rank (PRD 5.2).
+ * Three queries whatever the size of the board (cards, labels, checklist counts).
+ */
+export async function getBoard(svc: ServiceContext, projectRef: string): Promise<Board> {
+  const { columns, ...project } = await getProject(svc, projectRef);
+  const rows = await svc.db
+    .select({
+      id: tasks.id,
+      columnId: tasks.columnId,
+      number: tasks.number,
+      title: tasks.title,
+      priority: tasks.priority,
+      dueDate: tasks.dueDate,
+      blocked: tasks.blocked,
+      version: tasks.version,
+    })
+    .from(tasks)
+    .where(and(eq(tasks.projectId, project.id), isNull(tasks.archivedAt)))
+    .orderBy(asc(tasks.rank), asc(tasks.number));
+
+  const ids = rows.map((r) => r.id);
+  const [labelRows, checklistRows] =
+    ids.length === 0
+      ? [[], []]
+      : await Promise.all([
+          svc.db
+            .select({
+              taskId: taskLabels.taskId,
+              id: labels.id,
+              name: labels.name,
+              color: labels.color,
+            })
+            .from(taskLabels)
+            .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+            .where(inArray(taskLabels.taskId, ids))
+            .orderBy(asc(labels.name)),
+          svc.db
+            .select({
+              taskId: checklistItems.taskId,
+              total: count(),
+              done: sql<number>`count(*) filter (where ${checklistItems.done})::int`,
+            })
+            .from(checklistItems)
+            .where(inArray(checklistItems.taskId, ids))
+            .groupBy(checklistItems.taskId),
+        ]);
+
+  const labelsByTask = new Map<string, TaskCardSummary["labels"]>();
+  for (const { taskId, ...label } of labelRows) {
+    const list = labelsByTask.get(taskId) ?? [];
+    list.push(label);
+    labelsByTask.set(taskId, list);
+  }
+  const checklistByTask = new Map(checklistRows.map((c) => [c.taskId, c]));
+  const tasksByColumn = new Map<string, TaskCardSummary[]>();
+  for (const { columnId, number, ...row } of rows) {
+    const checklist = checklistByTask.get(row.id);
+    const list = tasksByColumn.get(columnId!) ?? [];
+    list.push({
+      ...row,
+      number: number!,
+      labels: labelsByTask.get(row.id) ?? [],
+      checklist: { done: checklist?.done ?? 0, total: checklist?.total ?? 0 },
+    });
+    tasksByColumn.set(columnId!, list);
+  }
+  return {
+    project,
+    columns: columns.map((c) => ({ ...c, tasks: tasksByColumn.get(c.id) ?? [] })),
+  };
+}

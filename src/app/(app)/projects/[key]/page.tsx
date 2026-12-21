@@ -2,25 +2,33 @@ import { Settings } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { AddColumnForm } from "@/components/board/add-column-form";
+import { ColumnHeader } from "@/components/board/column-header";
+import { TaskCard } from "@/components/board/task-card";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { STATUS_LABELS } from "@/lib/labels";
+import { todayISO } from "@/lib/dates";
+import { getBoard } from "@/server/services/board";
 
 import { loadProject } from "./load";
 
 export default function ProjectPage({ params }: PageProps<"/projects/[key]">) {
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 p-6">
-      <Suspense fallback={<div className="h-10 w-64 animate-pulse rounded bg-muted/40" />}>
-        <Project params={params} />
+    <main className="flex min-h-0 w-full flex-1 flex-col gap-4 p-6">
+      <Suspense fallback={<BoardSkeleton />}>
+        <Board params={params} />
       </Suspense>
     </main>
   );
 }
 
-// T1.1: header and columns. T1.2 turns this into the board.
-async function Project({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
-  const { project } = await loadProject((await params).key);
+async function Board({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
+  const { svc, project } = await loadProject((await params).key);
+  const board = await getBoard(svc, project.id);
+  const today = todayISO();
+  const columnIds = board.columns.map((c) => c.id);
+  const total = board.columns.reduce((n, c) => n + c.tasks.length, 0);
+
   return (
     <>
       <div className="flex items-start justify-between gap-4">
@@ -50,20 +58,59 @@ async function Project({ params }: Pick<PageProps<"/projects/[key]">, "params">)
           Configurações
         </Link>
       </div>
-      {project.description ? (
-        <p className="max-w-2xl whitespace-pre-line text-muted-foreground">{project.description}</p>
+      {total === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Nenhum cartão ainda. Os cartões chegam na próxima etapa; as colunas já podem ser
+          organizadas.
+        </p>
       ) : null}
-      <ol
-        aria-label="Colunas"
-        className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-3"
-      >
-        {project.columns.map((column) => (
-          <li key={column.id} data-testid="column" className="rounded-lg border bg-muted/30 p-3">
-            <h2 className="font-medium">{column.name}</h2>
-            <p className="text-xs text-muted-foreground">{STATUS_LABELS[column.status]}</p>
-          </li>
-        ))}
-      </ol>
+      <div className="-mx-6 flex min-h-0 flex-1 gap-3 overflow-x-auto px-6 pb-4">
+        <ol aria-label="Quadro" className="flex gap-3">
+          {board.columns.map((column) => (
+            <li
+              key={column.id}
+              data-testid="column"
+              aria-label={column.name}
+              className="flex w-72 shrink-0 flex-col gap-3 rounded-lg bg-muted/40 p-3"
+            >
+              <ColumnHeader
+                key={`${column.id}:${column.version}:${column.position}`}
+                column={column}
+                count={column.tasks.length}
+                projectId={project.id}
+                columnIds={columnIds}
+              />
+              {column.tasks.length === 0 ? (
+                <p className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
+                  Vazia
+                </p>
+              ) : (
+                <ul className="grid gap-2">
+                  {column.tasks.map((task) => (
+                    <li key={task.id}>
+                      <TaskCard task={task} projectKey={project.key} today={today} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ol>
+        <AddColumnForm projectId={project.id} />
+      </div>
     </>
+  );
+}
+
+function BoardSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Carregando quadro" className="grid gap-4">
+      <div className="h-10 w-64 animate-pulse rounded bg-muted/40" />
+      <div className="flex gap-3">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="h-64 w-72 shrink-0 animate-pulse rounded-lg bg-muted/40" />
+        ))}
+      </div>
+    </div>
   );
 }

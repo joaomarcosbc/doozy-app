@@ -5,6 +5,11 @@ const CONFLICT_FIELD_MESSAGES: Record<string, string> = {
   key: "Essa chave já está em uso (ou já foi de outro projeto).",
 };
 
+const CONFLICT_REASON_MESSAGES: Record<string, string> = {
+  column_not_empty: "Só dá para fazer isso com a coluna vazia. Mova os cartões antes.",
+  last_column_of_status: "É a última coluna desse status; o projeto precisa de pelo menos uma.",
+};
+
 /**
  * Turns a service's domain error into form feedback in PT-BR. Unexpected errors are rethrown, so
  * they reach the error boundary and the logs instead of being shown as a field message.
@@ -19,6 +24,9 @@ export function toFormState(error: unknown): FormState {
       return { fieldErrors, message: "Confira os campos destacados." };
     }
     case "conflict": {
+      const reason = error.details.reason as string | undefined;
+      if (reason && CONFLICT_REASON_MESSAGES[reason])
+        return { message: CONFLICT_REASON_MESSAGES[reason] };
       const field = error.details.field as string | undefined;
       if (field && CONFLICT_FIELD_MESSAGES[field]) {
         return {

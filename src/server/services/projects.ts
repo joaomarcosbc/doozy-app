@@ -29,7 +29,7 @@ const EDITABLE = ["key", "name", "color", "icon", "description"] as const;
 const KEY_CONSTRAINTS = ["projects_key_unique", "project_key_aliases_pkey"];
 
 /** Resolves a project by id, current key or any old key (PRD 5.3). */
-async function findProject(db: DbOrTx, ref: string): Promise<Project | undefined> {
+export async function findProject(db: DbOrTx, ref: string): Promise<Project | undefined> {
   if (UUID.test(ref)) {
     const [row] = await db.select().from(projects).where(eq(projects.id, ref));
     return row;
