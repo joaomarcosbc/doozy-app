@@ -8,11 +8,13 @@ import { useEffect, useId, useRef, useState, useTransition } from "react";
 import {
   deleteTaskAction,
   setTaskArchivedAction,
+  triageTaskAction,
   updateTaskAction,
 } from "@/app/(app)/task-actions";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
 import { LabelsEditor } from "@/components/tasks/labels-editor";
+import type { CaptureProject } from "@/components/tasks/quick-capture";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -58,13 +60,16 @@ export function TaskPanel({
   task,
   projectLabels,
   today,
+  projects = [],
 }: {
   task: TaskDetail;
   projectLabels: string[];
   today: string;
+  /** Inbox cards: the projects it can be triaged into. */
+  projects?: CaptureProject[];
 }) {
   const router = useRouter();
-  const boardUrl = task.project ? `/projects/${task.project.key}` : "/";
+  const boardUrl = task.project ? `/projects/${task.project.key}` : "/inbox";
   const { pending, result, run } = useMutation();
   const heading = useRef<HTMLHeadingElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -128,6 +133,10 @@ export function TaskPanel({
           <p role="alert" className="text-sm text-destructive">
             {message}
           </p>
+        ) : null}
+
+        {!task.project ? (
+          <TriageControl taskId={task.id} version={task.version} projects={projects} />
         ) : null}
 
         <TitleEditor
@@ -472,5 +481,65 @@ function DueDateInput({
         if (e.key === "Enter" && !e.currentTarget.validity.badInput) commit();
       }}
     />
+  );
+}
+
+/** An Inbox card: pick a project, and it gets its KEY-N there (RF-11). Opens it on its board. */
+function TriageControl({
+  taskId,
+  version,
+  projects,
+}: {
+  taskId: string;
+  version: number;
+  projects: CaptureProject[];
+}) {
+  const router = useRouter();
+  const uid = useId();
+  const [projectId, setProjectId] = useState("");
+  const [message, setMessage] = useState<string>();
+  const [pending, startTransition] = useTransition();
+  return (
+    <form
+      className="grid gap-2 rounded-md border bg-muted/40 p-3 text-sm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!projectId) return;
+        startTransition(async () => {
+          const result = await triageTaskAction(taskId, version, projectId);
+          if (result.ok && result.href) router.push(result.href, { scroll: false });
+          else {
+            setMessage(result.message);
+            router.refresh();
+          }
+        });
+      }}
+    >
+      <Label htmlFor={`${uid}-project`}>Na Inbox. Mover para o projeto:</Label>
+      <div className="flex gap-2">
+        <select
+          id={`${uid}-project`}
+          className={selectClass}
+          value={projectId}
+          disabled={pending}
+          onChange={(e) => setProjectId(e.target.value)}
+        >
+          <option value="">Escolha um projeto</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.key} · {p.name}
+            </option>
+          ))}
+        </select>
+        <Button type="submit" size="sm" disabled={pending || !projectId}>
+          Mover
+        </Button>
+      </div>
+      {message ? (
+        <p role="alert" className="text-destructive">
+          {message}
+        </p>
+      ) : null}
+    </form>
   );
 }

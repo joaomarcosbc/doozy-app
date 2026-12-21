@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, lt, max, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, max, ne, sql } from "drizzle-orm";
 import { generateKeyBetween } from "fractional-indexing";
 
 import type { TaskPriority, TaskStatus } from "@/lib/domain";
@@ -7,12 +7,16 @@ import {
   createTaskInput,
   moveTaskInput,
   reorderChecklistInput,
+  triageTaskInput,
+  triageTasksInput,
   updateChecklistItemInput,
   updateTaskInput,
   type AddChecklistItemInput,
   type CreateTaskInput,
   type MoveTaskInput,
   type ReorderChecklistInput,
+  type TriageTaskInput,
+  type TriageTasksInput,
   type UpdateChecklistItemInput,
   type UpdateTaskInput,
 } from "@/lib/schemas/task";
@@ -555,6 +559,115 @@ async function rankBetweenNeighbours(
   const inPlace =
     task.columnId === columnId && (prev === null || prev < rank) && (next === null || rank < next);
   return inPlace ? null : generateKeyBetween(prev, next);
+}
+
+export type InboxItem = Pick<
+  Task,
+  "id" | "inboxNumber" | "title" | "priority" | "dueDate" | "blocked" | "version" | "createdAt"
+> & { ref: string };
+
+/** The Inbox (RF-11): cards without a project, oldest first. Archived ones are left out. */
+export async function listInbox(svc: ServiceContext): Promise<InboxItem[]> {
+  const rows = await svc.db
+    .select({
+      id: tasks.id,
+      inboxNumber: tasks.inboxNumber,
+      title: tasks.title,
+      priority: tasks.priority,
+      dueDate: tasks.dueDate,
+      blocked: tasks.blocked,
+      version: tasks.version,
+      createdAt: tasks.createdAt,
+    })
+    .from(tasks)
+    .where(and(isNull(tasks.projectId), isNull(tasks.archivedAt)))
+    .orderBy(asc(tasks.inboxNumber));
+  return rows.map((r) => ({ ...r, ref: `INBOX-${r.inboxNumber}` }));
+}
+
+/**
+ * Triage (RF-11, PRD 5.3): an Inbox card joins a project. It gets the project's next `KEY-N`
+ * (atomic, as in createTask) and goes to the end of the first backlog column. The activity keeps
+ * where it came from (`INBOX-N`).
+ */
+export async function triageTask(
+  svc: ServiceContext,
+  ref: string,
+  input: TriageTaskInput,
+  options: { expectedVersion?: number } = {},
+): Promise<Task> {
+  const { project: projectRef } = parseInput(triageTaskInput, input);
+  return withTransaction(svc, async ({ tx, record }) => {
+    // Lock order as in every card write: card, project, column.
+    const found = await lockTask(tx, ref);
+    if (found.projectId !== null) {
+      throw conflict("The card is not in the Inbox", { reason: "not_in_inbox" });
+    }
+    const project = await findProject(tx, projectRef);
+    if (!project) throw notFound("project", projectRef);
+    if (project.archivedAt) {
+      throw conflict("The project is archived", { reason: "project_archived" });
+    }
+    const [{ next }] = await tx
+      .update(projects)
+      .set({ nextTaskNumber: sql`${projects.nextTaskNumber} + 1` })
+      .where(eq(projects.id, project.id))
+      .returning({ next: projects.nextTaskNumber });
+    const column = await firstColumnOf(tx, project.id, "backlog");
+    await tx
+      .select({ id: columns.id })
+      .from(columns)
+      .where(eq(columns.id, column.id))
+      .for("no key update");
+
+    const { after } = await updateVersioned(
+      tx,
+      tasks,
+      found.id,
+      {
+        projectId: project.id,
+        number: next - 1,
+        inboxNumber: null,
+        columnId: column.id,
+        status: "backlog",
+        rank: await endRank(tx, column.id),
+        completedAt: null,
+      },
+      { entity: "task", expectedVersion: options.expectedVersion },
+    );
+    await record({
+      action: "task.triaged",
+      entityType: "task",
+      entityId: after.id,
+      projectId: project.id,
+      taskId: after.id,
+      diff: {
+        ref: { from: formatTaskRef(found, null), to: formatTaskRef(after, project.key) },
+        project: { from: null, to: project.key },
+        status: { from: found.status, to: after.status },
+      },
+    });
+    return after;
+  });
+}
+
+/** Triage in batch: all or nothing, in one transaction; numbers follow the Inbox order. */
+export async function triageTasks(svc: ServiceContext, input: TriageTasksInput): Promise<Task[]> {
+  const data = parseInput(triageTasksInput, input);
+  return withTransaction(svc, async ({ tx, svc: txSvc }) => {
+    const found = await Promise.all(data.tasks.map((ref) => requireTask(tx, ref)));
+    const unique = [...new Map(found.map((t) => [t.id, t])).values()];
+    // Numbered in Inbox order; the card locks are taken in id order first (no deadlocks).
+    for (const task of [...unique].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id)).for("update");
+    }
+    const ordered = [...unique].sort((a, b) => (a.inboxNumber ?? 0) - (b.inboxNumber ?? 0));
+    const triaged: Task[] = [];
+    for (const task of ordered) {
+      triaged.push(await triageTask(txSvc, task.id, { project: data.project }));
+    }
+    return triaged;
+  });
 }
 
 /** Archived cards leave the board and stay in search (RF-10). */

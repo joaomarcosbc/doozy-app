@@ -72,6 +72,16 @@ export const moveTaskInput = z
   .strict();
 export type MoveTaskInput = z.input<typeof moveTaskInput>;
 
+/** Triage (RF-11): an Inbox card goes to a project (id, key or old key). */
+export const triageTaskInput = z.object({ project: z.string().min(1) }).strict();
+export type TriageTaskInput = z.input<typeof triageTaskInput>;
+
+/** Triage in batch: up to 100 Inbox cards to one project. */
+export const triageTasksInput = z
+  .object({ tasks: z.array(z.string().min(1)).min(1).max(100), project: z.string().min(1) })
+  .strict();
+export type TriageTasksInput = z.input<typeof triageTasksInput>;
+
 export const checklistText = z.string().trim().min(1, "Escreva o item").max(500);
 
 export const addChecklistItemInput = z.object({ text: checklistText }).strict();

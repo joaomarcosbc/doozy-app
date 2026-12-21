@@ -8,6 +8,8 @@ const CONFLICT_FIELD_MESSAGES: Record<string, string> = {
 const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   column_not_empty: "Só dá para fazer isso com a coluna vazia. Mova os cartões antes.",
   last_column_of_status: "É a última coluna desse status; o projeto precisa de pelo menos uma.",
+  not_in_inbox: "Esse cartão já saiu da Inbox.",
+  project_archived: "Esse projeto está arquivado. Desarquive antes de mandar cartões para ele.",
 };
 
 /**
