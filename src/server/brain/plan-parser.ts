@@ -85,6 +85,8 @@ export type PlanWarningCode =
   | "malformed_task_heading"
   | "missing_title"
   | "done_conflict"
+  | "unrecognized_done_marker"
+  | "invalid_range"
   | "invalid_date"
   | "unclosed_code_fence";
 
@@ -132,38 +134,68 @@ const REF = "[TS]\\d+\\.\\d+[a-z]?(?!\\w|\\.\\d)";
 const TASK_HEADING = new RegExp(`^(${REF})\\s*(.*)$`, "i");
 const LOOKS_LIKE_TASK = /^[TS]\d/i;
 const PHASE_HEADING = /^fase\s+(\d+)(?!\d)\s*(.*)$/i;
-const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+// Tested on `trimEnd()`ed lines (`isRule`), so it needs no trailing `\s*`.
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}$/;
 const QUOTE = /^ {0,3}> ?/;
 const LABEL = /^\*\*([^*]+?)\*\*\s*(.*)$/;
 const BOLD_START = /^(?:[\u26A0\u2705]\uFE0F?\s*)?\*\*[^*]+\*\*/;
-const PENDENCY = /^(?:\u26A0\uFE0F?\s*)?\*\*\s*(?:\u26A0\uFE0F?\s*)?pend/i;
+const PENDENCY = /^(?:\u26A0\uFE0F?\s*)?\*\*\s*(?:\u26A0\uFE0F?\s*)?pend[e\u00ea\u00ca]ncia/i;
 const WARNING_SIGN = /^\u26A0\uFE0F?\s*/;
 const CHECKBOX = /^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/;
 const BULLET = /^ {0,3}(?:[-*+]|\d+[.)])\s+(.*)$/;
 const DATE = /(\d{1,2})\/(\d{1,2})\/(\d{4})/;
 const DONE = /^(?:\u2705\uFE0F?\s*)?feit[oa](?![a-z])/i;
-const EDGE_SEPARATORS = /^[\s\u2014\u2013:-]+|[\s\u2014\u2013:-]+$/g;
 
 const DEP_RANGE = new RegExp(
   `(${REF})(?:\\s*[\\u2013\\u2014-]\\s*|\\s+(?:a|at\\u00e9)\\s+)(${REF})`,
   "gi",
 );
 const DEP_REF = new RegExp(`(${REF})`, "gi");
-const DEP_PHASES = /\bfases?\s+(\d+(?:(?:\s*[,/\u2013\u2014-]\s*|\s+(?:e|a)\s+)\d+)*)/gi;
+// A number followed by `/` is a date (`Fase 1 — 20/12/2026`), never a phase.
+const PHASE_NUMBER = "\\d+(?![\\d/])";
+const DEP_PHASES = new RegExp(
+  `\\bfases?\\s+(${PHASE_NUMBER}(?:(?:\\s*[,\\u2013\\u2014-]\\s*|\\s+(?:e|a)\\s+)${PHASE_NUMBER})*)`,
+  "gi",
+);
 const DEP_ALL = /(?:^|[^A-Za-z\u00C0-\u00FF])todas(?![A-Za-z\u00C0-\u00FF])/i;
 const DEP_NONE = /^(?:[\u2014\u2013-]+|nenhuma?|n\/a)?\.?$/i;
 
 type LabelKind = "status" | "depends" | "prompt" | "criteria";
 
+/**
+ * Strips the characters `edge` accepts from both ends. A loop, not a `[…]+$` regex, which is
+ * quadratic on a long run of them followed by something else.
+ */
+function trimWith(s: string, edge: (c: string) => boolean): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end && edge(s[start])) start++;
+  while (end > start && edge(s[end - 1])) end--;
+  return s.slice(start, end);
+}
+
+const isSpace = (c: string) => c.trim() === "";
+/** Spaces, dashes and colons around a title. */
+const trimSeparators = (s: string) =>
+  trimWith(s, (c) => isSpace(c) || "\u2014\u2013:-".includes(c));
+const isRule = (s: string) => RULE.test(s.trimEnd());
+
+/** `Title ##` → `Title` (ATX closing sequence; `C#` stays). */
+function stripClosingHashes(title: string): string {
+  let end = title.length;
+  while (end > 0 && title[end - 1] === "#") end--;
+  if (end === title.length || (end > 0 && !isSpace(title[end - 1]))) return title;
+  return title.slice(0, end).trimEnd();
+}
+
 function fold(s: string): string {
-  return s
+  const folded = s
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[:\s]+$/, "")
-    .trim();
+    .toLowerCase();
+  return trimWith(folded, (c) => isSpace(c) || c === ":");
 }
 
 function labelOf(text: string): { kind: LabelKind; rest: string } | null {
@@ -193,7 +225,7 @@ function isBlockStart(s: string): boolean {
  * right under `**Depende de:**` is a note of its own.
  */
 function continuesLabel(s: string): boolean {
-  return !isBlank(s) && !isBlockStart(s) && !BOLD_START.test(s) && !RULE.test(s);
+  return !isBlank(s) && !isBlockStart(s) && !BOLD_START.test(s) && !isRule(s);
 }
 
 function closesFence(text: string, marker: string): boolean {
@@ -221,7 +253,7 @@ function normalizeRef(ref: string): string {
 function joinBlocks(blocks: Block[]): string | null {
   const text = [...blocks]
     .sort((a, b) => a.at - b.at)
-    .map((b) => b.text.replace(/\s+$/, ""))
+    .map((b) => b.text.trimEnd())
     .filter((t) => t.trim() !== "")
     .join("\n\n");
   return text === "" ? null : text;
@@ -270,7 +302,7 @@ export function parsePlan(markdown: string): ParsedPlan {
     }
 
     const level = heading[1].length;
-    const title = (heading[2] ?? "").replace(/\s+#+$/, "").trim();
+    const title = stripClosingHashes((heading[2] ?? "").trim());
     sink = null;
 
     if (level <= 2) {
@@ -281,7 +313,7 @@ export function parsePlan(markdown: string): ParsedPlan {
         phase = {
           ref: `FASE ${number}`,
           number,
-          title: m[2].replace(EDGE_SEPARATORS, ""),
+          title: trimSeparators(m[2]),
           notes: null,
           line: line.no,
           position: phases.length,
@@ -354,14 +386,21 @@ function newTask(
   let done = false;
   let doneAt: string | null = null;
   const check = rest.indexOf("\u2705");
-  if (check >= 0) {
+  if (check >= 0 && DONE.test(rest.slice(check))) {
     done = true;
     const parsed = toIsoDate(rest.slice(check));
     doneAt = parsed.date;
     if (parsed.invalid) warn("invalid_date", `${ref}: data inválida no título.`, line, ref);
     rest = rest.slice(0, check);
+  } else if (check >= 0) {
+    warn(
+      "unrecognized_done_marker",
+      `${ref}: "\u2705" no título sem FEITA/FEITO; a tarefa não foi marcada como feita.`,
+      line,
+      ref,
+    );
   }
-  const name = rest.replace(EDGE_SEPARATORS, "");
+  const name = trimSeparators(rest);
   if (name === "") warn("missing_title", `${ref}: sem título.`, line, ref);
   if (!phase) warn("task_outside_phase", `${ref} está fora de uma "## FASE n".`, line, ref);
 
@@ -402,7 +441,7 @@ function walkBody(
   let i = 0;
   while (i < body.length) {
     const { text } = body[i];
-    if (isBlank(text) || RULE.test(text)) {
+    if (isBlank(text) || isRule(text)) {
       i++;
       continue;
     }
@@ -504,7 +543,7 @@ function parseTaskBody(state: TaskState, warn: Warn) {
   let status: { done: boolean } | null = null;
 
   let last = body.length - 1;
-  while (last >= 0 && (isBlank(body[last].text) || RULE.test(body[last].text))) last--;
+  while (last >= 0 && (isBlank(body[last].text) || isRule(body[last].text))) last--;
   if (last >= 0) task.endLine = body[last].no;
 
   const continuation = (start: number): number => {
@@ -620,8 +659,18 @@ function readPrompt(
   let j = start + 1;
   while (j < body.length && isBlank(body[j].text)) j++;
   if (j < body.length && isQuote(body[j].text)) {
-    const end = readQuote(body, j);
-    out.push(...body.slice(j, end).map((l) => unquote(l.text).replace(/\s+$/, "")));
+    // The prompt ends where the quote goes on with a pendency, or with a paragraph that starts with a
+    // bold label (as `splitQuote` reads it); `walkBody` takes it from there.
+    let end = readQuote(body, j);
+    for (let k = j + 1; k < end; k++) {
+      const content = unquote(body[k].text).trim();
+      const paragraphStart = isBlank(unquote(body[k - 1].text));
+      if (isPendency(content) || (paragraphStart && BOLD_START.test(content))) {
+        end = k;
+        break;
+      }
+    }
+    out.push(...body.slice(j, end).map((l) => unquote(l.text).trimEnd()));
     return result(end, true);
   }
 
@@ -674,12 +723,7 @@ function readCriteria(
     if (box) add(box[2], box[1] !== " ");
     else if (items.length > 0 && /^\s+\S/.test(text)) append(text);
     else if (bullet && !isBlockStart(text)) noCheckbox(bullet[1], no);
-    else if (
-      items.length > 0 &&
-      !isBlockStart(text) &&
-      !BOLD_START.test(text) &&
-      !RULE.test(text)
-    ) {
+    else if (items.length > 0 && !isBlockStart(text) && !BOLD_START.test(text) && !isRule(text)) {
       append(text); // lazy continuation of the last item
     } else break;
     i++;
@@ -700,6 +744,15 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
     if (DEP_NONE.test(text.trim())) continue;
     task.dependsText = text;
     let recognized = false;
+    const refs = new Set<string>();
+    const phaseDeps = new Set<string>();
+    const reversed = (range: string) =>
+      warn(
+        "invalid_range",
+        `${task.ref}: intervalo invertido "${range}"; só as pontas foram usadas.`,
+        line,
+        task.ref,
+      );
 
     const addRef = (ref: string) => {
       if (ref === task.ref) {
@@ -711,7 +764,7 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
           line,
           task.ref,
         );
-      } else if (!task.dependsOn.includes(ref)) task.dependsOn.push(ref);
+      } else refs.add(ref);
     };
     const addPhase = (ref: string) => {
       if (!phaseRefs.has(ref)) {
@@ -721,16 +774,20 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
           line,
           task.ref,
         );
-      } else if (!task.dependsOnPhases.includes(ref)) task.dependsOnPhases.push(ref);
+      } else phaseDeps.add(ref);
     };
 
     // Ranges first (`T0.1–T0.7`, in plan order), then single refs, then phases, then `todas`.
-    let rest = text.replace(DEP_RANGE, (_, a: string, b: string) => {
+    let rest = text.replace(DEP_RANGE, (range: string, a: string, b: string) => {
       recognized = true;
       const [from, to] = [normalizeRef(a), normalizeRef(b)];
       const [x, y] = [index.get(from), index.get(to)];
-      if (x === undefined || y === undefined || x > y) [from, to].forEach(addRef);
-      else for (let n = x; n <= y; n++) addRef(states[n].task.ref);
+      if (x !== undefined && y !== undefined && x <= y) {
+        for (let n = x; n <= y; n++) addRef(states[n].task.ref);
+      } else {
+        if (x !== undefined && y !== undefined) reversed(range);
+        [from, to].forEach(addRef);
+      }
       return " ";
     });
     rest = rest.replace(DEP_REF, (_, a: string) => {
@@ -740,7 +797,19 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
     });
     rest = rest.replace(DEP_PHASES, (_, list: string) => {
       recognized = true;
-      expandNumbers(list).forEach((n) => addPhase(`FASE ${n}`));
+      for (const { from, to, text: range } of phaseRanges(list)) {
+        if (from > to) reversed(range);
+        // Endpoints missing from the plan get their warning; in between, only the plan's own
+        // phases count, so the span itself can be anything (`Fases 1–99999999`).
+        for (const n of new Set([from, to])) {
+          if (!phaseRefs.has(`FASE ${n}`)) addPhase(`FASE ${n}`);
+        }
+        for (const p of phases) {
+          if (p.number === from || p.number === to || (p.number > from && p.number < to)) {
+            addPhase(p.ref);
+          }
+        }
+      }
       return " ";
     });
     if (DEP_ALL.test(rest)) {
@@ -748,6 +817,8 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
       const own = phases.findIndex((p) => p.ref === task.phaseRef);
       phases.slice(0, own < 0 ? phases.length : own + 1).forEach((p) => addPhase(p.ref));
     }
+    task.dependsOn = [...refs];
+    task.dependsOnPhases = [...phaseDeps];
 
     if (!recognized) {
       warn(
@@ -760,15 +831,14 @@ function resolveDependencies(states: TaskState[], phases: PlanPhase[], warn: War
   }
 }
 
-/** `3 e 4` → [3, 4]; `1–3` → [1, 2, 3]. */
-function expandNumbers(list: string): number[] {
-  const out: number[] = [];
+/** `3 e 4` → 3..3, 4..4; `1–3` → 1..3 (not expanded: the caller walks the plan's phases). */
+function phaseRanges(list: string): Array<{ from: number; to: number; text: string }> {
+  const out: Array<{ from: number; to: number; text: string }> = [];
   const re = /(\d+)(?:(?:\s*[\u2013\u2014-]\s*|\s+a\s+)(\d+))?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(list))) {
     const from = Number(m[1]);
-    const to = m[2] === undefined ? from : Math.max(from, Number(m[2]));
-    for (let n = from; n <= to; n++) if (!out.includes(n)) out.push(n);
+    out.push({ from, to: m[2] === undefined ? from : Number(m[2]), text: m[0] });
   }
   return out;
 }

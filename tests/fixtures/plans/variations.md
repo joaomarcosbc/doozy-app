@@ -16,10 +16,10 @@ Texto fora de fase.
 **Critérios de aceite:**
 - [X] O projeto sobe.
 
-**Como ficou** (registrado depois, a partir do código):
-- O comando de subir mudou de nome.
+**Como ficou** (anotado no fim):
+- O botão de entrar ficou azul.
 
-> **Pendência aberta (fundação):** falta um alvo de lint.
+> **Pendência aberta (base):** falta escolher o ícone.
 
 ### T0.2 — Configuração
 **Status:** feito 02/04/2026, sem pendências.
@@ -35,7 +35,7 @@ Texto fora de fase.
 - [x] A configuração inválida recusa a subida.
 
 ### T0.3 — Autenticação
-**Status:** PARCIAL 05/04/2026, bloqueada pela P7. Nenhum critério cumprido.
+**Status:** PARCIAL 05/04/2026, esperando a P7.
 **Depende de:** T0.2
 **Prompt:**
 Implemente login por e-mail com link mágico.
@@ -49,16 +49,16 @@ Sem senha.
 - [ ] Item que vem depois de uma linha em branco.
 - Item sem caixa de marcar.
 
-⚠️ **PENDÊNCIA P7:** provedor de e-mail transacional.
+⚠️ **PENDÊNCIA P7:** qual serviço manda os links de entrada?
 
 ### T0.4 — Publicação — ✅ FEITA (10/04/2026)
-**Status:** PREPARADA, NÃO EXECUTADA (10/04/2026). Nada foi publicado.
+**Status:** PREPARADA (10/04/2026), falta rodar.
 **Depende de:** T0.1–T0.3
 **Prompt:**
-> Publique o app num servidor de homologação.
+> Coloque o app num servidor de testes.
 
 **Critérios de aceite:**
-- [ ] Homologação no ar.
+- [ ] O app abre no servidor de testes.
 
 ---
 
@@ -66,7 +66,7 @@ Sem senha.
 
 A fase das barracas começa depois da fundação.
 
-**Estado em 01/05/2026:** T1.1 implementada em branch local.
+**Resumo em 01/05/2026:** metade das telas pronta.
 
 ### T1.1 — Cadastro de barracas
 **Depende de:** Fase 0
@@ -76,7 +76,7 @@ A fase das barracas começa depois da fundação.
 **Critérios de aceite:**
 - [ ] Criar e editar barracas.
 
-> **Não visto:** a tela no celular.
+> **Faltou olhar:** a tela no celular.
 >
 > ⚠️ **PENDÊNCIA:** a barraca pode ter dois donos?
 > Pergunta aberta com a associação.
@@ -105,7 +105,7 @@ Um subtítulo dentro da tarefa vira nota.
 - [ ] O mapa mostra todas as barracas.
 
 ### T1.2b — Mapa impresso — condicional
-**Depende de:** T1.2 · **Só se a associação pedir**
+**Depende de:** T1.2 · **Opcional, combinar antes**
 **Prompt:**
 > Versão para imprimir do mapa.
 
@@ -121,8 +121,8 @@ Um subtítulo dentro da tarefa vira nota.
 **Critérios de aceite:**
 - [ ] Feira realizada.
 
-### T2.2 — Segunda feira
-**Depende de:** T2.1 (repetir o piloto) e/ou T1.2b (com mapa)
+### T2.2 — Feira de inverno
+**Depende de:** T2.1 (mesmo roteiro) e/ou T1.2b (com mapa)
 **Prompt:**
 
 **Critérios de aceite:**

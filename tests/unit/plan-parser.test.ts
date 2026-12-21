@@ -50,7 +50,7 @@ describe("parsePlan: the PRD 5.9 format", () => {
         "Configure lint, testes e CI.",
       criteria: [
         { text: "A página inicial abre.", done: true },
-        { text: "CI verde num PR.", done: true },
+        { text: "A integração contínua passa.", done: true },
       ],
       dependsOn: [],
       dependsOnPhases: [],
@@ -71,8 +71,8 @@ describe("parsePlan: the PRD 5.9 format", () => {
     expect(t.doneAt).toBeNull();
     expect(t.dependsOn).toEqual(["T0.1"]);
     expect(t.criteria).toEqual([
-      { text: "As migrations criam todas as tabelas.", done: true },
-      { text: "Teste de integração confere as restrições.", done: false },
+      { text: "O banco novo já nasce com as tabelas.", done: true },
+      { text: "Um teste recusa rega sem canteiro.", done: false },
     ]);
     expect(t.notes).toBe(
       "**Como ficou:**\n- Regas guardam o volume em litros.\n- Plantas têm nome popular e científico.",
@@ -120,18 +120,14 @@ describe("parsePlan: format variations", () => {
     const t = task(plan, "T0.1");
     expect(t).toMatchObject({ title: "T0.1 — Projeto base", done: true, doneAt: "2026-03-14" });
     expect(t.criteria).toEqual([{ text: "O projeto sobe.", done: true }]);
-    expect(t.notes).toBe(
-      "**Como ficou** (registrado depois, a partir do código):\n- O comando de subir mudou de nome.",
-    );
-    expect(t.pendencies).toEqual(["**Pendência aberta (fundação):** falta um alvo de lint."]);
+    expect(t.notes).toBe("**Como ficou** (anotado no fim):\n- O botão de entrar ficou azul.");
+    expect(t.pendencies).toEqual(["**Pendência aberta (base):** falta escolher o ícone."]);
   });
 
   it("reads done from a lowercase status; other statuses are not done", () => {
     expect(task(plan, "T0.2")).toMatchObject({ done: true, doneAt: "2026-04-02" });
     expect(task(plan, "T0.3")).toMatchObject({ done: false, doneAt: null });
-    expect(task(plan, "T0.3").notes).toBe(
-      "**Status:** PARCIAL 05/04/2026, bloqueada pela P7. Nenhum critério cumprido.",
-    );
+    expect(task(plan, "T0.3").notes).toBe("**Status:** PARCIAL 05/04/2026, esperando a P7.");
   });
 
   it("warns when the title and the status disagree, and keeps it done", () => {
@@ -170,7 +166,7 @@ describe("parsePlan: format variations", () => {
 
   it("reads a pendency without a quote, with its question ref", () => {
     expect(task(plan, "T0.3").pendencies).toEqual([
-      "**PENDÊNCIA P7:** provedor de e-mail transacional.",
+      "**PENDÊNCIA P7:** qual serviço manda os links de entrada?",
     ]);
   });
 
@@ -182,7 +178,7 @@ describe("parsePlan: format variations", () => {
     ]);
     expect(t.notes).toBe(
       [
-        "> **Não visto:** a tela no celular.",
+        "> **Faltou olhar:** a tela no celular.",
         "> **Atualização (03/05/2026):** isto é uma nota.",
         "#### Detalhes",
         "Um subtítulo dentro da tarefa vira nota.",
@@ -197,7 +193,7 @@ describe("parsePlan: format variations", () => {
       [
         "FASE 1",
         "A fase das barracas começa depois da fundação.\n\n" +
-          "**Estado em 01/05/2026:** T1.1 implementada em branch local.",
+          "**Resumo em 01/05/2026:** metade das telas pronta.",
       ],
       ["FASE 2", null],
     ]);
@@ -299,6 +295,83 @@ describe("parsePlan: robustness", () => {
     const empty = { phases: [], tasks: [], warnings: [], errors: [] };
     expect(parsePlan("")).toEqual(empty);
     expect(parsePlan("# Só um título\n\nE um parágrafo.\n")).toEqual(empty);
+  });
+
+  const phases = "## FASE 1 — A\n\n### T1.1 — B\n\n### T1.2 — C\n\n## FASE 2 — D\n\n";
+
+  it("expands a phase range over the plan's phases only, whatever its span", () => {
+    const started = performance.now();
+    const plan = parsePlan(`${phases}### T2.1 — E\n**Depende de:** Fases 1–99999999\n`);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(task(plan, "T2.1").dependsOnPhases).toEqual(["FASE 1", "FASE 2"]);
+    expect(plan.warnings.filter((w) => w.code === "unknown_phase")).toMatchObject([
+      { message: "T2.1 depende da FASE 99999999, que não está no plano." },
+    ]);
+  });
+
+  it("never reads a date after a phase as the end of a range", () => {
+    const plan = parsePlan(`${phases}### T2.1 — E\n**Depende de:** Fase 1 — 20/12/2026\n`);
+    expect(task(plan, "T2.1").dependsOnPhases).toEqual(["FASE 1"]);
+    expect(codes(plan, "T2.1")).toEqual(["missing_prompt", "missing_criteria"]);
+  });
+
+  it("warns about a reversed range and keeps only its endpoints", () => {
+    const plan = parsePlan(`${phases}### T2.1 — E\n**Depende de:** T1.2–T1.1, Fases 2–1\n`);
+    expect(task(plan, "T2.1")).toMatchObject({
+      dependsOn: ["T1.2", "T1.1"],
+      dependsOnPhases: ["FASE 1", "FASE 2"],
+    });
+    expect(codes(plan, "T2.1").filter((c) => c === "invalid_range")).toHaveLength(2);
+  });
+
+  it("parses a 100 KB line of any shape in well under a second", () => {
+    const long = 100_000;
+    const lines = [
+      `### T1.1 — ${" ".repeat(long)}x`,
+      `## ${" ".repeat(long)}x`,
+      `${"- ".repeat(long / 2)}x`,
+      `**Depende de:** ${"— ".repeat(long / 2)}x`,
+      `**${" ".repeat(long)}x`,
+      `${"T1.1 ".repeat(long / 5)}`,
+      `**Depende de:** Fase 1${" ".repeat(long)}x`,
+    ];
+    for (const line of lines) {
+      const started = performance.now();
+      parsePlan(`## FASE 1 — A\n\n### T1.2 — B\n${line}\n`);
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it("ends the prompt at a pendency quoted right under it", () => {
+    for (const between of ["", ">\n"]) {
+      const plan = parsePlan(
+        `## FASE 1 — A\n\n### T1.1 — B\n**Prompt:**\n> faça x\n${between}> ⚠️ **PENDÊNCIA:** y\n`,
+      );
+      expect(task(plan, "T1.1")).toMatchObject({
+        prompt: "faça x",
+        pendencies: ["**PENDÊNCIA:** y"],
+      });
+    }
+  });
+
+  it("ends the prompt at a quoted paragraph that starts with a bold label", () => {
+    const plan = parsePlan(
+      "## FASE 1 — A\n\n### T1.1 — B\n**Prompt:**\n> faça x\n> **também** isto\n>\n> **Nota:** z\n",
+    );
+    expect(task(plan, "T1.1")).toMatchObject({
+      prompt: "faça x\n**também** isto",
+      notes: "> **Nota:** z",
+    });
+  });
+
+  it("only takes ✅ FEITA/FEITO in the title as done", () => {
+    const plan = parsePlan("## FASE 1 — A\n\n### T1.1 — B — ✅ PARCIAL (01/02/2026)\n");
+    expect(task(plan, "T1.1")).toMatchObject({
+      done: false,
+      doneAt: null,
+      title: "T1.1 — B — ✅ PARCIAL (01/02/2026)",
+    });
+    expect(codes(plan, "T1.1")).toContain("unrecognized_done_marker");
   });
 
   it("keeps a pendency in a phase intro as part of the phase's notes", () => {

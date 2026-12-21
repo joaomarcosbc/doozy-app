@@ -32,7 +32,7 @@ horta/
 
 **Critérios de aceite:**
 - [x] A página inicial abre.
-- [x] CI verde num PR.
+- [x] A integração contínua passa.
 
 ### T0.2 — Banco de dados
 **Depende de:** T0.1
@@ -40,8 +40,8 @@ horta/
 > Modele canteiros, plantas e regas. Gere as migrations.
 
 **Critérios de aceite:**
-- [x] As migrations criam todas as tabelas.
-- [ ] Teste de integração confere as restrições.
+- [x] O banco novo já nasce com as tabelas.
+- [ ] Um teste recusa rega sem canteiro.
 
 **Como ficou:**
 - Regas guardam o volume em litros.
