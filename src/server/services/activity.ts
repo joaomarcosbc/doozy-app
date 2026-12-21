@@ -1,4 +1,4 @@
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { ActorType } from "@/lib/domain";
@@ -6,7 +6,8 @@ import { listActivityInput, type ListActivityInput } from "@/lib/schemas/comment
 import { activity, projects, tasks } from "@/server/db/schema";
 
 import type { ServiceContext } from "./context";
-import { notFound, validationFailed } from "./errors";
+import { afterCursor, cursorStamp, encodeCursor } from "./cursor";
+import { notFound } from "./errors";
 import { findProject } from "./projects";
 import { findTask, formatTaskRef } from "./tasks";
 import { parseInput } from "./validation";
@@ -29,34 +30,16 @@ export type ActivityPage = { items: ActivityItem[]; nextCursor: string | null };
 
 const taskProject = alias(projects, "task_project");
 
-/** Cursor = the last item's exact timestamp (microseconds, as Postgres has it) and id. */
-function encodeCursor(at: string, id: string): string {
-  return Buffer.from(`${at}|${id}`).toString("base64url");
-}
-
-function decodeCursor(cursor: string): { at: string; id: string } {
-  const [at, id] = Buffer.from(cursor, "base64url").toString().split("|");
-  const valid =
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(at ?? "") &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? "");
-  // A real instant too (the pattern lets "2026-13-45" through; Postgres would refuse it).
-  const ms = valid ? Date.parse(`${at!.slice(0, 23)}Z`) : NaN;
-  const real = !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 23) === at!.slice(0, 23);
-  if (!real) throw validationFailed([{ path: ["cursor"], message: "Invalid cursor" }]);
-  return { at: at!, id: id! };
-}
-
 async function page(
   svc: ServiceContext,
   scope: SQL,
   input: ListActivityInput | undefined,
 ): Promise<ActivityPage> {
   const { limit, cursor } = parseInput(listActivityInput, input ?? {});
-  const after = cursor ? decodeCursor(cursor) : null;
   const rows = await svc.db
     .select({
       entry: activity,
-      at: sql<string>`to_char(${activity.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      at: cursorStamp(activity.createdAt),
       task: {
         id: tasks.id,
         number: tasks.number,
@@ -68,14 +51,7 @@ async function page(
     .from(activity)
     .leftJoin(tasks, eq(tasks.id, activity.taskId))
     .leftJoin(taskProject, eq(taskProject.id, tasks.projectId))
-    .where(
-      and(
-        scope,
-        after
-          ? sql`(${activity.createdAt}, ${activity.id}) < (${after.at}::timestamptz, ${after.id}::uuid)`
-          : undefined,
-      ),
-    )
+    .where(and(scope, afterCursor(activity.createdAt, activity.id, cursor)))
     .orderBy(desc(activity.createdAt), desc(activity.id))
     .limit(limit + 1);
 

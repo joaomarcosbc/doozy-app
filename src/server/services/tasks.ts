@@ -288,33 +288,34 @@ export type TaskDetail = Task & {
 /** A card with everything the detail panel and the API show. */
 export async function getTask(svc: ServiceContext, ref: string): Promise<TaskDetail> {
   const task = await requireTask(svc.db, ref);
-  const [projectRow, columnRow, labelRows, checklist] = await Promise.all([
-    task.projectId
-      ? svc.db
+  // One query at a time: inside a transaction they share one connection, which can't overlap.
+  const projectRow = task.projectId
+    ? (
+        await svc.db
           .select({ id: projects.id, key: projects.key, name: projects.name })
           .from(projects)
           .where(eq(projects.id, task.projectId))
-          .then((r) => r[0])
-      : null,
-    task.columnId
-      ? svc.db
+      )[0]
+    : undefined;
+  const columnRow = task.columnId
+    ? (
+        await svc.db
           .select({ id: columns.id, name: columns.name })
           .from(columns)
           .where(eq(columns.id, task.columnId))
-          .then((r) => r[0])
-      : null,
-    svc.db
-      .select({ id: labels.id, name: labels.name, color: labels.color })
-      .from(taskLabels)
-      .innerJoin(labels, eq(labels.id, taskLabels.labelId))
-      .where(eq(taskLabels.taskId, task.id))
-      .orderBy(asc(labels.name)),
-    svc.db
-      .select()
-      .from(checklistItems)
-      .where(eq(checklistItems.taskId, task.id))
-      .orderBy(asc(checklistItems.position)),
-  ]);
+      )[0]
+    : undefined;
+  const labelRows = await svc.db
+    .select({ id: labels.id, name: labels.name, color: labels.color })
+    .from(taskLabels)
+    .innerJoin(labels, eq(labels.id, taskLabels.labelId))
+    .where(eq(taskLabels.taskId, task.id))
+    .orderBy(asc(labels.name));
+  const checklist = await svc.db
+    .select()
+    .from(checklistItems)
+    .where(eq(checklistItems.taskId, task.id))
+    .orderBy(asc(checklistItems.position));
   return {
     ...task,
     ref: formatTaskRef(task, projectRow?.key),
@@ -861,10 +862,25 @@ export async function updateChecklistItem(
   });
 }
 
-export async function removeChecklistItem(svc: ServiceContext, itemId: string): Promise<void> {
+export async function removeChecklistItem(
+  svc: ServiceContext,
+  itemId: string,
+  options: { expectedVersion?: number } = {},
+): Promise<void> {
   await withTransaction(svc, async ({ tx, record }) => {
-    const item = await requireItem(tx, itemId);
-    const task = await lockTask(tx, item.taskId);
+    const found = await requireItem(tx, itemId);
+    const task = await lockTask(tx, found.taskId);
+    // No values: locks the item and checks If-Match.
+    const { before: item } = await updateVersioned(
+      tx,
+      checklistItems,
+      found.id,
+      {},
+      {
+        entity: "checklist_item",
+        expectedVersion: options.expectedVersion,
+      },
+    );
     await tx.delete(checklistItems).where(eq(checklistItems.id, item.id));
     const rest = await tx
       .select({ id: checklistItems.id, position: checklistItems.position })

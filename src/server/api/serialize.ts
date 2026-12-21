@@ -1,0 +1,211 @@
+import type { z } from "zod";
+
+import type { Actor } from "@/server/auth/actor";
+import type { ActivityItem } from "@/server/services/activity";
+import type { Board } from "@/server/services/board";
+import type { Column } from "@/server/services/columns";
+import type { Comment } from "@/server/services/comments";
+import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
+import type { SearchResult } from "@/server/services/search";
+import type { TaskListItem } from "@/server/services/task-list";
+import type { ChecklistItem, TaskDetail } from "@/server/services/tasks";
+import type { Today } from "@/server/services/today";
+
+import type * as S from "./schemas";
+
+// Service rows → the API's snake_case shapes (src/server/api/schemas.ts). Links are absolute,
+// built from the request's origin.
+
+type Out<T extends z.ZodType> = z.output<T>;
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+const stamp = (d: Date) => d.toISOString();
+
+/** The app link for a card: its board when in a project, the Inbox otherwise. */
+export function cardPath(t: {
+  project: { key: string } | null;
+  number: number | null;
+  inboxNumber: number | null;
+}) {
+  return t.project ? `/projects/${t.project.key}/tasks/${t.number}` : `/inbox/${t.inboxNumber}`;
+}
+
+export function serializers(origin: string) {
+  const url = (path: string) => new URL(path, origin).toString();
+
+  const column = (c: Column): Out<typeof S.columnResponse> => ({
+    id: c.id,
+    project_id: c.projectId,
+    name: c.name,
+    status: c.status,
+    position: c.position,
+    version: c.version,
+    created_at: stamp(c.createdAt),
+    updated_at: stamp(c.updatedAt),
+  });
+
+  const projectFields = (p: Project) => ({
+    id: p.id,
+    key: p.key,
+    name: p.name,
+    color: p.color,
+    icon: p.icon,
+    description: p.description,
+    archived_at: iso(p.archivedAt),
+    version: p.version,
+    created_at: stamp(p.createdAt),
+    updated_at: stamp(p.updatedAt),
+  });
+
+  const task = (t: TaskListItem): Out<typeof S.taskResponse> => ({
+    id: t.id,
+    ref: t.ref,
+    url: url(cardPath(t)),
+    project: t.project ? { id: t.project.id, key: t.project.key, name: t.project.name } : null,
+    number: t.number,
+    inbox_number: t.inboxNumber,
+    title: t.title,
+    description_md: t.descriptionMd,
+    status: t.status,
+    column_id: t.columnId,
+    priority: t.priority,
+    due_date: t.dueDate,
+    blocked: t.blocked,
+    blocked_reason: t.blockedReason,
+    labels: t.labels,
+    archived_at: iso(t.archivedAt),
+    completed_at: iso(t.completedAt),
+    version: t.version,
+    created_at: stamp(t.createdAt),
+    updated_at: stamp(t.updatedAt),
+  });
+
+  const checklistItem = (i: ChecklistItem): Out<typeof S.checklistItemResponse> => ({
+    id: i.id,
+    task_id: i.taskId,
+    text: i.text,
+    done: i.done,
+    position: i.position,
+    version: i.version,
+    created_at: stamp(i.createdAt),
+    updated_at: stamp(i.updatedAt),
+  });
+
+  return {
+    url,
+    column,
+    checklistItem,
+    task,
+    me: (a: Actor): Out<typeof S.meResponse> => ({
+      type: a.type,
+      id: a.id,
+      name: a.name,
+      scope: a.type === "agent" ? a.scope : null,
+    }),
+    project: (p: ProjectWithColumns): Out<typeof S.projectResponse> => ({
+      ...projectFields(p),
+      columns: p.columns.map(column),
+    }),
+    board: (b: Board): Out<typeof S.boardResponse> => ({
+      project: projectFields(b.project),
+      columns: b.columns.map((c) => ({
+        id: c.id,
+        name: c.name,
+        status: c.status,
+        position: c.position,
+        version: c.version,
+        cards: c.tasks.map((t) => ({
+          id: t.id,
+          ref: `${b.project.key}-${t.number}`,
+          url: url(`/projects/${b.project.key}/tasks/${t.number}`),
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          due_date: t.dueDate,
+          blocked: t.blocked,
+          labels: t.labels.map((l) => l.name),
+          checklist: t.checklist,
+          version: t.version,
+        })),
+      })),
+    }),
+    projectSummary: (p: ProjectSummary): Out<typeof S.projectSummaryResponse> => ({
+      ...projectFields(p),
+      counts: p.counts,
+      last_activity_at: iso(p.lastActivityAt),
+    }),
+    taskDetail: (t: TaskDetail): Out<typeof S.taskDetailResponse> => ({
+      ...task({ ...t, labels: t.labels.map((l) => l.name) }),
+      column: t.column,
+      checklist: t.checklist.map(checklistItem),
+    }),
+    comment: (c: Comment): Out<typeof S.commentResponse> => ({
+      id: c.id,
+      task_id: c.taskId,
+      body_md: c.bodyMd,
+      author: { type: c.actorType, id: c.actorId, name: c.actorName },
+      version: c.version,
+      created_at: stamp(c.createdAt),
+      edited_at: iso(c.editedAt),
+    }),
+    activity: (a: ActivityItem): Out<typeof S.activityResponse> => ({
+      id: a.id,
+      action: a.action,
+      entity_type: a.entityType,
+      entity_id: a.entityId,
+      actor: a.actor,
+      diff: a.diff,
+      created_at: stamp(a.createdAt),
+      task: a.task
+        ? { ref: a.task.ref, url: a.task.href ? url(a.task.href) : null, title: a.task.title }
+        : null,
+    }),
+    label: (l: {
+      id: string;
+      projectId: string;
+      projectKey: string;
+      name: string;
+      color: string | null;
+    }): Out<typeof S.labelResponse> => ({
+      id: l.id,
+      project_id: l.projectId,
+      project_key: l.projectKey,
+      name: l.name,
+      color: l.color,
+    }),
+    searchResult: (r: SearchResult): Out<typeof S.searchResultResponse> => ({
+      id: r.id,
+      ref: r.ref,
+      url: url(r.href),
+      title: r.title,
+      status: r.status,
+      priority: r.priority,
+      project: r.project,
+      archived: r.archived,
+      labels: r.labels,
+      snippet: r.snippet,
+      exact: r.exact,
+    }),
+    today: (t: Today): Out<typeof S.todayResponse> => ({
+      today: t.today,
+      counts: t.counts,
+      groups: t.groups.map((g) => ({
+        project: g.project,
+        counts: g.counts,
+        items: g.items.map((i) => ({
+          id: i.id,
+          ref: i.ref,
+          url: url(i.href),
+          title: i.title,
+          status: i.status,
+          priority: i.priority,
+          due_date: i.dueDate,
+          blocked: i.blocked,
+          blocked_reason: i.blockedReason,
+          reasons: i.reasons,
+        })),
+      })),
+    }),
+  };
+}
+
+export type Serializers = ReturnType<typeof serializers>;

@@ -1,0 +1,75 @@
+import { z } from "zod";
+
+import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
+import { listAllLabels } from "@/server/services/labels";
+import { searchTasks } from "@/server/services/search";
+import { getToday } from "@/server/services/today";
+
+import { endpoint } from "../endpoint";
+import * as S from "../schemas";
+
+export const miscEndpoints = [
+  endpoint({
+    method: "GET",
+    path: "/me",
+    operationId: "getMe",
+    tag: "Me",
+    summary: "Who is calling",
+    description: "The token (name and scope) or João's session.",
+    scope: "read",
+    response: S.meResponse,
+    run: async ({ svc, out }) => out.me(svc.actor),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/today",
+    operationId: "getToday",
+    tag: "Today",
+    summary: "Hoje: what needs attention today",
+    description:
+      "In progress, blocked, overdue, due within 3 days, and the Inbox, grouped by project. Done cards never show.",
+    scope: "read",
+    response: S.todayResponse,
+    run: async ({ svc, out }) => out.today(await getToday(svc)),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/search",
+    operationId: "search",
+    tag: "Search",
+    summary: "Search cards",
+    description:
+      "Words over title, description and comments (Portuguese, accents ignored; the last word as a prefix), or a KEY-N / INBOX-N, which comes first. Archived cards are included by default.",
+    scope: "read",
+    query: z
+      .object({
+        q: z.string().max(200).optional(),
+        project: z.string().min(1).optional(),
+        status: z.enum(TASK_STATUSES).optional(),
+        priority: z.enum(TASK_PRIORITIES).optional(),
+        label: z.string().min(1).max(40).optional(),
+        archived: z.enum(["include", "exclude", "only"]).optional(),
+        limit: z.coerce.number().int().min(1).max(100).default(20),
+      })
+      .strict(),
+    response: S.listOf(S.searchResultResponse),
+    run: async ({ svc, query, out }) => ({
+      data: (await searchTasks(svc, query)).map(out.searchResult),
+    }),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/labels",
+    operationId: "listLabels",
+    tag: "Labels",
+    summary: "Labels",
+    description:
+      "One project's (`project`) or every project's. Labels are created by tagging cards.",
+    scope: "read",
+    query: z.object({ project: z.string().min(1).optional() }).strict(),
+    response: S.listOf(S.labelResponse),
+    run: async ({ svc, query, out }) => ({
+      data: (await listAllLabels(svc, { project: query.project })).map(out.label),
+    }),
+  }),
+];

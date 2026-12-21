@@ -29,6 +29,13 @@
       "when": 1797828559539,
       "tag": "0003_search_config",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797832006776,
+      "tag": "0004_api_rate_limits",
+      "breakpoints": true
     }
   ]
 }

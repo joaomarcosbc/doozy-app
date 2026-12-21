@@ -12,7 +12,7 @@ export type CommentInput = z.input<typeof commentInput>;
 /** History pages (RF-15): newest first, `cursor` from the previous page. */
 export const listActivityInput = z
   .object({
-    limit: z.int().min(1).max(100).default(50),
+    limit: z.int().min(1).max(200).default(50),
     cursor: z.string().max(200).optional(),
   })
   .strict();

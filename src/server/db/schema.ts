@@ -397,6 +397,22 @@ export const agentTokens = pgTable("agent_tokens", {
   createdAt: timestamps.createdAt,
 });
 
+/**
+ * API rate limit (PRD 5.6: 600 requests per minute per token): one counter per token and minute.
+ * Rows older than the current window are cleaned up as new windows start.
+ */
+export const apiRateLimits = pgTable(
+  "api_rate_limits",
+  {
+    tokenId: uuid("token_id")
+      .notNull()
+      .references(() => agentTokens.id, { onDelete: "cascade" }),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.tokenId, t.windowStart] })],
+);
+
 /** `Idempotency-Key` replay store (PRD 5.5), kept 24 h. */
 export const idempotencyKeys = pgTable(
   "idempotency_keys",
