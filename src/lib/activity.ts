@@ -33,6 +33,14 @@ const FIELD_LABELS: Record<string, string> = {
   order: "ordem",
   body: "texto",
   scope: "escopo",
+  appRepo: "repo do app",
+  brainSource: "fonte do brain",
+  brainRepo: "repo do brain",
+  planPath: "caminho do plano",
+  questionsPath: "caminho das perguntas",
+  decisionsPath: "caminho das decisões",
+  brainLocalPath: "caminho local do brain",
+  automationEnabled: "automação de PR",
 };
 
 const FIELD_ORDER = Object.keys(FIELD_LABELS);
@@ -58,6 +66,8 @@ function formatValue(field: string, value: unknown, today?: string): string {
   }
   if (typeof value === "boolean") return value ? "sim" : "não";
   if (Array.isArray(value)) return value.length === 0 ? "nenhuma" : value.map(String).join(", ");
+  if (field === "brainSource" && value === "github") return "GitHub";
+  if (field === "brainSource" && value === "upload") return "envio (API ou CLI)";
   if (field === "scope" && value === "read") return "leitura";
   if (field === "scope" && value === "write") return "escrita";
   return String(value);

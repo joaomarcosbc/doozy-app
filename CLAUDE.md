@@ -237,6 +237,11 @@ Rules:
   skipped, a failed one leaves nothing and can be redelivered (GitHub never retries on its own). Add an event's handler to `HANDLERS` there; handlers run
   inside that transaction and must not call GitHub (do that before, or in a later step).
 - GitHub API calls go through `GitHubAppClient` (`src/server/github/client.ts`), so tests pass a stub.
+- Project link (T2.2): `updateProjectLink` (`src/server/services/project-link.ts`) saves app repo, brain
+  source (`github` | `upload`), brain repo and paths. A new repo must be in `listInstalledRepos` (non-suspended
+  installations); an already-saved one stays valid. After saving, `checkBrainFiles`
+  (`src/server/github/brain-files.ts`) looks for the files on the default branch: missing ones are warnings
+  (`?missing=` on the settings page), never a refusal. Several projects may share one brain.
   Never call the GitHub API while rendering a page (T2.9).
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it

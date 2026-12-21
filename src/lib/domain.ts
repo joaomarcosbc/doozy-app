@@ -14,6 +14,14 @@ export type TokenScope = (typeof TOKEN_SCOPES)[number];
 export const TASK_SOURCES = ["manual", "plan"] as const;
 export const DEPENDENCY_SOURCES = ["plan", "manual"] as const;
 export const BRAIN_SOURCES = ["github", "upload"] as const;
+export type BrainSource = (typeof BRAIN_SOURCES)[number];
+
+/** Where the brain pattern keeps its files (PRD 5.8); the project form starts with these. */
+export const DEFAULT_BRAIN_PATHS = {
+  planPath: "produto/Plano-Implementacao.md",
+  questionsPath: "operacao/perguntas-para-o-cliente.md",
+  decisionsPath: "decisoes.md",
+} as const;
 
 /** Project key: 2–6 uppercase letters (RF-01). Mirrored by a CHECK constraint in the DB. */
 export const PROJECT_KEY_PATTERN = /^[A-Z]{2,6}$/;

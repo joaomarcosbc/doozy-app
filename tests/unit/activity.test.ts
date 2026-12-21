@@ -35,4 +35,23 @@ describe("describeActivity", () => {
       describeActivity({ action: "brain.synced", diff: { zeta: { from: 1, to: 2 } } }),
     ).toEqual({ summary: "brain.synced", changes: [{ field: "zeta", from: "1", to: "2" }] });
   });
+
+  it("names the project's link fields in PT-BR", () => {
+    expect(
+      describeActivity({
+        action: "project.updated",
+        diff: {
+          brainSource: { from: null, to: "upload" },
+          automationEnabled: { from: true, to: false },
+          planPath: { from: null, to: "produto/Plano.md" },
+        },
+      }).changes,
+    ).toEqual(
+      expect.arrayContaining([
+        { field: "fonte do brain", from: "vazio", to: "envio (API ou CLI)" },
+        { field: "automação de PR", from: "sim", to: "não" },
+        { field: "caminho do plano", from: "vazio", to: "produto/Plano.md" },
+      ]),
+    );
+  });
 });
