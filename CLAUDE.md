@@ -18,7 +18,7 @@ Always reference the brain by absolute path (`~/dev/doozy/brain`). Worktrees liv
 ## This repo is public
 
 `joaomarcosbc/doozy-app` is **public**. Never commit `.env*` (only `.env.example`, without values), tokens,
-secrets, or anything from other projects' brains (SCA, Univet…), not even in fixtures, tests or snapshots.
+secrets, or anything from other projects' brains, not even in fixtures, tests or snapshots.
 Test fixtures are synthetic (`tests/fixtures/`). Tests that read real brains under `~/dev/*/brain` skip
 themselves when the folder doesn't exist (CI).
 
@@ -94,12 +94,12 @@ drizzle/                   Generated SQL migrations
 | PT-BR (UI)             | Code                   | Meaning                                                                          |
 | ---------------------- | ---------------------- | -------------------------------------------------------------------------------- |
 | Projeto                | `project`              | Something João works on, with a board; may have an app repo and a brain repo     |
-| Chave                  | `key`                  | Short uppercase project key (2–6 letters, e.g. `SCA`)                            |
+| Chave                  | `key`                  | Short uppercase project key (2–6 letters, e.g. `ABC`)                            |
 | Quadro                 | `board`                | A project's columns                                                              |
 | Coluna                 | `column`               | Visual stage, mapped to a fixed status                                           |
 | Status                 | `status`               | `backlog`, `todo`, `in_progress`, `review`, `done` (PRD 5.1)                     |
 | Bloqueado              | `blocked`              | Flag (with reason) valid in any status; not a status                             |
-| Cartão / tarefa        | `task`                 | Unit of work, cited as `KEY-N` (e.g. `SCA-42`); may come from a plan task `Tn.m` |
+| Cartão / tarefa        | `task`                 | Unit of work, cited as `KEY-N` (e.g. `ABC-42`); may come from a plan task `Tn.m` |
 | Épico                  | `epic`                 | A plan phase (`FASE 0`)                                                          |
 | Inbox                  | `inbox`                | Tasks without a project                                                          |
 | Hoje                   | `today`                | Cross-project view: in progress, blocked, due soon, inbox                        |

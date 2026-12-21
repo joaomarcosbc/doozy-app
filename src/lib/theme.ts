@@ -18,7 +18,7 @@ export function nextTheme(theme: Theme): Theme {
 
 /**
  * Runs in <head> before the first paint, so the page never flashes the wrong theme.
- * See node_modules/next/dist/docs/01-app/02-guides/preventing-flash-before-hydration.md.
+ * See node_modules/next/dist/docs/app/guides/preventing-flash-before-hydration.md.
  * Keep it in sync with resolveDark().
  */
 export const themeInitScript = `(function(){try{var t=localStorage.getItem(${JSON.stringify(

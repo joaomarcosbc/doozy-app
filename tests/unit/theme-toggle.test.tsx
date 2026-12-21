@@ -9,7 +9,11 @@ describe("ThemeToggle", () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.className = "";
-    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
   });
   afterEach(() => {
     cleanup();
