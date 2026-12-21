@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 
 import { formValues, type FormState } from "@/lib/form-state";
 import { userServiceContext } from "@/server/auth/service-context";
@@ -16,13 +17,18 @@ import {
 // Server Actions only parse the form, call a service and translate the result (CLAUDE.md).
 // userServiceContext() checks the session in every action, not just on the page.
 
+// Bound arguments travel from the client unencrypted: parse them like any other input.
+const boundRef = z.object({ ref: z.uuid(), version: z.int().positive() });
+const parseBound = (ref: unknown, version: unknown) => boundRef.parse({ ref, version });
+
 /** Optional text fields: an empty input means "no value". */
 const orNull = (value: string | undefined) => (value?.trim() ? value.trim() : null);
 
 function projectFields(values: Record<string, string>) {
   return {
     name: values.name ?? "",
-    color: orNull(values.color),
+    // The color input always submits a value; the "Sem cor" checkbox clears it.
+    color: values.noColor === "on" ? null : orNull(values.color),
     icon: orNull(values.icon),
     description: orNull(values.description),
   };
@@ -52,14 +58,15 @@ export async function updateProjectAction(
   formData: FormData,
 ): Promise<FormState> {
   const svc = await userServiceContext();
+  const bound = parseBound(ref, version);
   const values = formValues(formData);
   let key: string;
   try {
     const project = await updateProject(
       svc,
-      ref,
+      bound.ref,
       { key: values.key, ...projectFields(values) },
-      { expectedVersion: version },
+      { expectedVersion: bound.version },
     );
     key = project.key;
   } catch (error) {
@@ -76,11 +83,15 @@ export async function setProjectArchivedAction(
   archived: boolean,
 ): Promise<FormState> {
   const svc = await userServiceContext();
+  const bound = parseBound(ref, version);
+  const archive = z.boolean().parse(archived);
   try {
-    await (archived ? archiveProject : unarchiveProject)(svc, ref, { expectedVersion: version });
+    await (archive ? archiveProject : unarchiveProject)(svc, bound.ref, {
+      expectedVersion: bound.version,
+    });
   } catch (error) {
     return toFormState(error);
   }
   revalidatePath("/projects", "layout");
-  return { ok: true, message: archived ? "Projeto arquivado." : "Projeto desarquivado." };
+  return { ok: true, message: archive ? "Projeto arquivado." : "Projeto desarquivado." };
 }

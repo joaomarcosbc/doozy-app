@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useEffect, useId, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,16 +23,26 @@ export function ProjectForm({
   action,
   initial,
   submitLabel,
+  notice,
 }: {
   action: (state: FormState, formData: FormData) => Promise<FormState>;
   initial?: ProjectFormValues;
   submitLabel: string;
+  /** Shown until the next submission (e.g. "Alterações salvas." after a redirect). */
+  notice?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, INITIAL_FORM_STATE);
   // Unique per form: Next keeps visited pages mounted (hidden), so a fixed id like "key" would
   // exist twice and a label could point at the hidden page's input.
   const uid = useId();
   const id = (name: string) => `${uid}-${name}`;
+  const formRef = useRef<HTMLFormElement>(null);
+  // After a failed submission, take focus to the first invalid field.
+  useEffect(() => {
+    if (!state.fieldErrors) return;
+    formRef.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus();
+  }, [state]);
+  const submitted = state !== INITIAL_FORM_STATE;
   // After an error React resets the form; show what was submitted instead of the original values.
   const value = (name: keyof ProjectFormValues) =>
     state.values?.[name] ?? initial?.[name] ?? undefined;
@@ -40,7 +50,7 @@ export function ProjectForm({
   const describedBy = (name: string) => (error(name) ? `${id(name)}-error` : undefined);
 
   return (
-    <form action={formAction} className="grid max-w-xl gap-5" noValidate>
+    <form ref={formRef} action={formAction} className="grid max-w-xl gap-5" noValidate>
       <div className="grid grid-cols-[1fr_8rem] gap-4">
         <Field label="Nome" id={id("name")} error={error("name")}>
           <Input
@@ -92,6 +102,16 @@ export function ProjectForm({
             aria-invalid={!!error("color")}
             aria-describedby={describedBy("color")}
           />
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              name="noColor"
+              defaultChecked={
+                state.values ? state.values.noColor === "on" : !!initial && !initial.color
+              }
+            />
+            Sem cor
+          </label>
         </Field>
       </div>
       <Field label="Descrição" id={id("description")} error={error("description")}>
@@ -110,7 +130,7 @@ export function ProjectForm({
           {pending ? "Salvando…" : submitLabel}
         </Button>
         <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
-          {state.message}
+          {submitted ? state.message : notice}
         </p>
       </div>
     </form>

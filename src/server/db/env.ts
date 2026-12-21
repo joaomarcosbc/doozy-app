@@ -4,7 +4,10 @@ export const LOCAL_DATABASE_URL = "postgres://doozy:doozy@127.0.0.1:55432/doozy"
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 export function isLocalDatabase(url: string): boolean {
-  return LOCAL_HOSTS.has(new URL(url).hostname);
+  const parsed = new URL(url);
+  // postgres:///db?host=/var/run/postgresql is a Unix socket: local by definition.
+  if (!parsed.hostname) return (parsed.searchParams.get("host") ?? "/").startsWith("/");
+  return LOCAL_HOSTS.has(parsed.hostname);
 }
 
 /**

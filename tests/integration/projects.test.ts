@@ -173,3 +173,24 @@ describe("projects", () => {
     await expectDomainError(archiveProject(svc(), "NOPE"), "not_found");
   });
 });
+
+describe("project keys", () => {
+  it("reserves INBOX (cards in the Inbox are cited as INBOX-N)", async () => {
+    await expectDomainError(
+      createProject(svc(), { key: "inbox", name: "Inbox" }),
+      "validation_failed",
+    );
+    const p = await createProject(svc(), { key: "NOTIN", name: "Not inbox" });
+    await expectDomainError(updateProject(svc(), p.id, { key: "INBOX" }), "validation_failed");
+  });
+
+  it("a rename that fails on version leaves no alias behind", async () => {
+    const p = await createProject(svc(), { key: "VERA", name: "Version" });
+    await expectDomainError(
+      updateProject(svc(), p.id, { key: "VERB" }, { expectedVersion: 7 }),
+      "version_conflict",
+    );
+    await expectDomainError(getProject(svc(), "VERB"), "not_found");
+    expect((await createProject(svc(), { key: "VERB", name: "Takes it" })).key).toBe("VERB");
+  });
+});

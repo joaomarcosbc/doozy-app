@@ -4,13 +4,20 @@ import { existsSync } from "node:fs";
 import { test as base } from "@playwright/test";
 import { Client } from "pg";
 
+import { assertLocalDatabase } from "../../../src/server/db/env";
+
 // Signed-in E2E tests: a session row for João written straight into the app's database, and the
 // cookie Better Auth would set (`<token>.<HMAC-SHA256(token, BETTER_AUTH_SECRET) in base64>`).
 // The real GitHub round trip is covered by tests/integration/auth*.test.ts.
 
 if (existsSync(".env.local")) process.loadEnvFile(".env.local");
-const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://doozy:doozy@127.0.0.1:55432/doozy";
-const USER_ID = "e2e-joao";
+// `||`, not `??`: an empty DATABASE_URL= (copied from .env.example) means "use the local default",
+// as it does for the app.
+const DATABASE_URL = process.env.DATABASE_URL || "postgres://doozy:doozy@127.0.0.1:55432/doozy";
+// Never write test sessions into a remote (production) database, even with CI=1 locally, where
+// the app runs in production mode and its own dev guard is off.
+assertLocalDatabase(DATABASE_URL, "the E2E session fixture");
+const E2E_USER_ID = "e2e-joao";
 const LOGIN = process.env.ALLOWED_GITHUB_LOGIN || "joaomarcosbc";
 
 async function createSession(): Promise<string> {
@@ -19,17 +26,28 @@ async function createSession(): Promise<string> {
   const client = new Client({ connectionString: DATABASE_URL });
   await client.connect();
   try {
-    await client.query(
-      `insert into users (id, github_login, name, email, email_verified)
-       values ($1, $2, 'João (E2E)', 'e2e@example.com', true)
-       on conflict (id) do nothing`,
-      [USER_ID, LOGIN],
+    // Reuse whoever holds the allowed login (e.g. a real local GitHub sign-in); otherwise create
+    // the E2E user. The login column is unique, so a fixed-id upsert alone would collide.
+    const existing = await client.query<{ id: string }>(
+      "select id from users where lower(github_login) = lower($1)",
+      [LOGIN],
     );
+    let userId = existing.rows[0]?.id;
+    if (!userId) {
+      const inserted = await client.query<{ id: string }>(
+        `insert into users (id, github_login, name, email, email_verified)
+         values ($1, $2, 'João (E2E)', $3, true)
+         on conflict (id) do update set github_login = excluded.github_login
+         returning id`,
+        [E2E_USER_ID, LOGIN, "e2e@example.com"],
+      );
+      userId = inserted.rows[0].id;
+    }
     const token = randomBytes(24).toString("base64url");
     await client.query(
       `insert into sessions (id, token, user_id, expires_at)
        values ($1, $2, $3, now() + interval '1 hour')`,
-      [randomUUID(), token, USER_ID],
+      [randomUUID(), token, userId],
     );
     const signature = createHmac("sha256", secret).update(token).digest("base64");
     return encodeURIComponent(`${token}.${signature}`);

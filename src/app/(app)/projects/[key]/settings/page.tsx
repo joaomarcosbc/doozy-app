@@ -38,14 +38,17 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
         </Link>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight">Configurações</h1>
       </div>
-      {saved ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Alterações salvas.
-        </p>
-      ) : null}
-      {/* key: a new version remounts the form, so it shows the saved values. */}
+      {/* Keyed by the saved values: saving remounts the form with them, while archiving (which
+          also bumps the version) leaves unsaved edits alone. */}
       <ProjectForm
-        key={project.version}
+        key={JSON.stringify([
+          project.key,
+          project.name,
+          project.color,
+          project.icon,
+          project.description,
+        ])}
+        notice={saved ? "Alterações salvas." : undefined}
         action={updateProjectAction.bind(null, project.id, project.version)}
         initial={project}
         submitLabel="Salvar"

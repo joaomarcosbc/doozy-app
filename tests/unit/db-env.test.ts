@@ -34,3 +34,9 @@ describe("database URL guard", () => {
     expect(() => assertLocalDatabase(NEON, "x")).not.toThrow(/u:p/);
   });
 });
+
+describe("Unix sockets", () => {
+  it("count as local", () => {
+    expect(isLocalDatabase("postgres:///doozy?host=/var/run/postgresql")).toBe(true);
+  });
+});

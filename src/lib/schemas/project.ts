@@ -7,7 +7,9 @@ export const projectKey = z
   .string()
   .trim()
   .toUpperCase()
-  .regex(PROJECT_KEY_PATTERN, "A chave deve ter de 2 a 6 letras (A–Z)");
+  .regex(PROJECT_KEY_PATTERN, "A chave deve ter de 2 a 6 letras (A–Z)")
+  // Inbox cards are cited as INBOX-N (PRD 5.3); a project with that key would be ambiguous.
+  .refine((key) => key !== "INBOX", "INBOX é reservada para a Inbox");
 
 const fields = {
   name: z.string().trim().min(1, "Informe um nome").max(80),

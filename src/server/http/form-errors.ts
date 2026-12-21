@@ -21,7 +21,10 @@ export function toFormState(error: unknown): FormState {
     case "conflict": {
       const field = error.details.field as string | undefined;
       if (field && CONFLICT_FIELD_MESSAGES[field]) {
-        return { fieldErrors: { [field]: CONFLICT_FIELD_MESSAGES[field] } };
+        return {
+          fieldErrors: { [field]: CONFLICT_FIELD_MESSAGES[field] },
+          message: "Confira os campos destacados.",
+        };
       }
       return { message: "Conflito com outro registro." };
     }
