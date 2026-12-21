@@ -12,11 +12,32 @@ import { createAuth, type Auth } from "./auth";
 
 let instance: Auth | undefined;
 
+/**
+ * Where auth runs. Production and local: BETTER_AUTH_URL. Previews have many URLs (per deployment
+ * and per branch), so the base URL comes from the request host, limited to AUTH_PREVIEW_HOSTS, and
+ * OAuth is proxied through AUTH_PRODUCTION_URL (set in Production and Preview).
+ */
+export function authUrls(env: Record<string, string | undefined>) {
+  if (env.VERCEL_ENV === "preview" && env.AUTH_PREVIEW_HOSTS) {
+    return {
+      baseURL: {
+        allowedHosts: env.AUTH_PREVIEW_HOSTS.split(",")
+          .map((h) => h.trim())
+          .filter(Boolean),
+        protocol: "https" as const,
+      },
+      productionURL: env.AUTH_PRODUCTION_URL,
+    };
+  }
+  // Production needs the oauth-proxy plugin too: it handles the callback and forwards to the preview.
+  return { baseURL: env.BETTER_AUTH_URL, productionURL: env.AUTH_PRODUCTION_URL };
+}
+
 /** The app's Better Auth instance (env: BETTER_AUTH_SECRET, BETTER_AUTH_URL, GITHUB_CLIENT_*). */
 export function getAuth(): Auth {
   instance ??= createAuth({
     db: getDb(),
-    baseURL: process.env.BETTER_AUTH_URL,
+    ...authUrls(process.env),
     secret: process.env.BETTER_AUTH_SECRET,
     github: {
       clientId: process.env.GITHUB_CLIENT_ID ?? "",

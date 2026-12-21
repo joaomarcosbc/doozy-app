@@ -1,6 +1,7 @@
 import { APIError, betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
+import { oAuthProxy } from "better-auth/plugins";
 import { and, eq } from "drizzle-orm";
 
 import type { Database } from "@/server/db/client";
@@ -15,11 +16,21 @@ import {
 
 export type AuthConfig = {
   db: Database;
-  baseURL?: string;
+  baseURL?: BetterAuthOptions["baseURL"];
+  /**
+   * Set in Production and Preview: GitHub only knows the production callback, so a preview's OAuth
+   * round trip goes through production and comes back (Better Auth's oauth-proxy plugin, which both
+   * sides need). The preview still runs validateUserInfo and the session gate on the forwarded
+   * profile. Requests on the production URL itself aren't proxied.
+   */
+  productionURL?: string;
   secret?: string;
   github: { clientId: string; clientSecret: string };
   allowed?: GithubAllowlist;
 };
+
+/** Login checked by validateUserInfo, per request context, for the user.create hook. */
+const verifiedLogins = new WeakMap<object, string>();
 
 function restricted(): never {
   throw new APIError("FORBIDDEN", { code: ACCESS_RESTRICTED, message: "Acesso restrito" });
@@ -55,7 +66,7 @@ export function createAuth(config: AuthConfig) {
       fields: { image: "avatarUrl" },
       // Checks the raw, fresh GitHub profile. mapProfileToUser below stores the same `login`;
       // keep the two in sync.
-      validateUserInfo: ({ source }) => {
+      validateUserInfo: ({ source }, context) => {
         const profile = source.oauth?.providerId === "github" ? source.oauth.profile : undefined;
         if (
           !profile ||
@@ -63,6 +74,9 @@ export function createAuth(config: AuthConfig) {
         ) {
           return { error: ACCESS_RESTRICTED, errorDescription: "Acesso restrito" };
         }
+        // Remember the verified login for the user row created in this same request: the
+        // oauth-proxy flow (previews) doesn't run mapProfileToUser.
+        if (typeof profile.login === "string") verifiedLogins.set(context, profile.login);
       },
       additionalFields: {
         // `input: true` so mapProfileToUser can set it (Better Auth drops provider input for
@@ -93,6 +107,14 @@ export function createAuth(config: AuthConfig) {
     ],
     onAPIError: { errorURL: "/login" },
     databaseHooks: {
+      user: {
+        create: {
+          before: async (user, context) => {
+            const login = context ? verifiedLogins.get(context) : undefined;
+            if (!user.githubLogin && login) return { data: { ...user, githubLogin: login } };
+          },
+        },
+      },
       session: {
         create: {
           before: async (session) => {
@@ -117,8 +139,11 @@ export function createAuth(config: AuthConfig) {
         },
       },
     },
-    // Must be last: lets Server Actions set auth cookies.
-    plugins: [nextCookies()],
+    plugins: [
+      ...(config.productionURL ? [oAuthProxy({ productionURL: config.productionURL })] : []),
+      // Must be last: lets Server Actions set auth cookies.
+      nextCookies(),
+    ],
   } satisfies BetterAuthOptions;
 
   return betterAuth(options);
