@@ -207,7 +207,7 @@ export function TaskPanel({
           reason={task.blockedReason}
           pending={pending}
           error={fieldError("blockedReason")}
-          onSave={(blocked, blockedReason) => save({ blocked, blockedReason })}
+          onSave={(blocked, blockedReason, done) => save({ blocked, blockedReason }, done)}
         />
 
         {task.project ? (
@@ -295,6 +295,13 @@ function TitleEditor({
   onSave: (title: string, done: () => void) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  // The title the edit started from. If the saved one changes meanwhile (a conflict re-read), the
+  // editor closes, so the new title is seen before anything overwrites it.
+  const [base, setBase] = useState(title);
+  if (editing && title !== base) {
+    setBase(title);
+    setEditing(false);
+  }
   if (!editing) {
     return (
       <div className="flex items-start gap-2">
@@ -306,7 +313,14 @@ function TitleEditor({
         >
           {title}
         </h2>
-        <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setBase(title);
+            setEditing(true);
+          }}
+        >
           Editar título
         </Button>
       </div>
@@ -358,7 +372,7 @@ function BlockedEditor({
   reason: string | null;
   pending: boolean;
   error?: string;
-  onSave: (blocked: boolean, reason: string | null) => void;
+  onSave: (blocked: boolean, reason: string | null, done?: () => void) => void;
 }) {
   const [asking, setAsking] = useState(false);
   const uid = useId();
@@ -390,10 +404,7 @@ function BlockedEditor({
       onSubmit={(e) => {
         e.preventDefault();
         const value = (new FormData(e.currentTarget).get("reason") as string).trim();
-        if (value) {
-          onSave(true, value);
-          setAsking(false);
-        }
+        if (value) onSave(true, value, () => setAsking(false));
       }}
     >
       <Label htmlFor={`${uid}-reason`}>Por que está bloqueado?</Label>

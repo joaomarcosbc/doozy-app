@@ -25,7 +25,8 @@ export function DescriptionEditor({
   // agent), show it, so saving again is a choice made with both in view.
   const [base, setBase] = useState(value);
   const [preview, setPreview] = useState(false);
-  const changedElsewhere = editing && value !== base;
+  // `value === draft`: our own save landed (the props can arrive before the editor closes).
+  const changedElsewhere = editing && value !== base && value !== draft;
   const submit = () => {
     if (pending || changedElsewhere) return;
     onSave(draft, () => setEditing(false));

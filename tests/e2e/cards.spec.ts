@@ -50,12 +50,14 @@ test("create a card, open it and edit its fields", async ({ page }) => {
   // Priority, due date, labels
   await card.getByRole("combobox", { name: "Prioridade" }).selectOption("high");
   await expect(card.getByRole("combobox", { name: "Prioridade" })).toHaveValue("high");
-  // Typed digit by digit, the way a person does: partial dates must not be saved.
+  // Typed digit by digit, the way a person does: partial dates ("0002-01-01" after the first digit
+  // of the year) must not be saved. Day = month = 01, because the segment order follows the OS
+  // locale on Linux Chromium, not the browser's.
   const dueField = card.getByLabel("Prazo");
-  await dueField.focus(); // first segment: the day (pt-BR)
-  await dueField.pressSequentially("15012030");
+  await dueField.focus();
+  await dueField.pressSequentially("01012030");
   await dueField.press("Enter");
-  await expect.poll(() => dbTask(key, 1).then((t) => t.due_date)).toBe("2030-01-15");
+  await expect.poll(() => dbTask(key, 1).then((t) => t.due_date)).toBe("2030-01-01");
   const label = card.getByRole("combobox", { name: "Adicionar etiqueta" });
   await label.fill("parser");
   await label.press("Enter");
