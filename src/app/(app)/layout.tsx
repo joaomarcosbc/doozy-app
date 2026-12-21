@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { Shortcuts } from "@/components/layout/shortcuts";
 import { UserMenu } from "@/components/layout/user-menu";
 import { QuickCapture } from "@/components/tasks/quick-capture";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
@@ -45,6 +46,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
           </Link>
         </nav>
         <div className="flex items-center gap-1">
+          <Shortcuts />
           <Suspense>
             <Capture />
           </Suspense>
