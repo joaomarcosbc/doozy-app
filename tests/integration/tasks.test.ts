@@ -174,7 +174,7 @@ describe("cards", () => {
       title: { from: "Old", to: "New" },
       priority: { from: "none", to: "high" },
       dueDate: { from: null, to: "2027-01-15" },
-      description: "changed",
+      description: { from: "", to: "**bold**" },
       labels: { from: [], to: ["bug", "UI"] },
     });
   });

@@ -27,3 +27,17 @@ export function formatDate(date: string, today: string = todayISO()): string {
   const d = new Date(`${date}T00:00:00Z`);
   return (date.slice(0, 4) === today.slice(0, 4) ? SHORT : WITH_YEAR).format(d);
 }
+
+const DATE_TIME = new Intl.DateTimeFormat("pt-BR", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: APP_TIME_ZONE,
+});
+
+/** "21 de dez. de 2026, 14:03", in João's time zone (the same on server and client). */
+export function formatDateTime(at: Date | string): string {
+  return DATE_TIME.format(typeof at === "string" ? new Date(at) : at);
+}

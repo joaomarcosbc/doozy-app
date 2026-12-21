@@ -9,7 +9,7 @@ import {
   reorderChecklistAction,
   updateChecklistItemAction,
 } from "@/app/(app)/task-actions";
-import { useMutation } from "@/components/tasks/task-panel";
+import { useMutation } from "@/components/tasks/use-mutation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ChecklistItem } from "@/server/services/tasks";

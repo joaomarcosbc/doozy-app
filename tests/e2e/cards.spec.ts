@@ -67,7 +67,8 @@ test("create a card, open it and edit its fields", async ({ page }) => {
   await card.getByRole("button", { name: "Marcar como bloqueado" }).click();
   await card.getByRole("textbox", { name: "Por que está bloqueado?" }).fill("Esperando o PRD");
   await card.getByRole("textbox", { name: "Por que está bloqueado?" }).press("Enter");
-  await expect(card.getByText("Esperando o PRD")).toBeVisible();
+  // The reason (the history below repeats it).
+  await expect(card.getByText("Esperando o PRD").first()).toBeVisible();
 
   // Checklist
   const item = card.getByRole("textbox", { name: "Novo item do checklist" });
