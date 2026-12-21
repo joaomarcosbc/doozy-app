@@ -267,18 +267,51 @@ describe("installations from webhooks", () => {
     expect(new Set(actions.map((a) => a.actorType))).toEqual(new Set(["github"]));
   });
 
-  it("creates the installation from installation_repositories when the creation was missed", async () => {
-    await deliver("installation_repositories", {
+  it("ignores installation_repositories for an unknown installation (missed or deleted)", async () => {
+    const { json } = await deliver("installation_repositories", {
       action: "added",
       installation: installation(30, { repository_selection: "all" }),
       repository_selection: "all",
       repositories_added: [repo(301, "x")],
       repositories_removed: [],
     });
-    expect(await stored(30)).toMatchObject({
-      repositorySelection: "all",
-      repos: [{ fullName: "joaomarcosbc/x" }],
+    expect(json).toEqual({
+      duplicate: false,
+      handled: "installation_repositories.unknown_installation",
     });
+    expect(await stored(30)).toBeUndefined();
+  });
+
+  it("serializes a webhook and a sync creating the same installation", async () => {
+    const snapshot = {
+      installationId: 31,
+      accountLogin: "joaomarcosbc",
+      accountType: "User",
+      repositorySelection: "all",
+      suspendedAt: null,
+      repos: [{ id: 311, fullName: "joaomarcosbc/y", private: true }],
+    };
+    const results = await Promise.allSettled([
+      deliver("installation", {
+        action: "created",
+        installation: installation(31, { repository_selection: "all" }),
+        repositories: [repo(311, "y")],
+      }),
+      syncFromGitHub({ db: testDb.db, actor: JOAO }, { listInstallations: async () => [snapshot] }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    const [webhook] = results as [PromiseFulfilledResult<{ res: Response }>, unknown];
+    expect(webhook.value.res.status).toBe(200);
+    expect((await stored(31)).repos.map((r) => r.fullName)).toEqual(["joaomarcosbc/y"]);
+  });
+
+  it("accepts an account with a slug instead of a login", async () => {
+    await deliver("installation", {
+      action: "created",
+      installation: installation(32, { account: { slug: "acme", type: "Enterprise" } }),
+      repositories: [],
+    });
+    expect(await stored(32)).toMatchObject({ accountLogin: "acme", accountType: "Enterprise" });
   });
 });
 
@@ -319,7 +352,27 @@ describe("sync from the GitHub API", () => {
       "joaomarcosbc/doozy-brain",
     ]);
     expect(synced?.repos[0].defaultBranch).toBe("main");
+
+    // Nothing changed: no new activity.
+    const before = (await testDb.db.select({ n: sql<number>`count(*)::int` }).from(activity))[0].n;
+    await syncFromGitHub({ db: testDb.db, actor: JOAO }, client([...(await snapshotsOf(41))]));
+    const after = (await testDb.db.select({ n: sql<number>`count(*)::int` }).from(activity))[0].n;
+    expect(after).toBe(before);
   });
+
+  const snapshotsOf = async (installationId: number) => {
+    const row = await stored(installationId);
+    return [
+      {
+        installationId: row.installationId,
+        accountLogin: row.accountLogin,
+        accountType: row.accountType,
+        repositorySelection: row.repositorySelection,
+        suspendedAt: row.suspendedAt,
+        repos: row.repos,
+      },
+    ];
+  };
 
   it("reports when the App's key is not configured", async () => {
     expect(await syncFromGitHub({ db: testDb.db, actor: JOAO }, null)).toEqual({

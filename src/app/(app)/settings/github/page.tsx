@@ -93,7 +93,11 @@ async function Installations() {
                 </Badge>
                 {installation.suspendedAt ? <Badge variant="destructive">Suspensa</Badge> : null}
                 <a
-                  href={`https://github.com/settings/installations/${installation.installationId}`}
+                  href={
+                    installation.accountType === "Organization"
+                      ? `https://github.com/organizations/${installation.accountLogin}/settings/installations/${installation.installationId}`
+                      : `https://github.com/settings/installations/${installation.installationId}`
+                  }
                   className="ml-auto text-sm underline underline-offset-4"
                 >
                   Configurar no GitHub

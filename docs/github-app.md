@@ -63,7 +63,7 @@ fetches them again.
 ## Checking
 
 - `/settings/github` lists the repositories.
-- On the App's page, **Advanced → Recent Deliveries**: deliveries answered `200`. A `401` means the webhook
+- On the App's page, **Advanced → Recent Deliveries**: deliveries answered `200` (redeliver any that failed). A `401` means the webhook
   secret on Vercel differs from the App's; a `503` means `GITHUB_APP_WEBHOOK_SECRET` is not set.
 
 ## How it works
@@ -71,8 +71,10 @@ fetches them again.
 - `POST /api/github/webhook` checks `X-Hub-Signature-256` (HMAC of the raw body with the webhook secret)
   before anything else; a missing or wrong signature gets `401` and changes nothing.
 - Each `X-GitHub-Delivery` is processed once: its row in `github_deliveries` is written in the same
-  transaction as its effects, so a retry or redelivery of a processed delivery is acknowledged and skipped,
-  and a delivery that failed is processed when GitHub retries it. Rows are kept 30 days.
+  transaction as its effects, so a redelivery of a processed delivery is acknowledged and skipped, and a
+  delivery that failed leaves nothing behind. **GitHub does not retry failed deliveries**: redeliver them
+  from **Advanced → Recent Deliveries → Redeliver** (an automatic redelivery job comes before T2.8).
+  Rows are kept 30 days.
 - `installation` and `installation_repositories` keep `github_installations` up to date. `push`,
   `pull_request`, `check_suite` and `check_run` are only recorded until their handlers arrive (T2.4, T2.8).
 - `/api/github/setup` and **Atualizar lista** list the installations and their repositories with the App's

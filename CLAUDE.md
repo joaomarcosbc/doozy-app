@@ -234,7 +234,7 @@ Rules:
 - `POST /api/github/webhook` (`src/server/github/webhook.ts`) verifies the signature on the raw body first,
   then calls `receiveGitHubWebhook` (`src/server/services/github.ts`) as the `github` actor. The delivery
   row (`github_deliveries`, by `X-GitHub-Delivery`) commits with the effects: a processed delivery is
-  skipped, a failed one runs again on retry. Add an event's handler to `HANDLERS` there; handlers run
+  skipped, a failed one leaves nothing and can be redelivered (GitHub never retries on its own). Add an event's handler to `HANDLERS` there; handlers run
   inside that transaction and must not call GitHub (do that before, or in a later step).
 - GitHub API calls go through `GitHubAppClient` (`src/server/github/client.ts`), so tests pass a stub.
   Never call the GitHub API while rendering a page (T2.9).

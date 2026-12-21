@@ -41,7 +41,14 @@ const repoPayload = z.object({
 
 const installationPayload = z.object({
   id: z.number(),
-  account: z.object({ login: z.string(), type: z.string().optional() }).nullable(),
+  // Enterprise installations have a `slug` instead of a `login`.
+  account: z
+    .object({
+      login: z.string().optional(),
+      slug: z.string().optional(),
+      type: z.string().optional(),
+    })
+    .nullable(),
   repository_selection: z.string(),
   suspended_at: z.string().nullable().optional(),
 });
@@ -72,9 +79,10 @@ export type WebhookResult = { duplicate: boolean; handled: string };
 
 /**
  * Processes one webhook delivery. The delivery row and its effects commit together, so a delivery
- * received twice (a retry, a redelivery) is handled once, and one that failed is handled again
- * when GitHub retries it. A concurrent duplicate waits on the first one's row and then skips.
- * The signature is checked by the route before this is called.
+ * received twice (a redelivery) is handled once, and one that failed leaves no row and can be
+ * redelivered. GitHub does not retry failed deliveries on its own: they are redelivered by hand
+ * (the App's "Recent Deliveries") or by the API. A concurrent duplicate waits on the first one's
+ * row and then skips. The signature is checked by the route before this is called.
  */
 export async function receiveGitHubWebhook(
   svc: ServiceContext,
@@ -120,23 +128,17 @@ export async function syncGitHubInstallations(
   snapshots: InstallationSnapshot[],
 ): Promise<{ installations: number; repos: number }> {
   return withTransaction(svc, async (ctx) => {
+    await lockInstallations(ctx.tx);
     const seen = new Set(snapshots.map((s) => s.installationId));
     const stored = await ctx.tx
       .select({ installationId: githubInstallations.installationId })
       .from(githubInstallations)
       .for("update");
+    // Each change records its own activity; a sync that changes nothing records nothing.
     for (const row of stored) {
       if (!seen.has(row.installationId)) await removeInstallation(ctx, row.installationId);
     }
     for (const snapshot of snapshots) await upsertInstallation(ctx, snapshot);
-    await ctx.record({
-      action: "github.installations.synced",
-      entityType: "github_installation",
-      diff: {
-        installations: snapshots.length,
-        repos: snapshots.reduce((n, s) => n + s.repos.length, 0),
-      },
-    });
     return {
       installations: snapshots.length,
       repos: snapshots.reduce((n, s) => n + s.repos.length, 0),
@@ -148,6 +150,7 @@ export async function syncGitHubInstallations(
 
 async function onInstallation(ctx: TxContext, payload: Record<string, unknown>) {
   const event = parseInput(installationEvent, payload);
+  await lockInstallations(ctx.tx);
   const id = event.installation.id;
   if (event.action === "deleted") {
     await removeInstallation(ctx, id);
@@ -165,10 +168,15 @@ async function onInstallation(ctx: TxContext, payload: Record<string, unknown>) 
 
 async function onInstallationRepositories(ctx: TxContext, payload: Record<string, unknown>) {
   const event = parseInput(installationRepositoriesEvent, payload);
+  await lockInstallations(ctx.tx);
   const current = await findInstallation(ctx.tx, event.installation.id);
+  // Unknown installation (its creation was missed, or it arrived after `deleted`): the payload has
+  // only the change, not the full list, so storing it would show a partial list as complete. The
+  // sync after installing (Setup URL) or "Atualizar lista" brings the real one.
+  if (!current) return "installation_repositories.unknown_installation";
   const removed = new Set(event.repositories_removed.map((r) => r.id));
   const byId = new Map<number, GitHubRepo>();
-  for (const repo of current?.repos ?? []) if (!removed.has(repo.id)) byId.set(repo.id, repo);
+  for (const repo of current.repos) if (!removed.has(repo.id)) byId.set(repo.id, repo);
   for (const repo of event.repositories_added)
     byId.set(repo.id, { ...byId.get(repo.id), ...toRepo(repo) });
   await upsertInstallation(ctx, {
@@ -180,6 +188,14 @@ async function onInstallationRepositories(ctx: TxContext, payload: Record<string
 }
 
 // --- storage ----------------------------------------------------------------------------------
+
+/**
+ * Serializes every write to `github_installations` (webhooks and syncs): the first insert of an
+ * installation has no row to lock, and a webhook and the post-install sync arrive together.
+ */
+async function lockInstallations(tx: Tx) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('github_installations'))`);
+}
 
 async function findInstallation(tx: Tx, installationId: number) {
   const [row] = await tx
@@ -214,10 +230,12 @@ async function upsertInstallation(ctx: TxContext, snapshot: InstallationSnapshot
   }
   const beforeNames = before.repos.map((r) => r.fullName);
   const afterNames = repos.map((r) => r.fullName);
+  const suspensionChanged =
+    (before.suspendedAt?.getTime() ?? null) !== (values.suspendedAt?.getTime() ?? null);
   const changed =
     before.accountLogin !== values.accountLogin ||
     before.repositorySelection !== values.repositorySelection ||
-    (before.suspendedAt?.getTime() ?? null) !== (values.suspendedAt?.getTime() ?? null) ||
+    suspensionChanged ||
     JSON.stringify(before.repos) !== JSON.stringify(repos);
   if (!changed) return;
   await ctx.tx
@@ -231,7 +249,7 @@ async function upsertInstallation(ctx: TxContext, snapshot: InstallationSnapshot
     diff: {
       added: afterNames.filter((n) => !beforeNames.includes(n)),
       removed: beforeNames.filter((n) => !afterNames.includes(n)),
-      suspended: values.suspendedAt !== null,
+      ...(suspensionChanged ? { suspended: values.suspendedAt !== null } : {}),
     },
   });
 }
@@ -253,7 +271,7 @@ async function removeInstallation(ctx: TxContext, installationId: number) {
 function fromPayload(i: z.output<typeof installationPayload>): Omit<InstallationSnapshot, "repos"> {
   return {
     installationId: i.id,
-    accountLogin: i.account?.login ?? "",
+    accountLogin: i.account?.login ?? i.account?.slug ?? "",
     accountType: i.account?.type ?? "User",
     repositorySelection: i.repository_selection,
     suspendedAt: i.suspended_at ? new Date(i.suspended_at) : null,
