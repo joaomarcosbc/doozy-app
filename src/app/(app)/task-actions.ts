@@ -13,9 +13,12 @@ import {
   archiveTask,
   createTask,
   deleteTask,
+  getTask,
   moveTask,
   removeChecklistItem,
   reorderChecklist,
+  triageTask,
+  triageTasks,
   unarchiveTask,
   updateChecklistItem,
   updateTask,
@@ -34,7 +37,8 @@ async function run(fn: () => Promise<unknown>): Promise<FormState> {
   } catch (error) {
     return toFormState(error);
   }
-  revalidatePath("/projects", "layout");
+  // Cards show up on boards, the Inbox and Hoje: refresh them all.
+  revalidatePath("/", "layout");
   return { ok: true };
 }
 
@@ -146,4 +150,61 @@ export async function reorderChecklistAction(
 ): Promise<FormState> {
   const svc = await userServiceContext();
   return run(() => reorderChecklist(svc, id.parse(taskId), { itemIds }));
+}
+
+export type CaptureState = FormState & { ref?: string; href?: string };
+
+/**
+ * Quick capture (RF-11): a title and, optionally, a project (id); without one it goes to the
+ * Inbox. Returns where the new card lives, for "save and open".
+ */
+export async function quickCaptureAction(
+  title: string,
+  projectId: string | null,
+): Promise<CaptureState> {
+  const svc = await userServiceContext();
+  let created: { ref: string; href: string } | undefined;
+  const result = await run(async () => {
+    const task = await createTask(svc, {
+      title: z.string().parse(title),
+      project: id.nullable().parse(projectId) ?? undefined,
+    });
+    const card = await getTask(svc, task.id);
+    created = {
+      ref: card.ref,
+      href: card.project
+        ? `/projects/${card.project.key}/tasks/${card.number}`
+        : `/inbox/${card.inboxNumber}`,
+    };
+  });
+  return result.ok ? { ...result, ...created } : result;
+}
+
+/** Triage one Inbox card into a project (id). Returns the card's new address. */
+export async function triageTaskAction(
+  taskId: string,
+  expectedVersion: number,
+  projectId: string,
+): Promise<CaptureState> {
+  const svc = await userServiceContext();
+  let moved: { ref: string; href: string } | undefined;
+  const result = await run(async () => {
+    const task = await triageTask(
+      svc,
+      id.parse(taskId),
+      { project: id.parse(projectId) },
+      { expectedVersion: version.parse(expectedVersion) },
+    );
+    const card = await getTask(svc, task.id);
+    moved = { ref: card.ref, href: `/projects/${card.project!.key}/tasks/${card.number}` };
+  });
+  return result.ok ? { ...result, ...moved } : result;
+}
+
+/** Triage several Inbox cards into one project, all or nothing. */
+export async function triageTasksAction(taskIds: string[], projectId: string): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() =>
+    triageTasks(svc, { tasks: z.array(id).parse(taskIds), project: id.parse(projectId) }),
+  );
 }
