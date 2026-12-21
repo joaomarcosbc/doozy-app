@@ -85,7 +85,7 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
 
 function BoardSkeleton() {
   return (
-    <div aria-busy="true" aria-label="Carregando quadro" className="grid gap-4">
+    <div role="status" aria-busy="true" aria-label="Carregando quadro" className="grid gap-4">
       <div className="h-10 w-64 animate-pulse rounded bg-muted/40" />
       <div className="flex gap-3">
         {[0, 1, 2, 3, 4].map((i) => (

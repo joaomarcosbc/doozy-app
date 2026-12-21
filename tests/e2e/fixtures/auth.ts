@@ -43,6 +43,18 @@ async function createSession(): Promise<string> {
       );
       userId = inserted.rows[0].id;
     }
+    // With ALLOWED_GITHUB_ID set, a session also needs the user's GitHub account row (the
+    // per-request allowlist check reads its id). A real sign-in has one; the E2E user gets one.
+    const githubId = process.env.ALLOWED_GITHUB_ID?.trim();
+    if (githubId) {
+      await client.query(
+        `insert into accounts (id, user_id, account_id, provider_id)
+         select $1, $2, $3, 'github'
+          where not exists (select 1 from accounts where user_id = $2 and provider_id = 'github')
+         on conflict do nothing`,
+        [`e2e-${githubId}`, userId, githubId],
+      );
+    }
     const token = randomBytes(24).toString("base64url");
     await client.query(
       `insert into sessions (id, token, user_id, expires_at)
