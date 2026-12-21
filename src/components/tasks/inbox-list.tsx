@@ -13,7 +13,7 @@ import { PRIORITY_LABELS } from "@/lib/labels";
 import type { InboxItem } from "@/server/services/tasks";
 
 const selectClass =
-  "h-8 min-w-0 flex-1 rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50 sm:max-w-56 sm:flex-none dark:bg-input/30";
+  "h-8 min-w-0 flex-1 rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50 sm:flex-none dark:bg-input/30";
 
 function ProjectSelect({
   id,

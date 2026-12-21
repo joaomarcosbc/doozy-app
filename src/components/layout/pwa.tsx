@@ -26,7 +26,8 @@ export function OfflineBanner() {
       {offline ? (
         <p className="flex items-center justify-center gap-2 bg-foreground px-4 py-1.5 text-sm text-background">
           <WifiOff aria-hidden className="size-4" />
-          Sem conexão. O que você fizer agora será enviado quando a internet voltar.
+          Sem conexão. Mantenha o Doozy aberto: o que estiver pendente será enviado quando a
+          internet voltar.
         </p>
       ) : null}
     </div>

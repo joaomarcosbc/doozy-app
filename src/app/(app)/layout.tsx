@@ -47,7 +47,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
             Projetos
           </Link>
         </nav>
-        <div className="-mx-2 flex items-center gap-1 sm:mx-0">
+        <div className="flex items-center gap-1">
           <Shortcuts />
           <Suspense>
             <Capture />

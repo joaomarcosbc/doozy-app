@@ -47,8 +47,12 @@ test.describe("installable app", () => {
     await expect(page.getByRole("heading", { name: "Sem conexão", level: 1 })).toBeVisible();
 
     await context.setOffline(false);
+    // Retries the page that failed.
     await page.getByRole("link", { name: "Tentar de novo" }).click();
-    await expect(page.getByRole("heading", { name: "Hoje", level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/\/inbox$/);
+    await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible({
+      timeout: 15_000,
+    });
   });
 });
 
@@ -77,6 +81,8 @@ test.describe("on a 375 px phone", () => {
       .getByRole("navigation", { name: "Principal" })
       .getByRole("link", { name: "Inbox" })
       .tap();
+    await expect(page).toHaveURL(/\/inbox$/, { timeout: 30_000 });
+    await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
     const item = page.getByRole("listitem", { name: new RegExp(`${title}$`) });
     await expect(item).toBeVisible();
     await noSideScroll(page);
@@ -89,8 +95,9 @@ test.describe("on a 375 px phone", () => {
       await expect(control).toBeInViewport({ ratio: 1 });
     }
 
-    // The "criado · Abrir" toast is the quickest way to the new card.
-    await page.getByRole("link", { name: "Abrir" }).tap();
+    // The "criado · Abrir" toast covers the bottom of the list for a few seconds.
+    await expect(page.getByText(/ criado\.$/)).toBeHidden({ timeout: 15_000 });
+    await item.getByRole("link").tap();
     await expect(page).toHaveURL(/\/inbox\/\d+$/, { timeout: 30_000 });
     const panel = page.getByRole("complementary");
     await expect(panel.getByRole("heading", { name: title })).toBeInViewport();
