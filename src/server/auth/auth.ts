@@ -1,4 +1,4 @@
-import { APIError, betterAuth, type BetterAuthOptions } from "better-auth";
+import { APIError, betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { oAuthProxy } from "better-auth/plugins";
@@ -40,6 +40,27 @@ export type AuthConfig = {
 /** Login checked by validateUserInfo, per request context, for the user.create hook. */
 const verifiedLogins = new WeakMap<object, string>();
 
+/**
+ * Production never completes a proxied sign-in (it only forwards GitHub's callback to previews).
+ * Its completion endpoints would accept any profile encrypted with the proxy secret, which every
+ * preview holds, and sign João in without GitHub. disabledPaths covers GitHub's path; this covers
+ * every provider id, case and encoding, so a second provider later can't reopen it.
+ */
+const noProxyCompletion = {
+  id: "no-oauth-proxy-completion",
+  onRequest: async (request: Request) => {
+    let path = new URL(request.url).pathname;
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // Malformed encoding: match the raw path.
+    }
+    if (/\/(callback\/[^/]+\/oauth-proxy|oauth-proxy-callback)(\/|;|$)/i.test(path)) {
+      return { response: Response.json({ code: "NOT_FOUND" }, { status: 404 }) };
+    }
+  },
+} satisfies BetterAuthPlugin;
+
 function restricted(): never {
   throw new APIError("FORBIDDEN", { code: ACCESS_RESTRICTED, message: "Acesso restrito" });
 }
@@ -57,9 +78,7 @@ export function createAuth(config: AuthConfig) {
   if (config.productionURL && !config.currentURL) {
     throw new Error("createAuth: currentURL is required with productionURL");
   }
-  // Production only forwards GitHub's callback to previews; it never completes a proxied sign-in.
-  // Its completion endpoints would accept any profile encrypted with the proxy secret (which every
-  // preview holds) and sign João in without GitHub, so they're off there.
+  // See noProxyCompletion.
   const isProduction =
     !!config.productionURL &&
     new URL(config.productionURL).origin === new URL(config.currentURL!).origin;
@@ -167,6 +186,7 @@ export function createAuth(config: AuthConfig) {
             }),
           ]
         : []),
+      ...(isProduction ? [noProxyCompletion] : []),
       // Must be last: lets Server Actions set auth cookies.
       nextCookies(),
     ],

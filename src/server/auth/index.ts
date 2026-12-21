@@ -18,13 +18,17 @@ let instance: Auth | undefined;
  * limited to exactly those two; no wildcard, since anyone can create a project whose vercel.app name
  * matches one. OAuth is proxied through AUTH_PRODUCTION_URL (set in Production and Preview), and
  * the session lands on the branch URL.
+ *
+ * Previews get the proxy (so sign-in) only with their own database branch
+ * (PREVIEW_DATABASE_BRANCHING=1): the proxy secret can forge a preview session, and without a branch
+ * the preview would run on production data.
  */
 export function authUrls(env: Record<string, string | undefined>) {
   if (env.VERCEL_ENV === "preview") {
     const hosts = [env.VERCEL_BRANCH_URL, env.VERCEL_URL].filter((h): h is string => !!h);
     return {
       baseURL: { allowedHosts: hosts, protocol: "https" as const },
-      productionURL: env.AUTH_PRODUCTION_URL,
+      productionURL: env.PREVIEW_DATABASE_BRANCHING === "1" ? env.AUTH_PRODUCTION_URL : undefined,
       currentURL: hosts[0] && `https://${hosts[0]}`,
     };
   }

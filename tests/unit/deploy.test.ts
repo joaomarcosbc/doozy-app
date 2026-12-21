@@ -93,6 +93,7 @@ describe("auth URLs", async () => {
       VERCEL_BRANCH_URL: "doozy-app-git-x-team.vercel.app",
       VERCEL_URL: "doozy-app-abc123-team.vercel.app",
       AUTH_PRODUCTION_URL: "https://doozy.joaomarcos.dev",
+      PREVIEW_DATABASE_BRANCHING: "1",
     });
     expect(urls.baseURL).toEqual({
       allowedHosts: ["doozy-app-git-x-team.vercel.app", "doozy-app-abc123-team.vercel.app"],
@@ -100,5 +101,14 @@ describe("auth URLs", async () => {
     });
     expect(urls.productionURL).toBe("https://doozy.joaomarcos.dev");
     expect(urls.currentURL).toBe("https://doozy-app-git-x-team.vercel.app");
+  });
+
+  it("give a preview without its own database branch no sign-in", () => {
+    const urls = authUrls({
+      VERCEL_ENV: "preview",
+      VERCEL_URL: "doozy-app-abc123-team.vercel.app",
+      AUTH_PRODUCTION_URL: "https://doozy.joaomarcos.dev",
+    });
+    expect(urls.productionURL).toBeUndefined();
   });
 });

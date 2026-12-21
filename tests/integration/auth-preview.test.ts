@@ -153,7 +153,13 @@ describe("preview sign-in through the production callback", () => {
 
   it("doesn't complete proxied sign-ins on production (forged profiles)", async () => {
     const prod = prodAuth();
-    for (const path of ["/callback/github/oauth-proxy", "/oauth-proxy-callback"]) {
+    for (const path of [
+      "/callback/github/oauth-proxy",
+      "/callback/GitHub/oauth-proxy",
+      "/callback/other/oauth-proxy",
+      "/callback/github/OAuth-Prox%79/",
+      "/oauth-proxy-callback",
+    ]) {
       const res = await prod.handler(
         new Request(`${PROD}/api/auth${path}?callbackURL=%2F&profile=forged`),
       );
