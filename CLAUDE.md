@@ -96,6 +96,10 @@ drizzle/                   Generated SQL migrations
 - Table constraints referenced by foreign keys must be `unique()` constraints, not `uniqueIndex()`:
   drizzle-kit creates indexes after foreign keys.
 - `tasks.rank` is `text COLLATE "C"`: fractional-index keys compare byte-wise.
+- Search (`0003_search_config`): `tasks.search_vector` and `comments.search_vector` are stored generated
+  `tsvector` columns in the `doozy_pt` configuration (`portuguese` + `unaccent`), **not in the Drizzle schema**.
+  drizzle-kit doesn't know them: changing the type of `title`, `description_md` or `body_md` needs a hand-written
+  migration that drops and recreates them, and changing `doozy_pt` needs a rewrite of the stored vectors.
 - The DB enforces invariants where it can: key format; `(project_id, number)`; a task's
   `(column_id, project_id, status)` must match its column (so moving a task updates column and status in
   the same statement, and a non-empty column can't change status or be deleted); `completed_at` ⇔ `done`;

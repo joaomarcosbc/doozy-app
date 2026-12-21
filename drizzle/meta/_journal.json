@@ -22,6 +22,13 @@
       "when": 1797823756517,
       "tag": "0002_task_rank_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797828559539,
+      "tag": "0003_search_config",
+      "breakpoints": true
     }
   ]
 }

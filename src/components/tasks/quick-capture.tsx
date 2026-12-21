@@ -16,22 +16,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { isComposing, isPlainKey, keyboardIsBusy } from "@/lib/keyboard";
 
 export type CaptureProject = { id: string; key: string; name: string };
-
-/**
- * `c` is just a letter here: typing in a field, a card being dragged with the keyboard (dnd-kit
- * listens on the whole document), or another dialog or menu open on screen. Pages Next keeps
- * mounted but hidden don't count.
- */
-function isBusy(target: EventTarget | null) {
-  const el = target instanceof HTMLElement ? target : null;
-  if (el && (el.isContentEditable || el.closest("input, textarea, select"))) return true;
-  const open = document.querySelectorAll(
-    "[role=dialog], [role=alertdialog], [role=menu], [data-dragging]",
-  );
-  return [...open].some((node) => node.checkVisibility());
-}
 
 /**
  * Quick capture (RF-11): `c` on any screen opens it. Title, project (default: Inbox); Enter saves,
@@ -58,8 +45,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "c" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-      if (e.defaultPrevented || e.isComposing || isBusy(e.target)) return;
+      if (e.key !== "c" || !isPlainKey(e) || keyboardIsBusy(e.target)) return;
       e.preventDefault(); // the "c" isn't typed into the title
       start();
     };
@@ -134,7 +120,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 autoComplete="off"
                 aria-invalid={!!error}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && e.shiftKey && !isComposing(e.nativeEvent)) {
                     e.preventDefault();
                     submit(true);
                   }
@@ -149,7 +135,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
                 onChange={(e) => setProjectId(e.target.value)}
                 className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm dark:bg-input/30"
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !isComposing(e.nativeEvent)) {
                     e.preventDefault();
                     submit(e.shiftKey);
                   }
