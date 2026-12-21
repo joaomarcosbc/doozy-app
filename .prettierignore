@@ -5,3 +5,5 @@ playwright-report/
 test-results/
 coverage/
 next-env.d.ts
+# Plan fixtures reproduce the brains' formatting as written; Prettier would normalise it.
+tests/fixtures/plans/
