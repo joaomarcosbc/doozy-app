@@ -25,6 +25,8 @@ export type CreateProjectInput = z.input<typeof createProjectInput>;
 
 export const updateProjectInput = z
   .object({
+    /** Changing the key keeps the old one resolving (PRD 5.3). */
+    key: projectKey.optional(),
     name: fields.name.optional(),
     color: fields.color,
     icon: fields.icon,
@@ -32,3 +34,9 @@ export const updateProjectInput = z
   })
   .strict();
 export type UpdateProjectInput = z.input<typeof updateProjectInput>;
+
+export const listProjectsInput = z
+  .object({ archived: z.boolean().default(false) })
+  .strict()
+  .default({ archived: false });
+export type ListProjectsInput = z.input<typeof listProjectsInput>;
