@@ -12,6 +12,9 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except /api, /login, Next internals and root-level static files (favicon, robots…).
-  matcher: ["/((?!api(?:/|$)|login(?:/|$)|_next/|[^/]+\\.(?:ico|png|svg|txt|xml|webmanifest)$).*)"],
+  // Everything except /api, /login, Next internals, the PWA icons and root-level static files
+  // (favicon, manifest, service worker, offline page…).
+  matcher: [
+    "/((?!api(?:/|$)|login(?:/|$)|_next/|icons/|[^/]+\\.(?:ico|png|svg|txt|xml|webmanifest|js|html)$).*)",
+  ],
 };

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { OfflineBanner } from "@/components/layout/pwa";
 import { Shortcuts } from "@/components/layout/shortcuts";
 import { UserMenu } from "@/components/layout/user-menu";
 import { QuickCapture } from "@/components/tasks/quick-capture";
@@ -30,8 +31,9 @@ async function Capture() {
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <div className="flex flex-1 flex-col">
-      <header className="flex items-center justify-between border-b px-6 py-2">
-        <nav aria-label="Principal" className="flex items-center gap-5">
+      <OfflineBanner />
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-4 py-2 sm:px-6">
+        <nav aria-label="Principal" className="flex items-center gap-4 sm:gap-5">
           <Link href="/today" className="font-semibold tracking-tight">
             Doozy
           </Link>
@@ -45,7 +47,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
             Projetos
           </Link>
         </nav>
-        <div className="flex items-center gap-1">
+        <div className="-mx-2 flex items-center gap-1 sm:mx-0">
           <Shortcuts />
           <Suspense>
             <Capture />

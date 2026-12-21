@@ -17,16 +17,16 @@ export async function UserMenu() {
       <span className="hidden text-sm sm:inline">{user.name}</span>
       <Link href="/settings/github" className={buttonVariants({ variant: "ghost", size: "sm" })}>
         <GitBranch aria-hidden />
-        GitHub
+        <span className="sr-only sm:not-sr-only">GitHub</span>
       </Link>
       <Link href="/settings/tokens" className={buttonVariants({ variant: "ghost", size: "sm" })}>
         <KeyRound aria-hidden />
-        Tokens
+        <span className="sr-only sm:not-sr-only">Tokens</span>
       </Link>
       <form action={signOut}>
         <Button type="submit" variant="ghost" size="sm">
           <LogOut aria-hidden />
-          Sair
+          <span className="sr-only sm:not-sr-only">Sair</span>
         </Button>
       </form>
     </div>

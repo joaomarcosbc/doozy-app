@@ -1,0 +1,99 @@
+import { expect, test, uniqueKey } from "./fixtures/auth";
+
+test.describe("installable app", () => {
+  test("manifest and icons are public and valid", async ({ request }) => {
+    const res = await request.get("/manifest.webmanifest", { maxRedirects: 0 });
+    expect(res.status()).toBe(200);
+    const manifest = await res.json();
+    expect(manifest).toMatchObject({
+      name: "Doozy",
+      start_url: "/today",
+      display: "standalone",
+    });
+    const sizes = manifest.icons.map((i: { sizes: string }) => i.sizes);
+    expect(sizes).toEqual(expect.arrayContaining(["192x192", "512x512"]));
+    for (const path of [
+      ...manifest.icons.map((i: { src: string }) => i.src),
+      "/icons/apple-touch-icon.png",
+      "/sw.js",
+      "/offline.html",
+    ]) {
+      const asset = await request.get(path, { maxRedirects: 0 });
+      expect(asset.status(), path).toBe(200);
+    }
+  });
+
+  test("Chrome finds nothing blocking installation", async ({ page, context }) => {
+    await page.goto("/today");
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const cdp = await context.newCDPSession(page);
+    const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+    expect(installabilityErrors).toEqual([]);
+  });
+
+  test("without a connection: a banner in the app, an offline page on load", async ({
+    page,
+    context,
+  }) => {
+    await page.goto("/today");
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload(); // now controlled by the service worker
+    await expect(page.getByRole("heading", { name: "Hoje", level: 1 })).toBeVisible();
+
+    await context.setOffline(true);
+    await expect(page.getByRole("status").filter({ hasText: "Sem conexão" })).toBeVisible();
+
+    await page.goto("/inbox").catch(() => undefined);
+    await expect(page.getByRole("heading", { name: "Sem conexão", level: 1 })).toBeVisible();
+
+    await context.setOffline(false);
+    await page.getByRole("link", { name: "Tentar de novo" }).click();
+    await expect(page.getByRole("heading", { name: "Hoje", level: 1 })).toBeVisible();
+  });
+});
+
+test.describe("on a 375 px phone", () => {
+  test.use({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+
+  const noSideScroll = async (page: import("@playwright/test").Page) =>
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      375,
+    );
+
+  test("Hoje, Inbox, quick capture and card detail fit and work", async ({ page }) => {
+    const title = `Celular ${uniqueKey()}`;
+    await page.goto("/today");
+    await expect(page.getByRole("heading", { name: "Hoje", level: 1 })).toBeVisible();
+    await noSideScroll(page);
+
+    // Quick capture from the header button (no keyboard on a phone).
+    await page.getByRole("button", { name: "Capturar" }).tap();
+    const dialog = page.getByRole("dialog", { name: "Captura rápida" });
+    await dialog.getByRole("textbox", { name: "Título" }).fill(title);
+    await dialog.getByRole("button", { name: "Salvar", exact: true }).tap();
+    await expect(dialog).toBeHidden();
+
+    await page
+      .getByRole("navigation", { name: "Principal" })
+      .getByRole("link", { name: "Inbox" })
+      .tap();
+    const item = page.getByRole("listitem", { name: new RegExp(`${title}$`) });
+    await expect(item).toBeVisible();
+    await noSideScroll(page);
+    // Centered, clear of the dev-mode indicator in the bottom corner.
+    await item.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    for (const control of [
+      item.getByRole("combobox"),
+      item.getByRole("button", { name: /^Mover/ }),
+    ]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+    }
+
+    // The "criado · Abrir" toast is the quickest way to the new card.
+    await page.getByRole("link", { name: "Abrir" }).tap();
+    await expect(page).toHaveURL(/\/inbox\/\d+$/, { timeout: 30_000 });
+    const panel = page.getByRole("complementary");
+    await expect(panel.getByRole("heading", { name: title })).toBeInViewport();
+    await noSideScroll(page);
+  });
+});

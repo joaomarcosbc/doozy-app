@@ -13,7 +13,7 @@ import { PRIORITY_LABELS } from "@/lib/labels";
 import type { InboxItem } from "@/server/services/tasks";
 
 const selectClass =
-  "h-8 rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50 dark:bg-input/30";
+  "h-8 min-w-0 flex-1 rounded-lg border border-input bg-transparent px-2 text-sm disabled:opacity-50 sm:max-w-56 sm:flex-none dark:bg-input/30";
 
 function ProjectSelect({
   id,
@@ -111,7 +111,7 @@ export function InboxList({
 
   const allChosen = chosen.length === items.length;
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <div
         role="group"
         aria-label="Triagem em lote"
@@ -129,7 +129,7 @@ export function InboxList({
         <span className="text-muted-foreground tabular-nums" aria-live="polite">
           {chosen.length} selecionado{chosen.length === 1 ? "" : "s"}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
           <ProjectSelect
             id={`${uid}-batch`}
             label="Projeto dos selecionados"
@@ -157,7 +157,7 @@ export function InboxList({
         </p>
       ) : null}
 
-      <ul aria-label="Cartões da Inbox" className="grid gap-2">
+      <ul aria-label="Cartões da Inbox" className="grid grid-cols-[minmax(0,1fr)] gap-2">
         {items.map((item) => {
           const due = item.dueDate ? daysBetween(today, item.dueDate) : null;
           const target = perCard[item.id] ?? "";
@@ -205,7 +205,7 @@ export function InboxList({
                   </span>
                 ) : null}
               </span>
-              <span className="flex items-center gap-2">
+              <span className="flex w-full items-center gap-2 sm:w-auto">
                 <ProjectSelect
                   label={`Projeto para ${item.ref}`}
                   value={target}
