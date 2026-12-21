@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { pgError } from "@/server/db/errors";
 import { DomainError, isDomainError, type ErrorCode } from "@/server/services/errors";
 
 /** HTTP status per domain error code (PRD 5.6). */
@@ -31,14 +32,7 @@ export function toErrorResponse(error: unknown, requestId: string = randomUUID()
   if (isDomainError(error)) {
     return Response.json(errorBody(error), { status: HTTP_STATUS[error.code], headers });
   }
-  console.error(
-    JSON.stringify({
-      level: "error",
-      requestId,
-      error: String(error),
-      stack: (error as Error)?.stack,
-    }),
-  );
+  console.error(JSON.stringify({ level: "error", requestId, ...describeError(error) }));
   const body: ErrorBody = {
     error: {
       code: "internal_error",
@@ -47,4 +41,25 @@ export function toErrorResponse(error: unknown, requestId: string = randomUUID()
     },
   };
   return Response.json(body, { status: 500, headers });
+}
+
+/**
+ * What is safe to log about an unexpected error. Drizzle's messages embed the query parameters
+ * (user content, token hashes), so for database errors only the driver's code, constraint and
+ * message are kept, never the parameters.
+ */
+export function describeError(error: unknown): Record<string, unknown> {
+  const pg = pgError(error);
+  if (pg) {
+    const cause = (error as { cause?: { message?: string } }).cause;
+    return {
+      kind: "database",
+      code: pg.code,
+      constraint: pg.constraint,
+      message: cause?.message ?? pg.message,
+    };
+  }
+  if (error instanceof Error)
+    return { kind: error.name, message: error.message, stack: error.stack };
+  return { kind: typeof error };
 }

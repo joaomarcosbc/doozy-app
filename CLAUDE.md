@@ -181,6 +181,16 @@ Rules:
   (e.g. `isUniqueViolation`) to them; let the rest bubble up. `src/server/http/errors.ts` turns them into
   `{ "error": { code, message, details } }` with the right status, and anything unexpected into a 500
   `internal_error` with a logged `request_id`.
+- **Compose services through `ctx.svc`.** Inside `withTransaction`, pass `svc` (bound to the transaction)
+  to any other service; its `withTransaction` becomes a savepoint, so everything commits or rolls back
+  together (e.g. a create plus its `Idempotency-Key` row). Never call a service with the outer, non-tx
+  context from inside a transaction: that's a second connection, and it can wait forever on your locks.
+- A DB error inside `fn` aborts the transaction; catching it and carrying on doesn't work. Check first,
+  or wrap the risky statement in a nested `withTransaction` (savepoint).
+- When a write locks several rows (moving or reordering tasks), lock them in a stable order (by id) to
+  avoid deadlocks.
+- `updateVersioned()` skips no-op updates (version unchanged, `changed: false`): record activity only
+  when something changed.
 - Services never read cookies, headers or `process.env`, and never decide anything by a column's name.
 - Test services in `tests/integration/` against Postgres (`setupTestDb()`), including the failure path.
 

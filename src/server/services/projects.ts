@@ -25,6 +25,8 @@ export type ProjectWithColumns = Project & { columns: Column[] };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDITABLE = ["name", "color", "icon", "description"] as const;
+/** The constraints that mean "this key is taken" (current key, or any project's old key). */
+const KEY_CONSTRAINTS = ["projects_key_unique", "project_key_aliases_pkey"];
 
 /** Resolves a project by id, current key or any old key (PRD 5.3). */
 async function findProject(db: DbOrTx, ref: string): Promise<Project | undefined> {
@@ -66,7 +68,7 @@ export async function createProject(
       return { ...project, columns: cols };
     });
   } catch (error) {
-    if (isUniqueViolation(error)) {
+    if (KEY_CONSTRAINTS.some((c) => isUniqueViolation(error, c))) {
       throw conflict(`Project key already in use: ${data.key}`, { field: "key", key: data.key });
     }
     throw error;
@@ -95,12 +97,12 @@ export async function updateProject(
   return withTransaction(svc, async ({ tx, record }) => {
     const found = await findProject(tx, ref);
     if (!found) throw notFound("project", ref);
-    const { before, after } = await updateVersioned(tx, projects, found.id, patch, {
+    const { before, after, changed } = await updateVersioned(tx, projects, found.id, patch, {
       entity: "project",
       expectedVersion: options.expectedVersion,
     });
     const changes = diffFields(before, after, EDITABLE);
-    if (Object.keys(changes).length > 0) {
+    if (changed && Object.keys(changes).length > 0) {
       await record({
         action: "project.updated",
         entityType: "project",

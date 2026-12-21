@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
@@ -68,6 +68,29 @@ describe("withTransaction", () => {
   });
 });
 
+describe("nested services", () => {
+  it("share the outer transaction: an outer failure rolls back the inner service too", async () => {
+    const before = await activityCount();
+    await expect(
+      withTransaction(svc(), async ({ svc: inner }) => {
+        await createProject(inner, { key: "NEST", name: "Nested" });
+        throw new Error("outer fails after the inner service");
+      }),
+    ).rejects.toThrow("outer fails");
+    expect(await testDb.db.select().from(projects).where(eq(projects.key, "NEST"))).toHaveLength(0);
+    expect(await activityCount()).toBe(before);
+  });
+
+  it("don't deadlock when the outer transaction already holds the row", async () => {
+    await createProject(svc(), { key: "LOCK", name: "Start" });
+    const result = await withTransaction(svc(), async ({ tx, svc: inner }) => {
+      await tx.select().from(projects).where(eq(projects.key, "LOCK")).for("update");
+      return updateProject(inner, "LOCK", { name: "Inner" });
+    });
+    expect(result.name).toBe("Inner");
+  });
+});
+
 describe("projects service", () => {
   it("creates the default board and resolves by key, old key and id", async () => {
     const project = await createProject(svc(AGENT), { key: "BRD", name: "Board" });
@@ -84,7 +107,13 @@ describe("projects service", () => {
     // An old key (as left by a rename in T1.1) still resolves and can't be taken by a new project.
     await testDb.db.insert(projectKeyAliases).values({ key: "OLDB", projectId: project.id });
     expect((await getProject(svc(), "OLDB")).id).toBe(project.id);
+    const beforeThief = await activityCount();
     await expectDomainError(createProject(svc(), { key: "OLDB", name: "Thief" }), "conflict");
+    // The projects row was inserted before the alias insert failed: all of it rolled back.
+    expect(await testDb.db.select().from(projects).where(eq(projects.name, "Thief"))).toHaveLength(
+      0,
+    );
+    expect(await activityCount()).toBe(beforeThief);
 
     const [entry] = await testDb.db
       .select()
@@ -110,7 +139,7 @@ describe("projects service", () => {
     const [entry] = await testDb.db
       .select()
       .from(activity)
-      .where(eq(activity.action, "project.updated"));
+      .where(and(eq(activity.action, "project.updated"), eq(activity.projectId, project.id)));
     expect(entry.diff).toEqual({ name: { from: "Old", to: "New" } });
     expect(entry.projectId).toBe(project.id);
   });
@@ -131,6 +160,18 @@ describe("projects service", () => {
     });
     expect((await getProject(svc(), "CONF")).name).toBe("Agent edit");
     expect(await activityCount()).toBe(before);
+  });
+
+  it("doesn't bump the version or record anything for a no-op update", async () => {
+    await createProject(svc(), { key: "NOOP", name: "Same" });
+    const before = await activityCount();
+    const result = await updateProject(svc(), "NOOP", { name: "Same" }, { expectedVersion: 1 });
+    expect(result.version).toBe(1);
+    expect(await activityCount()).toBe(before);
+    await expectDomainError(
+      updateProject(svc(), "NOOP", { name: "X" }, { expectedVersion: Number.NaN }),
+      "validation_failed",
+    );
   });
 
   it("serializes concurrent updates with the same expected version", async () => {

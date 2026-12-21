@@ -1,9 +1,13 @@
-import type { Database, Tx } from "@/server/db/client";
+import type { Database, DbOrTx, Tx } from "@/server/db/client";
 import { activity } from "@/server/db/schema";
 import type { Actor } from "@/server/auth/actor";
 
-/** What every service call needs: a database and who is acting. Built once per request. */
-export type ServiceContext = { db: Database; actor: Actor };
+/**
+ * What every service call needs: a database (or an open transaction) and who is acting.
+ * Built once per request. Inside withTransaction, `ctx.svc` carries the transaction, so a service
+ * can call another service and both commit or roll back together.
+ */
+export type ServiceContext = { db: DbOrTx; actor: Actor };
 
 export type ActivityEntry = {
   /** Dotted verb, e.g. `project.created`, `task.moved`. */
@@ -20,6 +24,8 @@ export type ActivityEntry = {
 export type TxContext = {
   tx: Tx;
   actor: Actor;
+  /** The same context bound to this transaction: pass it to other services. */
+  svc: ServiceContext;
   /** Records an activity entry inside the same transaction as the change. */
   record: (entry: ActivityEntry) => Promise<void>;
 };
@@ -27,12 +33,15 @@ export type TxContext = {
 /**
  * Runs `fn` in one transaction. Changes and their activity entries commit together; if anything
  * throws, nothing is kept (RF-15, project-context "Uma camada de serviços").
+ * Called with a context that already holds a transaction, it opens a savepoint inside it instead
+ * of a second connection, so nested service calls share one transaction.
  */
 export async function withTransaction<T>(
   { db, actor }: ServiceContext,
   fn: (ctx: TxContext) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (tx) => {
+  // Database and Tx both expose transaction(); on a Tx, Drizzle opens a savepoint.
+  return (db as Database).transaction(async (tx) => {
     const record = async (entry: ActivityEntry) => {
       await tx.insert(activity).values({
         actorType: actor.type,
@@ -46,6 +55,6 @@ export async function withTransaction<T>(
         diff: entry.diff ?? null,
       });
     };
-    return fn({ tx, actor, record });
+    return fn({ tx, actor, record, svc: { db: tx, actor } });
   });
 }

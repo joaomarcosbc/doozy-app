@@ -57,4 +57,18 @@ describe("error mapping", () => {
       },
     });
   });
+
+  it("never logs query parameters of database errors", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dbError = Object.assign(new Error("Failed query: insert … params: dz_secret_value"), {
+      cause: Object.assign(new Error("duplicate key value"), {
+        code: "23505",
+        constraint: "x_unique",
+      }),
+    });
+    toErrorResponse(dbError, "req-3");
+    const logged = spy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(logged).not.toContain("dz_secret_value");
+    expect(logged).toContain("23505");
+  });
 });

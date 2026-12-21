@@ -1,4 +1,4 @@
-type PgErrorLike = { code?: string; constraint?: string };
+type PgErrorLike = { code?: string; constraint?: string; message?: string };
 
 /** Postgres error fields, from the error itself or its cause (Drizzle wraps driver errors). */
 export function pgError(error: unknown): PgErrorLike | undefined {
