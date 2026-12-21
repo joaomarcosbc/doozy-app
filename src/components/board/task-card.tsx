@@ -13,7 +13,7 @@ const PRIORITY_STYLES: Record<TaskPriority, string> = {
   none: "",
 };
 
-/** Card summary on the board (T1.2). Pure and server-rendered; `today` comes from the page. */
+/** Card summary on the board (T1.2). Pure (used by the client board too); `today` comes from the page. */
 export function TaskCard({
   task,
   projectKey,

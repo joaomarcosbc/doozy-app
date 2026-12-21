@@ -2,10 +2,8 @@ import { Settings } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
-import { AddCardForm } from "@/components/board/add-card-form";
 import { AddColumnForm } from "@/components/board/add-column-form";
-import { ColumnHeader } from "@/components/board/column-header";
-import { TaskCard } from "@/components/board/task-card";
+import { BoardColumns } from "@/components/board/board-columns";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { todayISO } from "@/lib/dates";
@@ -27,7 +25,6 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
   const { board } = await loadBoard((await params).key);
   const { project } = board;
   const today = todayISO();
-  const columnIds = board.columns.map((c) => c.id);
   const total = board.columns.reduce((n, c) => n + c.tasks.length, 0);
 
   return (
@@ -65,44 +62,12 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
         </p>
       ) : null}
       <div className="-mx-6 flex min-h-0 flex-1 gap-3 overflow-x-auto px-6 pb-4">
-        <ol aria-label="Quadro" className="flex gap-3">
-          {board.columns.map((column) => (
-            <li
-              key={column.id}
-              data-testid="column"
-              aria-label={column.name}
-              className="flex w-72 shrink-0 flex-col gap-3 rounded-lg bg-muted/40 p-3"
-            >
-              <ColumnHeader
-                key={`${column.id}:${column.version}:${column.position}`}
-                column={column}
-                count={column.tasks.length}
-                projectId={project.id}
-                columnIds={columnIds}
-              />
-              {column.tasks.length === 0 ? (
-                <p className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
-                  Vazia
-                </p>
-              ) : (
-                <ul className="grid gap-2">
-                  {column.tasks.map((task) => (
-                    <li key={task.id}>
-                      <Link
-                        href={`/projects/${project.key}/tasks/${task.number}`}
-                        scroll={false}
-                        className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                      >
-                        <TaskCard task={task} projectKey={project.key} today={today} />
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <AddCardForm projectId={project.id} columnId={column.id} columnName={column.name} />
-            </li>
-          ))}
-        </ol>
+        <BoardColumns
+          projectId={project.id}
+          projectKey={project.key}
+          columns={board.columns}
+          today={today}
+        />
         <AddColumnForm projectId={project.id} />
       </div>
     </>

@@ -1,15 +1,17 @@
-import { and, asc, desc, eq, inArray, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, max, ne, sql } from "drizzle-orm";
 import { generateKeyBetween } from "fractional-indexing";
 
 import type { TaskPriority, TaskStatus } from "@/lib/domain";
 import {
   addChecklistItemInput,
   createTaskInput,
+  moveTaskInput,
   reorderChecklistInput,
   updateChecklistItemInput,
   updateTaskInput,
   type AddChecklistItemInput,
   type CreateTaskInput,
+  type MoveTaskInput,
   type ReorderChecklistInput,
   type UpdateChecklistItemInput,
   type UpdateTaskInput,
@@ -429,6 +431,128 @@ export async function updateTask(
     }
     return after;
   });
+}
+
+/**
+ * Drag and drop (RF-05, PRD 5.2): puts the card in a column of its project, next to a neighbour.
+ * Writes only the card's own row (rank, and column/status when it changes column). Changing column
+ * is recorded in the activity; reordering within a column isn't.
+ */
+export async function moveTask(
+  svc: ServiceContext,
+  ref: string,
+  input: MoveTaskInput,
+  options: { expectedVersion?: number } = {},
+): Promise<Task> {
+  const target = parseInput(moveTaskInput, input);
+  return withTransaction(svc, async ({ tx, record }) => {
+    const found = await lockTask(tx, ref);
+    if (found.projectId === null) {
+      throw validationFailed([
+        { path: ["columnId"], message: "Triage the card into a project first" },
+      ]);
+    }
+    // Same lock order as every other card write: card, project (shared), target column.
+    await shareProject(tx, found.projectId);
+    const [column] = await tx
+      .select()
+      .from(columns)
+      .where(and(eq(columns.id, target.columnId), eq(columns.projectId, found.projectId)))
+      .for("no key update");
+    if (!column) throw notFound("column", target.columnId);
+
+    const rank = await rankBetweenNeighbours(tx, found, column.id, target);
+    const values: Partial<typeof tasks.$inferInsert> = {};
+    if (rank !== null) values.rank = rank;
+    if (column.id !== found.columnId) {
+      values.columnId = column.id;
+      values.status = column.status;
+      if (column.status !== found.status) {
+        values.completedAt = column.status === "done" ? new Date() : null;
+      }
+    }
+    const { after, changed } = await updateVersioned(tx, tasks, found.id, values, {
+      entity: "task",
+      expectedVersion: options.expectedVersion,
+    });
+    if (changed && column.id !== found.columnId) {
+      const [from] = await tx
+        .select({ name: columns.name })
+        .from(columns)
+        .where(eq(columns.id, found.columnId!));
+      const diff: Record<string, unknown> = { column: { from: from?.name, to: column.name } };
+      if (found.status !== after.status) diff.status = { from: found.status, to: after.status };
+      await record({
+        action: "task.moved",
+        entityType: "task",
+        entityId: after.id,
+        projectId: after.projectId,
+        taskId: after.id,
+        diff,
+      });
+    }
+    return after;
+  });
+}
+
+/**
+ * The rank for `task` in `columnId` next to the requested neighbour, computed against the
+ * column as it is now (its lock is held), so two moves to "the same place" still get distinct
+ * ranks. `null` = the card is already there.
+ */
+async function rankBetweenNeighbours(
+  tx: Tx,
+  task: Task,
+  columnId: string,
+  target: { afterId?: string | null; beforeId?: string | null },
+): Promise<string | null> {
+  const others = and(eq(tasks.columnId, columnId), ne(tasks.id, task.id));
+  const anchorRank = async (id: string, field: "afterId" | "beforeId") => {
+    const [row] = await tx
+      .select({ rank: tasks.rank })
+      .from(tasks)
+      .where(and(others, eq(tasks.id, id)));
+    if (!row) {
+      throw validationFailed([{ path: [field], message: "Not a card of that column" }]);
+    }
+    return row.rank!;
+  };
+
+  let prev: string | null;
+  let next: string | null;
+  if (target.afterId) {
+    prev = await anchorRank(target.afterId, "afterId");
+    const [row] = await tx
+      .select({ rank: tasks.rank })
+      .from(tasks)
+      .where(and(others, gt(tasks.rank, prev)))
+      .orderBy(asc(tasks.rank))
+      .limit(1);
+    next = row?.rank ?? null;
+  } else if (target.beforeId) {
+    next = await anchorRank(target.beforeId, "beforeId");
+    const [row] = await tx
+      .select({ rank: tasks.rank })
+      .from(tasks)
+      .where(and(others, lt(tasks.rank, next)))
+      .orderBy(desc(tasks.rank))
+      .limit(1);
+    prev = row?.rank ?? null;
+  } else {
+    const [row] = await tx
+      .select({ rank: tasks.rank })
+      .from(tasks)
+      .where(others)
+      .orderBy(desc(tasks.rank))
+      .limit(1);
+    prev = row?.rank ?? null;
+    next = null;
+  }
+
+  const rank = task.rank!;
+  const inPlace =
+    task.columnId === columnId && (prev === null || prev < rank) && (next === null || rank < next);
+  return inPlace ? null : generateKeyBetween(prev, next);
 }
 
 /** Archived cards leave the board and stay in search (RF-10). */

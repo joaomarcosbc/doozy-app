@@ -15,6 +15,13 @@
       "when": 1797815660406,
       "tag": "0001_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797823756517,
+      "tag": "0002_task_rank_unique",
+      "breakpoints": true
     }
   ]
 }

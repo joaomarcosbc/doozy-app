@@ -57,6 +57,20 @@ export const updateTaskInput = z
   .strict();
 export type UpdateTaskInput = z.input<typeof updateTaskInput>;
 
+/**
+ * Where to put a card (PRD 5.2): a column of its project and, optionally, a neighbour there.
+ * `afterId` = the card it goes right after; `beforeId` = the card it goes right before. With both,
+ * `afterId` decides (the other is a hint that may be stale). With neither, it goes to the end.
+ */
+export const moveTaskInput = z
+  .object({
+    columnId: z.uuid(),
+    afterId: z.uuid().nullish(),
+    beforeId: z.uuid().nullish(),
+  })
+  .strict();
+export type MoveTaskInput = z.input<typeof moveTaskInput>;
+
 export const checklistText = z.string().trim().min(1, "Escreva o item").max(500);
 
 export const addChecklistItemInput = z.object({ text: checklistText }).strict();
