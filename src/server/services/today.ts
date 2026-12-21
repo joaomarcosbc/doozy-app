@@ -13,7 +13,7 @@ export type TodayReason = "in_progress" | "blocked" | "overdue" | "due_soon" | "
 export type TodayItem = {
   id: string;
   ref: string;
-  /** Where the card's detail opens. */
+  /** The card's page in the app (a path; API and MCP clients cite `ref`). */
   href: string;
   title: string;
   status: TaskStatus;
@@ -62,6 +62,8 @@ function addDays(date: string, days: number): string {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
+
+const byName = new Intl.Collator("pt-BR", { sensitivity: "base" }).compare;
 
 const emptyCounts = (): TodayCounts => ({
   in_progress: 0,
@@ -117,7 +119,7 @@ export async function getToday(svc: ServiceContext, options: { now?: Date } = {}
         ),
       ),
     )
-    .orderBy(asc(projects.name), asc(projects.key));
+    .orderBy(asc(projects.key));
 
   const groups = new Map<string, TodayGroup>();
   const totals = emptyCounts();
@@ -169,9 +171,14 @@ export async function getToday(svc: ServiceContext, options: { now?: Date } = {}
     }
   }
 
-  // Inside a group: overdue first, then by due date, then priority, then number.
+  // Inside a project: overdue first, then by due date, then priority, then number. The Inbox
+  // keeps its own order (oldest first, as on /inbox).
   const urgency = (item: TodayItem) => (item.reasons.includes("overdue") ? 0 : 1);
   for (const group of groups.values()) {
+    if (group.project === null) {
+      group.items.sort((a, b) => a.ref.localeCompare(b.ref, undefined, { numeric: true }));
+      continue;
+    }
     group.items.sort(
       (a, b) =>
         urgency(a) - urgency(b) ||
@@ -181,9 +188,14 @@ export async function getToday(svc: ServiceContext, options: { now?: Date } = {}
     );
   }
 
-  // The Inbox first (it asks for a decision), then the projects by name.
+  // The Inbox first (it asks for a decision), then the projects by name, in Portuguese order
+  // whatever the database's collation (production and local may differ).
   const ordered = [...groups.values()].sort((a, b) =>
-    a.project === null ? -1 : b.project === null ? 1 : 0,
+    a.project === null
+      ? -1
+      : b.project === null
+        ? 1
+        : byName(a.project.name, b.project.name) || a.project.key.localeCompare(b.project.key),
   );
   return { today, groups: ordered, counts: totals };
 }
