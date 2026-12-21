@@ -59,7 +59,12 @@ export async function reorderColumnsAction(
   try {
     await reorderColumns(svc, projectId, { columnIds });
   } catch (error) {
-    return toFormState(error);
+    const state = toFormState(error);
+    // The list no longer matches the board: a column was added or removed elsewhere.
+    if (state.fieldErrors?.columnIds) {
+      return { message: "As colunas mudaram em outro lugar. Recarregue a página." };
+    }
+    return state;
   }
   return done();
 }

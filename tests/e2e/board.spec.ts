@@ -86,5 +86,6 @@ test("the 300-card board becomes interactive fast", async ({ page }) => {
   console.log(`[board-300] interactive in ${elapsed} ms`, nav);
   test.info().annotations.push({ type: "board-300-ms", description: String(elapsed) });
   // PRD target: < 1 s on a local production build. CI runners are slower and shared.
-  expect(elapsed).toBeLessThan(process.env.CI ? 3000 : process.env.E2E_PROD ? 1000 : 10_000);
+  // E2E_PROD=1 (with CI=1, so the server is `next build && next start`) asserts the real target.
+  expect(elapsed).toBeLessThan(process.env.E2E_PROD ? 1000 : process.env.CI ? 3000 : 10_000);
 });

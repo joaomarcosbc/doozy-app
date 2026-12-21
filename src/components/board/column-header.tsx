@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, ArrowRight, Ellipsis, Pencil, Trash2 } from "lucide-react";
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useEffect, useId, useState, useTransition } from "react";
 
 import {
   deleteColumnAction,
@@ -52,6 +52,9 @@ export function ColumnHeader({
   const [message, setMessage] = useState<string>();
   const [pending, startTransition] = useTransition();
   const index = columnIds.indexOf(column.id);
+  const triggerId = useId();
+  // Closing the rename field or the dialog would drop focus on <body>; put it back on the menu.
+  const refocus = () => requestAnimationFrame(() => document.getElementById(triggerId)?.focus());
 
   const run = (action: () => Promise<FormState>) =>
     startTransition(async () => {
@@ -70,7 +73,13 @@ export function ColumnHeader({
     <div className="grid gap-1">
       <div className="flex items-center justify-between gap-2">
         {editing ? (
-          <RenameForm column={column} onCancel={() => setEditing(false)} />
+          <RenameForm
+            column={column}
+            onClose={() => {
+              setEditing(false);
+              refocus();
+            }}
+          />
         ) : (
           <h2 className="min-w-0 truncate font-medium">
             {column.name}{" "}
@@ -81,10 +90,11 @@ export function ColumnHeader({
           <DropdownMenuTrigger
             render={
               <Button
+                id={triggerId}
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Opções da coluna ${column.name}`}
-                disabled={pending}
+                aria-busy={pending}
               />
             }
           >
@@ -132,6 +142,7 @@ export function ColumnHeader({
               variant="destructive"
               onClick={() => {
                 setConfirmDelete(false);
+                refocus();
                 run(() => deleteColumnAction(column.id, column.version));
               }}
             >
@@ -144,11 +155,15 @@ export function ColumnHeader({
   );
 }
 
-function RenameForm({ column, onCancel }: { column: ColumnInfo; onCancel: () => void }) {
+function RenameForm({ column, onClose }: { column: ColumnInfo; onClose: () => void }) {
   const [state, formAction, pending] = useActionState(
     renameColumnAction.bind(null, column.id, column.version),
     INITIAL_FORM_STATE,
   );
+  // Saved (a real rename remounts the header anyway; the same name changes nothing): close.
+  useEffect(() => {
+    if (state.ok) onClose();
+  }, [state, onClose]);
   const error = state.fieldErrors?.name ?? (state.ok ? undefined : state.message);
   return (
     <form action={formAction} className="grid flex-1 gap-1">
@@ -162,7 +177,7 @@ function RenameForm({ column, onCancel }: { column: ColumnInfo; onCancel: () => 
         disabled={pending}
         aria-invalid={!!error}
         onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
+          if (e.key === "Escape") onClose();
         }}
       />
       {error ? (

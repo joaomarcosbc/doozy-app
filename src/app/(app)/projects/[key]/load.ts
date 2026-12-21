@@ -4,6 +4,8 @@ import { notFound, redirect } from "next/navigation";
 
 import { userServiceContext } from "@/server/auth/service-context";
 import { DomainError } from "@/server/services/errors";
+import { getBoard } from "@/server/services/board";
+import type { ServiceContext } from "@/server/services/context";
 import { getProject } from "@/server/services/projects";
 
 /**
@@ -11,11 +13,28 @@ import { getProject } from "@/server/services/projects";
  * current key (PRD 5.3: old keys keep resolving, the URL shows the current one).
  */
 export async function loadProject(key: string, subpath = "") {
+  const { svc, data } = await load(key, subpath, getProject, (p) => p.key);
+  return { svc, project: data };
+}
+
+/** The board (one consistent read) behind `/projects/[key]`. */
+export async function loadBoard(key: string) {
+  const { svc, data } = await load(key, "", getBoard, (b) => b.project.key);
+  return { svc, board: data };
+}
+
+async function load<T>(
+  key: string,
+  subpath: string,
+  read: (svc: ServiceContext, ref: string) => Promise<T>,
+  currentKey: (data: T) => string,
+) {
   const svc = await userServiceContext();
   try {
-    const project = await getProject(svc, decodeURIComponent(key));
-    if (project.key !== key) redirect(`/projects/${project.key}${subpath}`);
-    return { svc, project };
+    const data = await read(svc, decodeURIComponent(key));
+    const current = currentKey(data);
+    if (current !== key) redirect(`/projects/${current}${subpath}`);
+    return { svc, data };
   } catch (error) {
     if (error instanceof DomainError && error.code === "not_found") notFound();
     throw error;

@@ -1,7 +1,9 @@
 import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import type { TaskPriority } from "@/lib/domain";
+import type { TaskPriority, TaskStatus } from "@/lib/domain";
 import { checklistItems, labels, taskLabels, tasks } from "@/server/db/schema";
+
+import type { Database } from "@/server/db/client";
 
 import type { ServiceContext } from "./context";
 import { getProject, type Column, type Project } from "./projects";
@@ -10,6 +12,7 @@ export type TaskCardSummary = {
   id: string;
   number: number;
   title: string;
+  status: TaskStatus;
   priority: TaskPriority;
   dueDate: string | null;
   blocked: boolean;
@@ -25,9 +28,17 @@ export type Board = {
 
 /**
  * A project's board: columns in order, each with its non-archived cards by rank (PRD 5.2).
- * Three queries whatever the size of the board (cards, labels, checklist counts).
+ * Five queries whatever the size of the board, in one read-only snapshot, so a card can't point at
+ * a column the board didn't see.
  */
 export async function getBoard(svc: ServiceContext, projectRef: string): Promise<Board> {
+  return (svc.db as Database).transaction((tx) => readBoard({ ...svc, db: tx }, projectRef), {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
+}
+
+async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board> {
   const { columns, ...project } = await getProject(svc, projectRef);
   const rows = await svc.db
     .select({
@@ -35,6 +46,7 @@ export async function getBoard(svc: ServiceContext, projectRef: string): Promise
       columnId: tasks.columnId,
       number: tasks.number,
       title: tasks.title,
+      status: tasks.status,
       priority: tasks.priority,
       dueDate: tasks.dueDate,
       blocked: tasks.blocked,

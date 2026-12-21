@@ -23,7 +23,16 @@ export function TaskCard({
   projectKey: string;
   today: string;
 }) {
-  const due = task.dueDate ? daysBetween(today, task.dueDate) : null;
+  // A finished card isn't late, whatever its date says.
+  const due = task.dueDate && task.status !== "done" ? daysBetween(today, task.dueDate) : null;
+  const dueLabel =
+    due === null
+      ? "Prazo"
+      : due < 0
+        ? "Atrasado, prazo"
+        : due <= 3
+          ? "Vence em breve, prazo"
+          : "Prazo";
   return (
     <article
       data-testid="task-card"
@@ -64,10 +73,10 @@ export function TaskCard({
           ) : null}
           {task.dueDate ? (
             <span
-              className={`inline-flex items-center gap-1 ${due! < 0 ? "font-medium text-destructive" : due! <= 3 ? "text-orange-700 dark:text-orange-300" : ""}`}
+              className={`inline-flex items-center gap-1 ${due === null ? "" : due < 0 ? "font-medium text-destructive" : due <= 3 ? "text-orange-700 dark:text-orange-300" : ""}`}
             >
               <CalendarDays aria-hidden className="size-3.5" />
-              <span className="sr-only">{due! < 0 ? "Atrasado, prazo" : "Prazo"}</span>
+              <span className="sr-only">{dueLabel}</span>
               {formatDate(task.dueDate, today)}
             </span>
           ) : null}

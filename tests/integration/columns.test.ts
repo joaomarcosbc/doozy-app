@@ -2,7 +2,15 @@ import { asc, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
-import { activity, checklistItems, columns, labels, taskLabels, tasks } from "@/server/db/schema";
+import {
+  activity,
+  checklistItems,
+  columns,
+  labels,
+  projects,
+  taskLabels,
+  tasks,
+} from "@/server/db/schema";
 import { getBoard } from "@/server/services/board";
 import {
   createColumn,
@@ -155,6 +163,51 @@ describe("columns (PRD 5.1)", () => {
       .where(eq(columns.projectId, project.id))
       .orderBy(asc(columns.position));
     expect(left.filter((c) => c.status === "done")).toHaveLength(1);
+  });
+
+  it("checks the column as it is once the project lock is granted, not as it was before", async () => {
+    const project = await createProject(svc(), { key: "STALE", name: "Stale" });
+    const review = project.columns.find((c) => c.status === "review")!;
+    const extra = await createColumn(svc(), "STALE", { name: "Extra", status: "todo" });
+    // Two other "todo" columns, so a stale read ("Extra is todo") wouldn't see it as the last one.
+    await createColumn(svc(), "STALE", { name: "Mais", status: "todo" });
+
+    // Another writer holds the project lock while it turns Extra into the only "review" column.
+    const { pending } = await testDb.db.transaction(async (tx) => {
+      await tx.select().from(projects).where(eq(projects.id, project.id)).for("update");
+      const pending = deleteColumn(svc(), extra.id).then(
+        () => "deleted",
+        (e: DomainError) => e.details.reason ?? e.code,
+      );
+      await new Promise((r) => setTimeout(r, 150)); // deleteColumn is now waiting on the lock
+      await tx.update(columns).set({ status: "review" }).where(eq(columns.id, extra.id));
+      await tx.delete(columns).where(eq(columns.id, review.id));
+      return { pending };
+    });
+    expect(await pending).toBe("last_column_of_status");
+    const statuses = (await getProject(svc(), "STALE")).columns.map((c) => c.status);
+    expect(statuses).toContain("review");
+  });
+
+  it("checks the version as it is once the lock is granted", async () => {
+    const project = await createProject(svc(), { key: "STVER", name: "Stale version" });
+    const extra = await createColumn(svc(), "STVER", { name: "Extra", status: "todo" });
+    const { pending } = await testDb.db.transaction(async (tx) => {
+      await tx.select().from(projects).where(eq(projects.id, project.id)).for("update");
+      const pending = deleteColumn(svc(), extra.id, { expectedVersion: 1 }).then(
+        () => "deleted",
+        (e: DomainError) => e.code,
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      await tx.update(columns).set({ name: "Renamed", version: 2 }).where(eq(columns.id, extra.id));
+      return { pending };
+    });
+    expect(await pending).toBe("version_conflict");
+  });
+
+  it("answers not_found for a malformed column id", async () => {
+    await expectDomainError(deleteColumn(svc(), "nope"), "not_found");
+    await expectDomainError(updateColumn(svc(), "nope", { name: "x" }), "not_found");
   });
 
   it("builds the board: cards by rank with labels and checklist progress", async () => {

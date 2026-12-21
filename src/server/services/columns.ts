@@ -37,11 +37,22 @@ async function lockProject(tx: Tx, ref: string) {
   return found;
 }
 
-/** The column and its project, with the project locked. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The column, read again *after* its project is locked: a row read before the lock could be stale
+ * by the time the lock is granted (another write changed its status or version meanwhile).
+ */
 async function lockColumn(tx: Tx, columnId: string) {
-  const [column] = await tx.select().from(columns).where(eq(columns.id, columnId));
+  if (!UUID.test(columnId)) throw notFound("column", columnId);
+  const [first] = await tx
+    .select({ projectId: columns.projectId })
+    .from(columns)
+    .where(eq(columns.id, columnId));
+  if (!first) throw notFound("column", columnId);
+  await lockProject(tx, first.projectId);
+  const [column] = await tx.select().from(columns).where(eq(columns.id, columnId)).for("update");
   if (!column) throw notFound("column", columnId);
-  await lockProject(tx, column.projectId);
   return column;
 }
 

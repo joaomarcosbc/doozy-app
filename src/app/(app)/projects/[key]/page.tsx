@@ -8,9 +8,7 @@ import { TaskCard } from "@/components/board/task-card";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { todayISO } from "@/lib/dates";
-import { getBoard } from "@/server/services/board";
-
-import { loadProject } from "./load";
+import { loadBoard } from "./load";
 
 export default function ProjectPage({ params }: PageProps<"/projects/[key]">) {
   return (
@@ -23,8 +21,8 @@ export default function ProjectPage({ params }: PageProps<"/projects/[key]">) {
 }
 
 async function Board({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
-  const { svc, project } = await loadProject((await params).key);
-  const board = await getBoard(svc, project.id);
+  const { board } = await loadBoard((await params).key);
+  const { project } = board;
   const today = todayISO();
   const columnIds = board.columns.map((c) => c.id);
   const total = board.columns.reduce((n, c) => n + c.tasks.length, 0);
