@@ -36,6 +36,8 @@ export type Tool = {
   title: string;
   description: string;
   scope: "read" | "write";
+  /** Removes or replaces data (MCP `destructiveHint`). */
+  destructive?: boolean;
   input: z.ZodObject;
   /** The endpoint whose `current` a version conflict carries. */
   conflictOf?: Endpoint;
@@ -227,7 +229,7 @@ export const TOOLS: Tool[] = [
       });
       const lines = board.columns.map(
         (c) =>
-          `${c.name} (${c.status}, id ${c.id}): ${c.cards.length === 0 ? "empty" : c.cards.map((t) => t.ref).join(", ")}`,
+          `${c.name} (${c.status}, id ${c.id}): ${c.cards.length === 0 ? "empty" : c.cards.map((t) => `${t.ref} (id ${t.id})`).join(", ")}`,
       );
       return {
         text: [`${board.project.key} — ${board.project.name}`, ...lines].join("\n"),
@@ -309,6 +311,7 @@ export const TOOLS: Tool[] = [
     description:
       "Changes a card's title, description_md, priority, due_date (YYYY-MM-DD, null clears), labels (replaces them all), blocked (true needs blocked_reason) or status (moves it to the end of the first column with that status; to place it, use move_task). Send only the fields to change.",
     scope: "write",
+    destructive: true,
     conflictOf: byId("updateTask"),
     input: z
       .object({ ref, ...updateTaskBody.wire.shape, expected_version: expectedVersion })
@@ -363,6 +366,7 @@ export const TOOLS: Tool[] = [
     description:
       "Adds, edits/ticks and removes checklist items of one card, all or nothing. add: new item texts; update: [{ id, done?, text? }]; remove: item ids. Item ids come from get_task. Answers with the whole checklist.",
     scope: "write",
+    destructive: true,
     input: checklistInput,
     run: async (ctx, input) => {
       const { add = [], update = [], remove = [] } = input;

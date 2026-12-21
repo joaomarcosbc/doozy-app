@@ -130,7 +130,7 @@ export async function handleMcp(req: Request, deps: ApiDeps): Promise<Response> 
               annotations: {
                 title: tool.title,
                 readOnlyHint: tool.scope === "read",
-                destructiveHint: false,
+                destructiveHint: tool.destructive === true,
                 openWorldHint: false,
               },
             },

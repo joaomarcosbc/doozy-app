@@ -222,7 +222,7 @@ Rules:
   request, so a `read` token's server registers only the read tools.
 - Tools (`tools.ts`) take the API's snake_case input schemas and call the API endpoints' `run` through the
   registry, so their JSON is the API's. Each answers a short text summary plus the JSON (also as
-  `structuredContent`); domain errors come back as `isError` results with the API's error body.
+  `structuredContent`); domain errors come back as `isError` results with the API's error body (input that fails the tool's own schema gets the SDK's plain-text validation error).
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
 
