@@ -50,6 +50,25 @@ jobs:
   e2e:
     name: E2E (Playwright)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: doozy
+          POSTGRES_PASSWORD: doozy
+          POSTGRES_DB: doozy
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U doozy -d doozy"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgres://doozy:doozy@127.0.0.1:55432/doozy
+      # Throwaway values for the CI server only; real ones live in Vercel.
+      BETTER_AUTH_SECRET: ci-only-not-a-secret-0123456789abcdef
+      BETTER_AUTH_URL: http://localhost:3100
+      GITHUB_CLIENT_ID: ci-client-id
+      GITHUB_CLIENT_SECRET: ci-client-secret
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -59,6 +78,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm db:migrate
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v7
         if: failure()
