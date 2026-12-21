@@ -1,19 +1,24 @@
 import { APIError, betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import type { Database } from "@/server/db/client";
 import * as schema from "@/server/db/schema";
 
-import { ACCESS_RESTRICTED, allowedGithubLogin, isAllowedGithubLogin } from "./allowlist";
+import {
+  ACCESS_RESTRICTED,
+  allowedGithub,
+  isAllowedGithubIdentity,
+  type GithubAllowlist,
+} from "./allowlist";
 
 export type AuthConfig = {
   db: Database;
   baseURL?: string;
   secret?: string;
   github: { clientId: string; clientSecret: string };
-  allowedLogin?: string;
+  allowed?: GithubAllowlist;
 };
 
 function restricted(): never {
@@ -29,7 +34,7 @@ function restricted(): never {
  * Factory, so tests can build one per database.
  */
 export function createAuth(config: AuthConfig) {
-  const allowed = config.allowedLogin ?? allowedGithubLogin();
+  const allowed = config.allowed ?? allowedGithub();
 
   const options = {
     appName: "Doozy",
@@ -48,10 +53,14 @@ export function createAuth(config: AuthConfig) {
     }),
     user: {
       fields: { image: "avatarUrl" },
+      // Checks the raw, fresh GitHub profile. mapProfileToUser below stores the same `login`;
+      // keep the two in sync.
       validateUserInfo: ({ source }) => {
-        const login =
-          source.oauth?.providerId === "github" ? source.oauth.profile?.login : undefined;
-        if (!isAllowedGithubLogin(login, allowed)) {
+        const profile = source.oauth?.providerId === "github" ? source.oauth.profile : undefined;
+        if (
+          !profile ||
+          !isAllowedGithubIdentity({ login: profile.login, id: profile.id }, allowed)
+        ) {
           return { error: ACCESS_RESTRICTED, errorDescription: "Acesso restrito" };
         }
       },
@@ -88,10 +97,22 @@ export function createAuth(config: AuthConfig) {
         create: {
           before: async (session) => {
             const [owner] = await config.db
-              .select({ githubLogin: schema.users.githubLogin })
+              .select({ login: schema.users.githubLogin, githubId: schema.accounts.accountId })
               .from(schema.users)
+              .leftJoin(
+                schema.accounts,
+                and(
+                  eq(schema.accounts.userId, schema.users.id),
+                  eq(schema.accounts.providerId, "github"),
+                ),
+              )
               .where(eq(schema.users.id, session.userId));
-            if (!isAllowedGithubLogin(owner?.githubLogin, allowed)) restricted();
+            if (
+              !owner ||
+              !isAllowedGithubIdentity({ login: owner.login, id: owner.githubId }, allowed)
+            ) {
+              restricted();
+            }
           },
         },
       },

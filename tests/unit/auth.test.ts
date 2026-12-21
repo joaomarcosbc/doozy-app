@@ -1,16 +1,29 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { actorLabel, userActor } from "@/server/auth/actor";
-import { allowedGithubLogin, isAllowedGithubLogin } from "@/server/auth/allowlist";
+import {
+  allowedGithub,
+  isAllowedGithubIdentity,
+  isAllowedGithubLogin,
+} from "@/server/auth/allowlist";
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe("allowlist", () => {
-  it("defaults to joaomarcosbc and reads ALLOWED_GITHUB_LOGIN", () => {
+  it("defaults to joaomarcosbc and reads ALLOWED_GITHUB_LOGIN / ALLOWED_GITHUB_ID", () => {
     vi.stubEnv("ALLOWED_GITHUB_LOGIN", "");
-    expect(allowedGithubLogin()).toBe("joaomarcosbc");
+    vi.stubEnv("ALLOWED_GITHUB_ID", "");
+    expect(allowedGithub()).toEqual({ login: "joaomarcosbc" });
     vi.stubEnv("ALLOWED_GITHUB_LOGIN", " someone ");
-    expect(allowedGithubLogin()).toBe("someone");
+    vi.stubEnv("ALLOWED_GITHUB_ID", "42");
+    expect(allowedGithub()).toEqual({ login: "someone", id: "42" });
+  });
+
+  it("checks the id only when it is pinned", () => {
+    expect(isAllowedGithubIdentity({ login: "a", id: 1 }, { login: "a" })).toBe(true);
+    expect(isAllowedGithubIdentity({ login: "a", id: 1 }, { login: "a", id: "1" })).toBe(true);
+    expect(isAllowedGithubIdentity({ login: "a", id: 2 }, { login: "a", id: "1" })).toBe(false);
+    expect(isAllowedGithubIdentity({ login: "b", id: 1 }, { login: "a", id: "1" })).toBe(false);
   });
 
   it("compares case-insensitively and rejects empty or non-string logins", () => {

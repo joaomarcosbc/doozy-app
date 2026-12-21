@@ -7,6 +7,7 @@ import { cache } from "react";
 import { getDb } from "@/server/db/client";
 
 import { userActor, type Actor } from "./actor";
+import { isAllowedGithubLogin } from "./allowlist";
 import { createAuth, type Auth } from "./auth";
 
 let instance: Auth | undefined;
@@ -40,6 +41,8 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await getAuth().api.getSession({ headers: requestHeaders });
   if (!session) return null;
   const { user } = session;
+  // Sessions outlive allowlist changes; re-check on every request.
+  if (!isAllowedGithubLogin(user.githubLogin)) return null;
   return {
     id: user.id,
     name: user.name,
@@ -48,7 +51,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   };
 });
 
-/** Like getCurrentUser, but sends anonymous requests to /login. */
+/** Like getCurrentUser, but sends anonymous (or no longer allowed) requests to /login. */
 export async function requireUser(): Promise<CurrentUser> {
   const user = await getCurrentUser();
   if (!user) redirect("/login");

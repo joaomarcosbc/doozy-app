@@ -2,6 +2,7 @@ import { count } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAuth } from "@/server/auth/auth";
+import type { GithubAllowlist } from "@/server/auth/allowlist";
 import { accounts, sessions, users } from "@/server/db/schema";
 
 import { setupTestDb } from "../helpers/db";
@@ -18,13 +19,13 @@ const JOAO: GithubUser = {
 };
 const OTHER: GithubUser = { id: 2002, login: "intruder", name: "Intruder", email: "x@example.com" };
 
-function makeAuth() {
+function makeAuth(allowed: GithubAllowlist = { login: "joaomarcosbc" }) {
   return createAuth({
     db: testDb.db,
     baseURL: BASE,
     secret: "test-secret-test-secret-test-secret-0123",
     github: { clientId: "test-client", clientSecret: "test-secret" },
-    allowedLogin: "joaomarcosbc",
+    allowed,
   });
 }
 
@@ -149,18 +150,69 @@ describe("GitHub sign-in allowlist", () => {
   });
 
   it("refuses an existing user once the allowlist no longer includes them", async () => {
-    const auth = createAuth({
-      db: testDb.db,
-      baseURL: BASE,
-      secret: "test-secret-test-secret-test-secret-0123",
-      github: { clientId: "test-client", clientSecret: "test-secret" },
-      allowedLogin: "someone-else",
-    });
+    const auth = makeAuth({ login: "someone-else" });
     const before = await rows();
     const res = await signInWithGithub(auth, JOAO);
     expect(new URL(res.headers.get("location")!, BASE).searchParams.get("error")).toBe(
       "access_restricted",
     );
+    expect((await rows()).sessions).toBe(before.sessions);
+  });
+
+  it("refuses an account using João's login but another GitHub id, when the id is pinned", async () => {
+    const before = await rows();
+    const res = await signInWithGithub(makeAuth({ login: "joaomarcosbc", id: "1001" }), {
+      ...JOAO,
+      id: 9999,
+      email: "renamed@example.com",
+    });
+    expect(new URL(res.headers.get("location")!, BASE).searchParams.get("error")).toBe(
+      "access_restricted",
+    );
+    expect(await rows()).toEqual(before);
+  });
+
+  it("signs in when the pinned id matches", async () => {
+    const res = await signInWithGithub(makeAuth({ login: "joaomarcosbc", id: "1001" }), JOAO);
+    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/");
+  });
+
+  it("doesn't link another GitHub account that shares João's email", async () => {
+    const before = await rows();
+    const res = await signInWithGithub(makeAuth({ login: "intruder" }), {
+      ...OTHER,
+      email: JOAO.email,
+    });
+    const location = new URL(res.headers.get("location")!, BASE);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("error")).toBeTruthy();
+    expect(await rows()).toEqual(before);
+  });
+});
+
+describe("session gate", () => {
+  it("refuses a session for a stored user whose GitHub login isn't allowed", async () => {
+    // A row that predates the allowlist (or was tampered with): the fresh profile says
+    // joaomarcosbc, but the stored user says otherwise.
+    await testDb.db.insert(users).values({
+      id: "legacy-user",
+      name: "Legacy",
+      email: "legacy@example.com",
+      githubLogin: "someone-else",
+    });
+    await testDb.db.insert(accounts).values({
+      id: "legacy-account",
+      userId: "legacy-user",
+      providerId: "github",
+      accountId: "3003",
+    });
+    const before = await rows();
+    const res = await signInWithGithub(makeAuth(), {
+      ...JOAO,
+      id: 3003,
+      email: "legacy@example.com",
+    });
+    expect(new URL(res.headers.get("location")!, BASE).pathname).toBe("/login");
     expect((await rows()).sessions).toBe(before.sessions);
   });
 });

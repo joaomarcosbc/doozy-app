@@ -110,12 +110,13 @@ drizzle/                   Generated SQL migrations
 
 - Better Auth 1.7 (`src/server/auth/auth.ts`), GitHub only, Drizzle adapter with the plural tables
   `users`, `sessions`, `accounts`, `verifications`. Mounted at `/api/auth/*`.
-- **One account.** `user.validateUserInfo` checks the fresh GitHub profile's `login` against
-  `ALLOWED_GITHUB_LOGIN` on user creation and on every sign-in; anything else lands on
+- **One account.** `user.validateUserInfo` checks the fresh GitHub profile's `login` (and numeric `id`,
+  when `ALLOWED_GITHUB_ID` is set) against `ALLOWED_GITHUB_LOGIN` on user creation and on every sign-in; anything else lands on
   `/login?error=access_restricted` with nothing written. `databaseHooks.session.create.before` is a second
   gate. Account linking and the self-service user endpoints (`/update-user`, …) are disabled.
 - `src/server/auth/index.ts`: `getAuth()`, `getCurrentUser()` (per-request), `requireUser()` (redirects to
-  `/login`), `getActor()`. Sign in/out are Server Actions (`src/server/auth/actions.ts`).
+  `/login`), `getActor()`. `getCurrentUser()` re-checks the allowlist, so a changed allowlist ends old
+  sessions at once. Sign in/out are Server Actions (`src/server/auth/actions.ts`).
 - Protection: `src/proxy.ts` redirects requests without a session cookie to `/login` (optimistic; `/api/*`
   excluded, routes authenticate themselves). The `(app)` layout validates the session in `<Suspense>`.
 - Cache Components: read the request (`await headers()`) **before** touching the DB or `getAuth()`, so
