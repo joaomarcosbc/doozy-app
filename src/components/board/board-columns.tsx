@@ -157,7 +157,7 @@ export function BoardColumns({
     if (!from || !to || from === to) return;
     // Past the middle of the card it's over, it goes after it (the empty end of a column, say).
     const box = active.rect.current.translated;
-    const below = !!box && box.top > over.rect.top + over.rect.height / 2;
+    const below = !!box && isBelow(box, over.rect);
     setLists((current) => {
       const source = current[from];
       const target = current[to];
@@ -183,21 +183,27 @@ export function BoardColumns({
       if (before) setLists(before);
       return;
     }
-    let list = lists[column];
-    const from = list.findIndex((t) => t.id === String(active.id));
-    const to = list.findIndex((t) => t.id === String(over.id));
-    if (to >= 0 && from !== to) list = arrayMove(list, from, to);
+    const original = containerOf(active.id, before);
+    let list: TaskCardSummary[] = lists[column];
+    // The card lands where the preview shows it: the column's cards in the order they're drawn
+    // now, its faded placeholder included (dnd-kit's own indexes can lag behind the screen).
+    const drawnTop = (id: string) =>
+      document.querySelector(`[data-card-id="${id}"]`)?.getBoundingClientRect().top;
+    const tops = new Map(list.map((t) => [t.id, drawnTop(t.id)]));
+    if ([...tops.values()].every((top) => top !== undefined)) {
+      list = [...list].sort((x, y) => tops.get(x.id)! - tops.get(y.id)!);
+    }
     setLists({ ...lists, [column]: list });
 
     const index = list.findIndex((t) => t.id === String(active.id));
-    const original = containerOf(active.id, before);
     const originalIndex = before[original!].findIndex((t) => t.id === String(active.id));
     if (original === column && originalIndex === index) return; // dropped where it was
 
-    const undo = (message: string) => {
+    const undo = (message: string, reload: boolean) => {
       setLists(before);
       setError(message);
-      router.refresh();
+      // Only when the server answered: offline, a refresh would fall back to a full page load.
+      if (reload) router.refresh();
     };
     setSaving((n) => n + 1);
     startTransition(async () => {
@@ -208,10 +214,10 @@ export function BoardColumns({
           list[index - 1]?.id ?? null,
           list[index + 1]?.id ?? null,
         );
-        if (!result.ok) undo(result.message ?? "Não foi possível mover o cartão.");
+        if (!result.ok) undo(result.message ?? "Não foi possível mover o cartão.", true);
       } catch {
         // Network down, a new deploy, a server error: the board stays, the card goes back.
-        undo("Não foi possível mover o cartão. Confira a conexão e tente de novo.");
+        undo("Não foi possível mover o cartão. Confira a conexão e tente de novo.", false);
       } finally {
         setSaving((n) => n - 1);
       }
@@ -276,6 +282,11 @@ export function BoardColumns({
       </DndContext>
     </>
   );
+}
+
+/** The dragged card's middle is past the middle of the card under it. */
+function isBelow(box: { top: number; height: number }, under: { top: number; height: number }) {
+  return box.top + box.height / 2 > under.top + under.height / 2;
 }
 
 function BoardColumn({
@@ -352,6 +363,7 @@ function SortableCard({
     // The whole card drags with the mouse or a long touch; the keyboard picks it up from the link.
     <li
       ref={setNodeRef}
+      data-card-id={task.id}
       {...listeners}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={isDragging ? "opacity-40" : undefined}

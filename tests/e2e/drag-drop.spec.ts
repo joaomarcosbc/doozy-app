@@ -160,12 +160,7 @@ test("mouse: the empty lower part of a column takes a drop, at the end", async (
 test("a failed request undoes the move and keeps the board", async ({ page }) => {
   const key = await createProject(page);
   await addCards(page, "A fazer", ["Offline"]);
-  // Server Action POSTs fail as if the network dropped.
-  await page.route(`**/projects/${key}**`, (route) =>
-    route.request().method() === "POST" && route.request().headers()["next-action"]
-      ? route.abort("internetdisconnected")
-      : route.fallback(),
-  );
+  await page.context().setOffline(true);
   await cardLink(page, key, 1).focus();
   await press(page, "Space", /^[A-Z]+-\d+ em A fazer/);
   await press(page, "ArrowRight", /em Fazendo/);
@@ -173,5 +168,35 @@ test("a failed request undoes the move and keeps the board", async ({ page }) =>
   await expect(page.getByRole("alert").filter({ hasText: /Não foi possível mover/ })).toBeVisible();
   await expect(titlesIn(page, "A fazer")).toHaveText([/Offline/]);
   await expect(page.getByRole("list", { name: "Quadro" })).toBeVisible();
+  expect(page.url()).toContain(`/projects/${key}`);
+  await page.context().setOffline(false);
   expect(await statusOf(key, 1)).toBe("todo");
+});
+
+test("mouse: the card lands where the preview shows it, and stays there", async ({ page }) => {
+  const key = await createProject(page);
+  await addCards(page, "Backlog", ["Novo"]);
+  await addCards(page, "A fazer", ["Um", "Dois", "Tres"]);
+  const card = (await cardLink(page, key, 1).boundingBox())!;
+  const last = (await cardLink(page, key, 4).boundingBox())!;
+  await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(card.x + card.width / 2 + 10, card.y + card.height / 2, { steps: 3 });
+  await page.mouse.move(last.x + last.width / 2, last.y + last.height * 0.75, { steps: 15 });
+  await page.waitForTimeout(300); // let the preview settle
+  // What's on screen: the column's cards (the faded one included) from top to bottom.
+  const shown = await column(page, "A fazer")
+    .locator("[data-card-id]")
+    .evaluateAll((nodes) =>
+      nodes
+        .map((n) => ({ top: n.getBoundingClientRect().top, title: n.textContent ?? "" }))
+        .sort((a, b) => a.top - b.top)
+        .map((n) => n.title.replace(/^[A-Z]+-\d+/, "")),
+    );
+  expect(shown).toHaveLength(4);
+  await page.mouse.up();
+  await expect(titlesIn(page, "A fazer")).toHaveText(shown.map((t) => new RegExp(t)));
+  await expect.poll(() => statusOf(key, 1)).toBe("todo"); // saved before reloading
+  await page.reload();
+  await expect(titlesIn(page, "A fazer")).toHaveText(shown.map((t) => new RegExp(t)));
 });
