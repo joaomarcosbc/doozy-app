@@ -38,6 +38,7 @@ CREATE TABLE "checklist_items" (
 	"text" text NOT NULL,
 	"done" boolean DEFAULT false NOT NULL,
 	"position" integer NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -51,7 +52,7 @@ CREATE TABLE "columns" (
 	"version" integer DEFAULT 1 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "columns_id_project_unique" UNIQUE("id","project_id")
+	CONSTRAINT "columns_id_project_status_unique" UNIQUE("id","project_id","status")
 );
 --> statement-breakpoint
 CREATE TABLE "comments" (
@@ -208,7 +209,7 @@ ALTER TABLE "task_labels" ADD CONSTRAINT "task_labels_task_id_tasks_id_fk" FOREI
 ALTER TABLE "task_labels" ADD CONSTRAINT "task_labels_label_id_labels_id_fk" FOREIGN KEY ("label_id") REFERENCES "public"."labels"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tasks" ADD CONSTRAINT "tasks_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tasks" ADD CONSTRAINT "tasks_epic_id_epics_id_fk" FOREIGN KEY ("epic_id") REFERENCES "public"."epics"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "tasks" ADD CONSTRAINT "tasks_column_project_fk" FOREIGN KEY ("column_id","project_id") REFERENCES "public"."columns"("id","project_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "tasks" ADD CONSTRAINT "tasks_column_fk" FOREIGN KEY ("column_id","project_id","status") REFERENCES "public"."columns"("id","project_id","status") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "activity_project_created_idx" ON "activity" USING btree ("project_id","created_at");--> statement-breakpoint
 CREATE INDEX "activity_task_created_idx" ON "activity" USING btree ("task_id","created_at");--> statement-breakpoint
 CREATE INDEX "checklist_items_task_idx" ON "checklist_items" USING btree ("task_id","position");--> statement-breakpoint

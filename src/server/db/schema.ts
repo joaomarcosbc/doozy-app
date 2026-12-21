@@ -100,7 +100,11 @@ export const projects = pgTable(
   () => [check("projects_key_format", KEY_CHECK("key"))],
 );
 
-/** Old keys keep resolving after a rename (PRD 5.3). */
+/**
+ * Every key a project has had, **including the current one** (PRD 5.3: old keys keep resolving).
+ * The primary key makes keys unique across projects and history; the project service writes the
+ * current key here on create and rename, in the same transaction as `projects.key`.
+ */
 export const projectKeyAliases = pgTable(
   "project_key_aliases",
   {
@@ -132,12 +136,13 @@ export const columns = pgTable(
   (t) => [
     index("columns_project_position_idx").on(t.projectId, t.position),
     // Target of the tasks (column_id, project_id) foreign key.
-    // A table constraint (not an index) so it exists before the foreign key is created.
-    unique("columns_id_project_unique").on(t.id, t.projectId),
+    // Target of the tasks (column_id, project_id, status) foreign key. A table constraint, not an
+    // index, so it exists before drizzle-kit creates the foreign key.
+    unique("columns_id_project_status_unique").on(t.id, t.projectId, t.status),
   ],
 );
 
-/** Plan phases (`FASE 0`) imported from the brain (phase 2). */
+/** Plan phases (`FASE 0`) imported from the brain (phase 2). Read-only for users, so no `version`. */
 export const epics = pgTable(
   "epics",
   {
@@ -195,11 +200,12 @@ export const tasks = pgTable(
       .on(t.projectId, t.planRef)
       .where(sql`${t.planRef} IS NOT NULL`),
     index("tasks_column_rank_idx").on(t.columnId, t.rank),
-    // The column must belong to the task's project. Deleting a non-empty column is refused.
+    // PRD 5.1: the column belongs to the task's project and the task's status is the column's.
+    // Deleting a non-empty column, or changing its status, is refused.
     foreignKey({
-      name: "tasks_column_project_fk",
-      columns: [t.columnId, t.projectId],
-      foreignColumns: [columns.id, columns.projectId],
+      name: "tasks_column_fk",
+      columns: [t.columnId, t.projectId, t.status],
+      foreignColumns: [columns.id, columns.projectId, columns.status],
     }).onDelete("restrict"),
     index("tasks_project_status_idx").on(t.projectId, t.status),
     // A project task has a number, a column and a rank; an Inbox task has none of them.
@@ -243,6 +249,7 @@ export const checklistItems = pgTable(
     text: text("text").notNull(),
     done: boolean("done").notNull().default(false),
     position: integer("position").notNull(),
+    version,
     ...timestamps,
   },
   (t) => [index("checklist_items_task_idx").on(t.taskId, t.position)],

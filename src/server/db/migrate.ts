@@ -3,26 +3,40 @@
  * Used by `pnpm db:migrate` locally and in the production build (T0.5).
  * We don't use `drizzle-kit migrate`: it can fail without an error message or exit code.
  */
+import { pathToFileURL } from "node:url";
+
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { Pool } from "pg";
+import { Client } from "pg";
 
 import { databaseUrl, loadLocalEnv } from "./env";
 
 export const MIGRATIONS_FOLDER = "./drizzle";
 
+/** Arbitrary constant: two concurrent deploys can't migrate the same database at once. */
+const MIGRATION_LOCK_ID = 7_314_202_612;
+
 export async function runMigrations(connectionString: string) {
-  const pool = new Pool({ connectionString, max: 1 });
+  const client = new Client({ connectionString });
+  await client.connect();
   try {
-    await migrate(drizzle({ client: pool }), { migrationsFolder: MIGRATIONS_FOLDER });
+    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_ID]);
+    await migrate(drizzle({ client }), { migrationsFolder: MIGRATIONS_FOLDER });
   } finally {
-    await pool.end();
+    await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_ID]).catch(() => {});
+    await client.end();
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+export function isMainModule(metaUrl: string): boolean {
+  return !!process.argv[1] && metaUrl === pathToFileURL(process.argv[1]).href;
+}
+
+if (isMainModule(import.meta.url)) {
   loadLocalEnv();
-  const url = databaseUrl();
+  // Neon's pooler (PgBouncer) doesn't keep session-level advisory locks; migrate over a direct
+  // connection when one is available.
+  const url = process.env.DATABASE_URL_UNPOOLED || databaseUrl();
   const host = new URL(url).host;
   console.log(`Applying migrations to ${host}…`);
   runMigrations(url)

@@ -26,11 +26,14 @@ async function pgError(promise: Promise<unknown>): Promise<{ code?: string; cons
 async function makeProject(key: string) {
   const { db } = testDb;
   const [project] = await db.insert(projects).values({ key, name: key }).returning();
-  const [column] = await db
+  const [column, doneColumn] = await db
     .insert(columns)
-    .values({ projectId: project.id, name: "Backlog", status: "backlog", position: 0 })
+    .values([
+      { projectId: project.id, name: "Backlog", status: "backlog", position: 0 },
+      { projectId: project.id, name: "Feito", status: "done", position: 1 },
+    ])
     .returning();
-  return { project, column };
+  return { project, column, doneColumn };
 }
 
 describe("schema constraints", () => {
@@ -77,8 +80,8 @@ describe("schema constraints", () => {
   });
 
   it("requires completed_at exactly when the task is done", async () => {
-    const { project, column } = await makeProject("DONE");
-    const base = { projectId: project.id, columnId: column.id, rank: "a0", title: "t" };
+    const { project, doneColumn } = await makeProject("DONE");
+    const base = { projectId: project.id, columnId: doneColumn.id, rank: "a0", title: "t" };
     const err = await pgError(
       testDb.db.insert(tasks).values({ ...base, number: 1, status: "done" }),
     );
@@ -100,7 +103,35 @@ describe("schema constraints", () => {
         title: "t",
       }),
     );
-    expect(err.constraint).toBe("tasks_column_project_fk");
+    expect(err.constraint).toBe("tasks_column_fk");
+  });
+
+  it("keeps a task's status equal to its column's status", async () => {
+    const { project, column, doneColumn } = await makeProject("COLS");
+    const base = { projectId: project.id, rank: "a0", title: "t" };
+    // A "todo" task can't sit in the Backlog column…
+    const err = await pgError(
+      testDb.db.insert(tasks).values({ ...base, number: 1, columnId: column.id, status: "todo" }),
+    );
+    expect(err.constraint).toBe("tasks_column_fk");
+    // …and moving means changing column and status together.
+    const [task] = await testDb.db
+      .insert(tasks)
+      .values({ ...base, number: 2, columnId: column.id, status: "backlog" })
+      .returning();
+    const moveErr = await pgError(
+      testDb.db.update(tasks).set({ columnId: doneColumn.id }).where(eq(tasks.id, task.id)),
+    );
+    expect(moveErr.constraint).toBe("tasks_column_fk");
+    await testDb.db
+      .update(tasks)
+      .set({ columnId: doneColumn.id, status: "done", completedAt: new Date() })
+      .where(eq(tasks.id, task.id));
+    // A column with tasks can't change status under them.
+    const colErr = await pgError(
+      testDb.db.update(columns).set({ status: "todo" }).where(eq(columns.id, doneColumn.id)),
+    );
+    expect(colErr.code).toBe("23503");
   });
 
   it("refuses to delete a column that still has tasks", async () => {

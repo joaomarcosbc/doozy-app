@@ -8,11 +8,11 @@
 import { randomBytes } from "node:crypto";
 
 import { Client } from "pg";
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll, inject } from "vitest";
 
 import { createDb, type Database } from "@/server/db/client";
 
-export const TEMPLATE_DB = "doozy_test_template";
+export const TEST_DB_PREFIX = "doozy_test_";
 
 /** Admin connection to the test server (its own maintenance database). */
 export function adminUrl(): string {
@@ -36,12 +36,14 @@ export async function withAdmin<T>(fn: (client: Client) => Promise<T>): Promise<
 }
 
 export function setupTestDb() {
-  const name = `doozy_test_${randomBytes(6).toString("hex")}`;
+  const name = `${TEST_DB_PREFIX}${inject("testDbRun")}_${randomBytes(4).toString("hex")}`;
   const handle = {} as { db: Database; url: string };
   let close: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
-    await withAdmin((c) => c.query(`CREATE DATABASE "${name}" TEMPLATE "${TEMPLATE_DB}"`));
+    await withAdmin((c) =>
+      c.query(`CREATE DATABASE "${name}" TEMPLATE "${inject("testDbTemplate")}"`),
+    );
     handle.url = urlFor(name);
     const { db, pool } = createDb(handle.url);
     handle.db = db;

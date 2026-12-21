@@ -11,6 +11,7 @@ import { DEFAULT_COLUMNS, type TaskPriority, type TaskStatus } from "@/lib/domai
 
 import type { Database } from "./client";
 import { databaseUrl, loadLocalEnv } from "./env";
+import { isMainModule } from "./migrate";
 import * as schema from "./schema";
 
 const SAMPLE_TASKS: Record<TaskStatus, Array<{ title: string; priority?: TaskPriority }>> = {
@@ -66,13 +67,19 @@ export async function seed(db: Database) {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+if (isMainModule(import.meta.url)) {
   loadLocalEnv();
-  if (process.env.VERCEL_ENV === "production" && process.env.ALLOW_SEED !== "1") {
-    console.error("Refusing to seed production (set ALLOW_SEED=1 to override).");
+  const url = databaseUrl();
+  const host = new URL(url).hostname;
+  // The seed replaces project EX. Only local databases, unless explicitly allowed.
+  if (!LOCAL_HOSTS.has(host) && process.env.ALLOW_SEED !== "1") {
+    console.error(`Refusing to seed ${host}: not a local database (set ALLOW_SEED=1 to override).`);
     process.exit(1);
   }
-  const pool = new Pool({ connectionString: databaseUrl(), max: 1 });
+  console.log(`Seeding ${host}…`);
+  const pool = new Pool({ connectionString: url, max: 1 });
   seed(drizzle({ client: pool, schema }))
     .then(() => console.log(`Seeded project ${SEED_PROJECT_KEY}.`))
     .catch((error) => {

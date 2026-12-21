@@ -1,5 +1,5 @@
 {
-  "id": "7dc4f51e-fcc5-4f89-83b8-8b063b2c4b93",
+  "id": "5399b1dd-c626-4bca-ab2a-1494da36857c",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -264,6 +264,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -421,12 +428,13 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "columns_id_project_unique": {
-          "name": "columns_id_project_unique",
+        "columns_id_project_status_unique": {
+          "name": "columns_id_project_status_unique",
           "nullsNotDistinct": false,
           "columns": [
             "id",
-            "project_id"
+            "project_id",
+            "status"
           ]
         }
       },
@@ -1538,17 +1546,19 @@
           "onDelete": "set null",
           "onUpdate": "no action"
         },
-        "tasks_column_project_fk": {
-          "name": "tasks_column_project_fk",
+        "tasks_column_fk": {
+          "name": "tasks_column_fk",
           "tableFrom": "tasks",
           "tableTo": "columns",
           "columnsFrom": [
             "column_id",
-            "project_id"
+            "project_id",
+            "status"
           ],
           "columnsTo": [
             "id",
-            "project_id"
+            "project_id",
+            "status"
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"

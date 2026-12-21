@@ -82,19 +82,27 @@ drizzle/                   Generated SQL migrations
 ## Database
 
 - Drizzle ORM 0.45 with `pg` (node-postgres) in every environment: Docker locally and in CI, Neon in
-  production (pooled connection string). Interactive transactions are required (activity is written in the
-  same transaction), so the Neon HTTP driver is not an option. See ADR-0006 in the brain.
+  production (pooled `DATABASE_URL`; `attachDatabasePool` on Vercel). Same driver everywhere, TCP on Fluid
+  Compute, interactive transactions. See ADR-0006 in the brain.
 - Schema: `src/server/db/schema.ts`. Shared enums and constants: `src/lib/domain.ts`.
 - **Migrations are SQL files in `drizzle/`, generated and committed. Never `drizzle-kit push`.** Change the
   schema, run `pnpm db:generate`, read the SQL, commit both. Don't edit an applied migration; add a new one.
-- `pnpm db:migrate` uses Drizzle's programmatic migrator, not `drizzle-kit migrate` (which can fail silently).
+  After rebasing onto a branch that added a migration, regenerate yours: the migrator skips migrations whose
+  journal timestamp is older than the last applied one (`tests/unit/migrations.test.ts` checks the order).
+- `pnpm db:migrate` uses Drizzle's programmatic migrator under a Postgres advisory lock, over
+  `DATABASE_URL_UNPOOLED` when set. Not `drizzle-kit migrate`, which can fail silently.
 - Table constraints referenced by foreign keys must be `unique()` constraints, not `uniqueIndex()`:
   drizzle-kit creates indexes after foreign keys.
 - `tasks.rank` is `text COLLATE "C"`: fractional-index keys compare byte-wise.
-- The DB enforces invariants where it can (key format, `(project_id, number)`, column inside the task's
-  project, `completed_at` ⇔ `done`, Inbox shape). Services still validate and return domain errors.
-- Integration tests: call `setupTestDb()` at the top of the file to get a fresh, migrated database
-  (cloned from a template built once per run in `tests/helpers/global-setup.ts`).
+- The DB enforces invariants where it can: key format; `(project_id, number)`; a task's
+  `(column_id, project_id, status)` must match its column (so moving a task updates column and status in
+  the same statement, and a non-empty column can't change status or be deleted); `completed_at` ⇔ `done`;
+  Inbox shape. Services still validate first and return domain errors.
+- `project_key_aliases` holds every key a project has had, including the current one; the project service
+  writes it with `projects.key` in the same transaction, which keeps keys unique across history.
+- `pnpm db:seed` only runs against a local host unless `ALLOW_SEED=1`.
+- Integration tests: call `setupTestDb()` at the top of the file to get a fresh, migrated database cloned
+  from a per-run template (`tests/helpers/global-setup.ts`). Concurrent runs don't interfere.
 
 ## Conventions
 
