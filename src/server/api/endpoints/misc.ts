@@ -8,6 +8,18 @@ import { getToday } from "@/server/services/today";
 import { endpoint } from "../endpoint";
 import * as S from "../schemas";
 
+export const searchQuery = z
+  .object({
+    q: z.string().max(200).optional(),
+    project: z.string().min(1).optional(),
+    status: z.enum(TASK_STATUSES).optional(),
+    priority: z.enum(TASK_PRIORITIES).optional(),
+    label: z.string().min(1).max(40).optional(),
+    archived: z.enum(["include", "exclude", "only"]).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
 export const miscEndpoints = [
   endpoint({
     method: "GET",
@@ -41,17 +53,7 @@ export const miscEndpoints = [
     description:
       "Words over title, description and comments (Portuguese, accents ignored; the last word as a prefix), or a KEY-N / INBOX-N, which comes first. Archived cards are included by default.",
     scope: "read",
-    query: z
-      .object({
-        q: z.string().max(200).optional(),
-        project: z.string().min(1).optional(),
-        status: z.enum(TASK_STATUSES).optional(),
-        priority: z.enum(TASK_PRIORITIES).optional(),
-        label: z.string().min(1).max(40).optional(),
-        archived: z.enum(["include", "exclude", "only"]).optional(),
-        limit: z.coerce.number().int().min(1).max(100).default(20),
-      })
-      .strict(),
+    query: searchQuery,
     response: S.listOf(S.searchResultResponse),
     run: async ({ svc, query, out }) => ({
       data: (await searchTasks(svc, query)).map(out.searchResult),

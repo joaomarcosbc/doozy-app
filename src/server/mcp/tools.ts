@@ -1,0 +1,439 @@
+import { z } from "zod";
+
+import { TASK_STATUSES } from "@/lib/domain";
+import type { Endpoint } from "@/server/api/endpoint";
+import { ENDPOINTS } from "@/server/api/endpoints";
+import { searchQuery } from "@/server/api/endpoints/misc";
+import {
+  addItemBody,
+  commentBody,
+  createTaskBody,
+  moveBody,
+  tasksQuery,
+  updateItemBody,
+  updateTaskBody,
+} from "@/server/api/endpoints/tasks";
+import type { Serializers } from "@/server/api/serialize";
+import type * as S from "@/server/api/schemas";
+import { withTransaction, type ServiceContext } from "@/server/services/context";
+import { validationFailed } from "@/server/services/errors";
+
+type Out<T extends z.ZodType> = z.output<T>;
+type TaskOut = Out<typeof S.taskResponse>;
+type TaskDetailOut = Out<typeof S.taskDetailResponse>;
+
+export type ToolContext = { svc: ServiceContext; out: Serializers };
+
+/** What a tool answers: a short text for the model plus the API's JSON. */
+export type ToolAnswer = { text: string; data: Record<string, unknown> };
+
+/**
+ * One MCP tool (PRD 5.7). Inputs use the API's field names and rules; `run` calls the same
+ * endpoint code as /api/v1, so the JSON is the API's.
+ */
+export type Tool = {
+  name: string;
+  title: string;
+  description: string;
+  scope: "read" | "write";
+  /** Removes or replaces data (MCP `destructiveHint`). */
+  destructive?: boolean;
+  input: z.ZodObject;
+  /** The endpoint whose `current` a version conflict carries. */
+  conflictOf?: Endpoint;
+  run: (ctx: ToolContext, input: never) => Promise<ToolAnswer>;
+};
+
+function tool<I extends z.ZodObject>(
+  def: Omit<Tool, "input" | "run"> & {
+    input: I;
+    run: (ctx: ToolContext, input: z.output<I>) => Promise<ToolAnswer>;
+  },
+): Tool {
+  return def as unknown as Tool;
+}
+
+const byId = (operationId: string): Endpoint => {
+  const ep = ENDPOINTS.find((e) => e.operationId === operationId);
+  if (!ep) throw new Error(`No endpoint ${operationId}`);
+  return ep;
+};
+
+/** Runs an API endpoint with already-split input; the body goes through the endpoint's schema. */
+async function call<T = unknown>(
+  operationId: string,
+  ctx: ToolContext,
+  input: {
+    params?: Record<string, string>;
+    query?: object;
+    body?: unknown;
+    expectedVersion?: number;
+  } = {},
+): Promise<T> {
+  const ep = byId(operationId);
+  let body: unknown;
+  if (ep.body) {
+    const parsed = ep.body.safeParse(input.body ?? {});
+    if (!parsed.success) {
+      throw validationFailed(
+        parsed.error.issues.map((i) => ({ path: i.path, message: i.message })),
+      );
+    }
+    body = parsed.data;
+  }
+  return (await ep.run({
+    svc: ctx.svc,
+    out: ctx.out,
+    params: input.params ?? {},
+    query: (input.query ?? {}) as never,
+    body: body as never,
+    expectedVersion: input.expectedVersion,
+  })) as T;
+}
+
+/** Drops undefined fields: a tool input's absent field must not reach a strict body as a key. */
+const defined = <T extends object>(o: T) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+
+const ref = z
+  .string()
+  .min(1)
+  .max(80)
+  .describe("The card: KEY-N (e.g. DOOZY-12; old keys work), INBOX-N, or its id");
+const projectKey = z.string().min(1).max(80).describe("Project key (e.g. DOOZY), old key, or id");
+const expectedVersion = z
+  .int()
+  .min(1)
+  .optional()
+  .describe(
+    "The card's `version` you last read. If someone changed it since, the call fails with version_conflict and the current card, instead of overwriting their change.",
+  );
+
+// ---- text ----
+
+const flags = (t: {
+  status: string;
+  priority: string;
+  blocked?: boolean;
+  due_date?: string | null;
+}) =>
+  [
+    t.status,
+    t.priority !== "none" ? t.priority : null,
+    t.blocked ? "blocked" : null,
+    t.due_date ? `due ${t.due_date}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+const taskLine = (t: {
+  ref: string;
+  title: string;
+  status: string;
+  priority: string;
+  blocked?: boolean;
+  due_date?: string | null;
+}) => `${t.ref} [${flags(t)}] ${t.title}`;
+
+function taskText(t: TaskDetailOut, verb?: string): string {
+  const where = t.project ? `${t.project.key}${t.column ? ` / ${t.column.name}` : ""}` : "Inbox";
+  const done = t.checklist.filter((i) => i.done).length;
+  return [
+    `${verb ? `${verb} ` : ""}${t.ref}: ${t.title}`,
+    `${where} · ${flags(t)} · version ${t.version}`,
+    t.blocked && t.blocked_reason ? `Blocked: ${t.blocked_reason}` : null,
+    t.labels.length ? `Labels: ${t.labels.join(", ")}` : null,
+    t.checklist.length ? `Checklist: ${done}/${t.checklist.length} done` : null,
+    t.url,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+const listText = (count: number, noun: string, lines: string[], more = false) =>
+  [
+    count === 0
+      ? `No ${noun}s.`
+      : `${count} ${noun}${count === 1 ? "" : "s"}${more ? " (more: pass next_cursor as cursor)" : ""}:`,
+    ...lines,
+  ].join("\n");
+
+// ---- input schemas ----
+
+const listTasksInput = tasksQuery.extend({
+  inbox: z.boolean().optional().describe("true: only Inbox cards (no project)"),
+  blocked: z.boolean().optional(),
+  limit: z.int().min(1).max(200).default(50),
+  cursor: z.string().min(1).max(200).optional().describe("next_cursor from the previous page"),
+});
+
+const searchInput = searchQuery.extend({
+  q: z.string().min(1).max(200).describe("Words, or a KEY-N / INBOX-N"),
+  limit: z.int().min(1).max(100).default(20),
+});
+
+const moveInput = z.object({ ref, ...moveBody.shape, expected_version: expectedVersion }).strict();
+
+const checklistInput = z
+  .object({
+    ref,
+    add: z
+      .array(addItemBody.wire.shape.text)
+      .max(50)
+      .optional()
+      .describe("Texts of new items, added at the end in this order"),
+    update: z
+      .array(z.object({ id: z.uuid(), ...updateItemBody.wire.shape }).strict())
+      .max(50)
+      .optional()
+      .describe("Items to edit or tick: { id, text?, done? }; ids come from get_task's checklist"),
+    remove: z.array(z.uuid()).max(50).optional().describe("Ids of items to remove"),
+  })
+  .strict();
+
+// ---- tools ----
+
+export const TOOLS: Tool[] = [
+  tool({
+    name: "list_projects",
+    title: "List projects",
+    description:
+      "João's projects with card counts per status. Use it to find a project's key before creating or listing cards. Archived projects only with archived: true.",
+    scope: "read",
+    input: z
+      .object({ archived: z.boolean().optional().describe("true: archived projects instead") })
+      .strict(),
+    run: async (ctx, input) => {
+      const { data } = await call<{ data: Out<typeof S.projectSummaryResponse>[] }>(
+        "listProjects",
+        ctx,
+        { query: { archived: input.archived } },
+      );
+      const lines = data.map((p) => {
+        const counts = TASK_STATUSES.map((s) => `${s} ${p.counts[s]}`).join(", ");
+        return `${p.key} — ${p.name}: ${counts}`;
+      });
+      return { text: listText(data.length, "project", lines), data: { data } };
+    },
+  }),
+  tool({
+    name: "get_project",
+    title: "Get a project and its board",
+    description:
+      "A project with its columns in order and each column's cards in board order (archived cards left out). Use it to see the board, or to get column ids and the card ids that move_task's after_id / before_id take.",
+    scope: "read",
+    input: z.object({ key: projectKey }).strict(),
+    run: async (ctx, input) => {
+      const board = await call<Out<typeof S.boardResponse>>("getBoard", ctx, {
+        params: { key: input.key },
+      });
+      const lines = board.columns.map(
+        (c) =>
+          `${c.name} (${c.status}, id ${c.id}): ${c.cards.length === 0 ? "empty" : c.cards.map((t) => `${t.ref} (id ${t.id})`).join(", ")}`,
+      );
+      return {
+        text: [`${board.project.key} — ${board.project.name}`, ...lines].join("\n"),
+        data: board,
+      };
+    },
+  }),
+  tool({
+    name: "list_tasks",
+    title: "List cards",
+    description:
+      "Cards, newest first, with filters (the same as GET /api/v1/tasks): project, inbox, status, priority, label, q (words, as in search), due_before (YYYY-MM-DD, inclusive), blocked, archived (default exclude). Paginated: pass next_cursor back as cursor.",
+    scope: "read",
+    input: listTasksInput,
+    run: async (ctx, input) => {
+      const page = await call<{ data: TaskOut[]; next_cursor: string | null }>("listTasks", ctx, {
+        query: input,
+      });
+      return {
+        text: listText(page.data.length, "card", page.data.map(taskLine), !!page.next_cursor),
+        data: page,
+      };
+    },
+  }),
+  tool({
+    name: "get_task",
+    title: "Get a card",
+    description:
+      "A card in full: description, status, column, priority, due date, block, labels, checklist (with item ids) and its most recent comments. Cards are cited as KEY-N (e.g. DOOZY-12); Inbox cards as INBOX-N.",
+    scope: "read",
+    input: z
+      .object({
+        ref,
+        comments: z
+          .int()
+          .min(0)
+          .max(50)
+          .default(5)
+          .describe("How many recent comments (default 5)"),
+      })
+      .strict(),
+    run: async (ctx, input) => {
+      const task = await call<TaskDetailOut>("getTask", ctx, { params: { ref: input.ref } });
+      const { data: comments } = await call<{ data: Out<typeof S.commentResponse>[] }>(
+        "listComments",
+        ctx,
+        { params: { ref: task.id } },
+      );
+      const recent = input.comments === 0 ? [] : comments.slice(-input.comments);
+      const text = [
+        taskText(task),
+        comments.length
+          ? `Comments: ${comments.length}${recent.length < comments.length ? ` (last ${recent.length} included)` : ""}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return {
+        text,
+        data: { ...task, comment_count: comments.length, recent_comments: recent },
+      };
+    },
+  }),
+  tool({
+    name: "create_task",
+    title: "Create a card",
+    description:
+      "Creates a card in a project (project: its key, e.g. DOOZY) or, without project, in João's Inbox. It goes to the end of column_id, or of the first column with status (default backlog). Labels that don't exist yet are created in the project. Answers with the new card's KEY-N.",
+    scope: "write",
+    input: createTaskBody.wire,
+    run: async (ctx, input) => {
+      const task = await call<TaskDetailOut>("createTask", ctx, { body: defined(input) });
+      return { text: taskText(task, "Created"), data: task };
+    },
+  }),
+  tool({
+    name: "update_task",
+    title: "Edit a card",
+    description:
+      "Changes a card's title, description_md, priority, due_date (YYYY-MM-DD, null clears), labels (replaces them all), blocked (true needs blocked_reason) or status (moves it to the end of the first column with that status; to place it, use move_task). Send only the fields to change.",
+    scope: "write",
+    destructive: true,
+    conflictOf: byId("updateTask"),
+    input: z
+      .object({ ref, ...updateTaskBody.wire.shape, expected_version: expectedVersion })
+      .strict(),
+    run: async (ctx, input) => {
+      const { ref: target, expected_version, ...body } = input;
+      const task = await call<TaskDetailOut>("updateTask", ctx, {
+        params: { ref: target },
+        body: defined(body),
+        expectedVersion: expected_version,
+      });
+      return { text: taskText(task, "Updated"), data: task };
+    },
+  }),
+  tool({
+    name: "move_task",
+    title: "Move a card",
+    description:
+      "Moves a card to a status (e.g. in_progress: the first column with it) or to a column_id (from get_project) — one of the two. Optionally right after after_id or right before before_id (card ids from get_project); otherwise at the end. Statuses: backlog, todo, in_progress (Fazendo), review, done. Inbox cards must be triaged in the app first.",
+    scope: "write",
+    conflictOf: byId("moveTask"),
+    input: moveInput,
+    run: async (ctx, input) => {
+      const { ref: target, expected_version, ...body } = input;
+      const task = await call<TaskDetailOut>("moveTask", ctx, {
+        params: { ref: target },
+        body: defined(body),
+        expectedVersion: expected_version,
+      });
+      return { text: taskText(task, "Moved"), data: task };
+    },
+  }),
+  tool({
+    name: "add_comment",
+    title: "Comment on a card",
+    description:
+      "Adds a Markdown comment to a card, signed with this token's name. Use it to report progress, findings or questions on the card.",
+    scope: "write",
+    input: z.object({ ref, ...commentBody.wire.shape }).strict(),
+    run: async (ctx, input) => {
+      const { ref: target, ...body } = input;
+      const comment = await call<Out<typeof S.commentResponse>>("addComment", ctx, {
+        params: { ref: target },
+        body,
+      });
+      return { text: `Commented on ${target} (comment ${comment.id}).`, data: comment };
+    },
+  }),
+  tool({
+    name: "update_checklist",
+    title: "Update a card's checklist",
+    description:
+      "Adds, edits/ticks and removes checklist items of one card, all or nothing. add: new item texts; update: [{ id, done?, text? }]; remove: item ids. Item ids come from get_task. Answers with the whole checklist.",
+    scope: "write",
+    destructive: true,
+    input: checklistInput,
+    run: async (ctx, input) => {
+      const { add = [], update = [], remove = [] } = input;
+      if (add.length + update.length + remove.length === 0) {
+        throw validationFailed([
+          { path: ["add"], message: "Nothing to do: send add, update or remove" },
+        ]);
+      }
+      const task = await withTransaction(ctx.svc, async ({ svc }) => {
+        const tx = { ...ctx, svc };
+        const card = await call<TaskDetailOut>("getTask", tx, { params: { ref: input.ref } });
+        const params = (id?: string) => ({ ref: card.id, ...(id ? { id } : {}) });
+        for (const { id, ...body } of update) {
+          await call("updateChecklistItem", tx, { params: params(id), body: defined(body) });
+        }
+        for (const id of remove) await call("removeChecklistItem", tx, { params: params(id) });
+        for (const text of add)
+          await call("addChecklistItem", tx, { params: params(), body: { text } });
+        return call<TaskDetailOut>("getTask", tx, { params: params() });
+      });
+      const lines = task.checklist.map((i) => `[${i.done ? "x" : " "}] ${i.text} (id ${i.id})`);
+      return {
+        text: [`${task.ref} checklist:`, ...(lines.length ? lines : ["(empty)"])].join("\n"),
+        data: { ref: task.ref, version: task.version, checklist: task.checklist },
+      };
+    },
+  }),
+  tool({
+    name: "search",
+    title: "Search cards",
+    description:
+      "Searches every project and the Inbox: words over title, description and comments (Portuguese, accents ignored, the last word as a prefix), or a KEY-N / INBOX-N, which comes first. Filters: project, status, priority, label, archived (default include).",
+    scope: "read",
+    input: searchInput,
+    run: async (ctx, input) => {
+      const { data } = await call<{ data: Out<typeof S.searchResultResponse>[] }>("search", ctx, {
+        query: input,
+      });
+      const lines = data.map(
+        (r) => `${taskLine(r)}${r.snippet ? ` — ${r.snippet.replace(/[⟦⟧]/g, "")}` : ""}`,
+      );
+      return { text: listText(data.length, "result", lines), data: { data } };
+    },
+  }),
+  tool({
+    name: "get_today",
+    title: "Hoje: what needs attention today",
+    description:
+      "João's Hoje view across projects: cards in progress, blocked, overdue, due within 3 days, and the Inbox, grouped by project. Done cards never show. Use it to answer \"what's going on\" or to pick what to work on.",
+    scope: "read",
+    input: z.object({}).strict(),
+    run: async (ctx) => {
+      const today = await call<Out<typeof S.todayResponse>>("getToday", ctx);
+      const c = today.counts;
+      const lines = today.groups.flatMap((g) => [
+        `${g.project ? `${g.project.key} — ${g.project.name}` : "Inbox"}:`,
+        ...g.items.map(
+          (t) => `  ${taskLine(t)}${t.reasons.length ? ` (${t.reasons.join(", ")})` : ""}`,
+        ),
+      ]);
+      return {
+        text: [
+          `Hoje ${today.today}: ${c.in_progress} in progress, ${c.blocked} blocked, ${c.overdue} overdue, ${c.due_soon} due soon, ${c.inbox} in the Inbox.`,
+          ...lines,
+        ].join("\n"),
+        data: today,
+      };
+    },
+  }),
+];

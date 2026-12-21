@@ -1,25 +1,5 @@
-import { createHash, randomInt } from "node:crypto";
-
-import { expect, test, uniqueKey, withAppDb } from "./fixtures/auth";
-
-const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-/** A write token, stored the way the app stores it (only the hash), removed after the test. */
-async function withToken(fn: (token: string) => Promise<void>) {
-  const value = `dz_${Array.from({ length: 43 }, () => BASE62[randomInt(62)]).join("")}`;
-  const hash = createHash("sha256").update(value).digest("hex");
-  await withAppDb((db) =>
-    db.query(
-      "INSERT INTO agent_tokens (name, token_hash, last4, scope) VALUES ('e2e-api', $1, $2, 'write')",
-      [hash, value.slice(-4)],
-    ),
-  );
-  try {
-    await fn(value);
-  } finally {
-    await withAppDb((db) => db.query("DELETE FROM agent_tokens WHERE token_hash = $1", [hash]));
-  }
-}
+import { expect, test, uniqueKey } from "./fixtures/auth";
+import { withToken } from "./fixtures/tokens";
 
 test("the REST API through the real server: token, create, read, errors, OpenAPI", async ({
   page,

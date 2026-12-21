@@ -76,7 +76,7 @@ function readIfMatch(req: Request): number | undefined {
 }
 
 /** Counts this request in the token's current minute; throws `rate_limited` past the limit. */
-async function rateLimit(db: DbOrTx, tokenId: string): Promise<void> {
+export async function rateLimit(db: DbOrTx, tokenId: string): Promise<void> {
   const [row] = await db
     .insert(apiRateLimits)
     .values({ tokenId, windowStart: sql`date_trunc('minute', now())`, count: 1 })
