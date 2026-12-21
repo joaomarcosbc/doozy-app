@@ -24,6 +24,8 @@ export type AuthConfig = {
    * profile. Requests on the production URL itself aren't proxied.
    */
   productionURL?: string;
+  /** Shared by Production and Preview for the proxy payloads only (not BETTER_AUTH_SECRET). */
+  proxySecret?: string;
   secret?: string;
   github: { clientId: string; clientSecret: string };
   allowed?: GithubAllowlist;
@@ -140,7 +142,9 @@ export function createAuth(config: AuthConfig) {
       },
     },
     plugins: [
-      ...(config.productionURL ? [oAuthProxy({ productionURL: config.productionURL })] : []),
+      ...(config.productionURL
+        ? [oAuthProxy({ productionURL: config.productionURL, secret: config.proxySecret })]
+        : []),
       // Must be last: lets Server Actions set auth cookies.
       nextCookies(),
     ],

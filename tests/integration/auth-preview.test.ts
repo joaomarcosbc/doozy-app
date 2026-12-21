@@ -13,7 +13,7 @@ const prodDb = setupTestDb();
 const previewDb = setupTestDb();
 const PROD = "https://doozy.example.com";
 const PREVIEW = "https://doozy-app-git-x-team.vercel.app";
-const SECRET = "shared-secret-shared-secret-shared-0123";
+const PROXY_SECRET = "proxy-secret-proxy-secret-proxy-012345";
 const github = { clientId: "test-client", clientSecret: "test-secret" };
 
 const prodAuth = () =>
@@ -21,7 +21,8 @@ const prodAuth = () =>
     db: prodDb.db,
     baseURL: PROD,
     productionURL: PROD,
-    secret: SECRET,
+    proxySecret: PROXY_SECRET,
+    secret: "prod-secret-prod-secret-prod-secret-0123",
     github,
     allowed: { login: "joaomarcosbc" },
   });
@@ -30,7 +31,8 @@ const previewAuth = () =>
     db: previewDb.db,
     baseURL: PREVIEW,
     productionURL: PROD,
-    secret: SECRET,
+    proxySecret: PROXY_SECRET,
+    secret: "preview-secret-preview-secret-preview-01",
     github,
     allowed: { login: "joaomarcosbc" },
   });

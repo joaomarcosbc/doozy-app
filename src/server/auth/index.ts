@@ -39,6 +39,7 @@ export function getAuth(): Auth {
     db: getDb(),
     ...authUrls(process.env),
     secret: process.env.BETTER_AUTH_SECRET,
+    proxySecret: process.env.AUTH_PROXY_SECRET,
     github: {
       clientId: process.env.GITHUB_CLIENT_ID ?? "",
       clientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
