@@ -1,0 +1,133 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { z } from "zod";
+
+import { formValues, type FormState } from "@/lib/form-state";
+import type { UpdateChecklistItemInput, UpdateTaskInput } from "@/lib/schemas/task";
+import { userServiceContext } from "@/server/auth/service-context";
+import { toFormState } from "@/server/http/form-errors";
+import {
+  addChecklistItem,
+  archiveTask,
+  createTask,
+  deleteTask,
+  removeChecklistItem,
+  reorderChecklist,
+  unarchiveTask,
+  updateChecklistItem,
+  updateTask,
+} from "@/server/services/tasks";
+
+// Card actions for the board and the detail panel (T1.3). They check the session, parse the
+// arguments bound on the client (never trusted), call one service and return PT-BR feedback.
+// The service validates the payloads themselves with the shared zod schemas.
+
+const id = z.uuid();
+const version = z.int().positive();
+
+async function run(fn: () => Promise<unknown>): Promise<FormState> {
+  try {
+    await fn();
+  } catch (error) {
+    return toFormState(error);
+  }
+  revalidatePath("/projects", "layout");
+  return { ok: true };
+}
+
+export async function createTaskAction(
+  projectId: string,
+  columnId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const values = formValues(formData);
+  const result = await run(() =>
+    createTask(svc, {
+      project: id.parse(projectId),
+      columnId: id.parse(columnId),
+      title: values.title ?? "",
+    }),
+  );
+  return result.ok ? result : { ...result, values };
+}
+
+export async function updateTaskAction(
+  taskId: string,
+  expectedVersion: number,
+  patch: UpdateTaskInput,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() =>
+    updateTask(svc, id.parse(taskId), patch, { expectedVersion: version.parse(expectedVersion) }),
+  );
+}
+
+export async function setTaskArchivedAction(
+  taskId: string,
+  expectedVersion: number,
+  archived: boolean,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const options = { expectedVersion: version.parse(expectedVersion) };
+  return run(() =>
+    z.boolean().parse(archived)
+      ? archiveTask(svc, id.parse(taskId), options)
+      : unarchiveTask(svc, id.parse(taskId), options),
+  );
+}
+
+/** Deletes and goes back to the board. */
+export async function deleteTaskAction(
+  taskId: string,
+  expectedVersion: number,
+  projectKey: string,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const result = await run(() =>
+    deleteTask(svc, id.parse(taskId), { expectedVersion: version.parse(expectedVersion) }),
+  );
+  if (!result.ok) return result;
+  redirect(
+    `/projects/${encodeURIComponent(
+      z
+        .string()
+        .regex(/^[A-Z]{2,6}$/)
+        .parse(projectKey),
+    )}`,
+  );
+}
+
+export async function addChecklistItemAction(taskId: string, text: string): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() => addChecklistItem(svc, id.parse(taskId), { text }));
+}
+
+export async function updateChecklistItemAction(
+  itemId: string,
+  expectedVersion: number,
+  patch: UpdateChecklistItemInput,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() =>
+    updateChecklistItem(svc, id.parse(itemId), patch, {
+      expectedVersion: version.parse(expectedVersion),
+    }),
+  );
+}
+
+export async function removeChecklistItemAction(itemId: string): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() => removeChecklistItem(svc, id.parse(itemId)));
+}
+
+export async function reorderChecklistAction(
+  taskId: string,
+  itemIds: string[],
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() => reorderChecklist(svc, id.parse(taskId), { itemIds }));
+}

@@ -2,25 +2,28 @@ import { Settings } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { AddCardForm } from "@/components/board/add-card-form";
 import { AddColumnForm } from "@/components/board/add-column-form";
 import { ColumnHeader } from "@/components/board/column-header";
 import { TaskCard } from "@/components/board/task-card";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { todayISO } from "@/lib/dates";
-import { loadBoard } from "./load";
+import { loadBoard } from "../load";
 
-export default function ProjectPage({ params }: PageProps<"/projects/[key]">) {
+/** The board (T1.2). `children` is the open card's panel, if any (tasks/[n]). */
+export default function BoardLayout({ params, children }: LayoutProps<"/projects/[key]">) {
   return (
     <main className="flex min-h-0 w-full flex-1 flex-col gap-4 p-6">
       <Suspense fallback={<BoardSkeleton />}>
         <Board params={params} />
       </Suspense>
+      {children}
     </main>
   );
 }
 
-async function Board({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
+async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">) {
   const { board } = await loadBoard((await params).key);
   const { project } = board;
   const today = todayISO();
@@ -58,8 +61,7 @@ async function Board({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
       </div>
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Nenhum cartão ainda. Os cartões chegam na próxima etapa; as colunas já podem ser
-          organizadas.
+          Nenhum cartão ainda. Use “Adicionar cartão” em qualquer coluna.
         </p>
       ) : null}
       <div className="-mx-6 flex min-h-0 flex-1 gap-3 overflow-x-auto px-6 pb-4">
@@ -86,11 +88,18 @@ async function Board({ params }: Pick<PageProps<"/projects/[key]">, "params">) {
                 <ul className="grid gap-2">
                   {column.tasks.map((task) => (
                     <li key={task.id}>
-                      <TaskCard task={task} projectKey={project.key} today={today} />
+                      <Link
+                        href={`/projects/${project.key}/tasks/${task.number}`}
+                        scroll={false}
+                        className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        <TaskCard task={task} projectKey={project.key} today={today} />
+                      </Link>
                     </li>
                   ))}
                 </ul>
               )}
+              <AddCardForm projectId={project.id} columnId={column.id} columnName={column.name} />
             </li>
           ))}
         </ol>

@@ -37,7 +37,11 @@ export function toFormState(error: unknown): FormState {
       return { message: "Conflito com outro registro." };
     }
     case "version_conflict":
-      return { message: "Isso foi alterado em outro lugar. Recarregue a página e tente de novo." };
+      return {
+        conflict: true,
+        message:
+          "Isso foi alterado em outro lugar. Recarregamos a versão atual; confira e tente de novo.",
+      };
     case "not_found":
       return { message: "Não encontrado. Talvez tenha sido excluído." };
     case "forbidden":
