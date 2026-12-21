@@ -94,3 +94,27 @@ export type UpdateChecklistItemInput = z.input<typeof updateChecklistItemInput>;
 
 export const reorderChecklistInput = z.object({ itemIds: z.array(z.uuid()).min(1) }).strict();
 export type ReorderChecklistInput = z.input<typeof reorderChecklistInput>;
+
+/** Card lists (API `GET /tasks`, PRD 5.6), newest first, `cursor` from the previous page. */
+export const listTasksInput = z
+  .object({
+    /** Project id, key or old key. */
+    project: z.string().trim().min(1).optional(),
+    /** Only Inbox cards. */
+    inbox: z.boolean().optional(),
+    status: status.optional(),
+    priority: priority.optional(),
+    /** Label name, case-insensitively. */
+    label: labelName.optional(),
+    /** Words, as in search (title, description, comments; accents ignored). */
+    q: z.string().trim().max(200).optional(),
+    /** Due on or before this date (`YYYY-MM-DD`). */
+    dueBefore: z.iso.date("Data inválida").optional(),
+    blocked: z.boolean().optional(),
+    /** Archived cards: left out by default. */
+    archived: z.enum(["include", "exclude", "only"]).default("exclude"),
+    limit: z.int().min(1).max(200).default(50),
+    cursor: z.string().max(200).optional(),
+  })
+  .strict();
+export type ListTasksInput = z.input<typeof listTasksInput>;

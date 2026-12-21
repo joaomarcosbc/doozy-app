@@ -1,0 +1,250 @@
+import { z } from "zod";
+
+import { ACTOR_TYPES, TASK_PRIORITIES, TASK_STATUSES, TOKEN_SCOPES } from "@/lib/domain";
+
+// Response shapes of /api/v1 (PRD 5.6), in snake_case. The OpenAPI document is generated from
+// these, and the API tests parse every response with them, so the two can't drift apart.
+
+const id = z.uuid();
+const stamp = z.iso.datetime({ offset: true });
+const status = z.enum(TASK_STATUSES);
+const priority = z.enum(TASK_PRIORITIES);
+const statusCounts = z.object(Object.fromEntries(TASK_STATUSES.map((s) => [s, z.int()]))).strict();
+export const actor = z
+  .object({ type: z.enum(ACTOR_TYPES), id: z.string(), name: z.string() })
+  .strict()
+  .meta({ id: "Actor" });
+
+export const errorResponse = z
+  .object({
+    error: z
+      .object({
+        code: z.string().meta({
+          description:
+            "not_found, validation_failed, version_conflict, conflict, forbidden, unauthorized, rate_limited, internal_error",
+        }),
+        message: z.string(),
+        details: z.record(z.string(), z.unknown()),
+      })
+      .strict(),
+  })
+  .strict()
+  .meta({ id: "Error" });
+
+export const meResponse = z
+  .object({
+    type: z.enum(ACTOR_TYPES),
+    id: z.string(),
+    name: z.string(),
+    scope: z.enum(TOKEN_SCOPES).nullable(),
+  })
+  .strict()
+  .meta({ id: "Me" });
+
+export const columnResponse = z
+  .object({
+    id,
+    project_id: id,
+    name: z.string(),
+    status,
+    position: z.int(),
+    version: z.int(),
+    created_at: stamp,
+    updated_at: stamp,
+  })
+  .strict()
+  .meta({ id: "Column" });
+
+const projectFields = {
+  id,
+  key: z.string(),
+  name: z.string(),
+  color: z.string().nullable(),
+  icon: z.string().nullable(),
+  description: z.string().nullable(),
+  archived_at: stamp.nullable(),
+  version: z.int(),
+  created_at: stamp,
+  updated_at: stamp,
+};
+
+export const projectResponse = z
+  .object({ ...projectFields, columns: z.array(columnResponse) })
+  .strict()
+  .meta({ id: "Project" });
+
+export const projectSummaryResponse = z
+  .object({ ...projectFields, counts: statusCounts, last_activity_at: stamp.nullable() })
+  .strict()
+  .meta({ id: "ProjectSummary" });
+
+const projectRef = z.object({ id, key: z.string(), name: z.string() }).strict();
+
+export const checklistItemResponse = z
+  .object({
+    id,
+    task_id: id,
+    text: z.string(),
+    done: z.boolean(),
+    position: z.int(),
+    version: z.int(),
+    created_at: stamp,
+    updated_at: stamp,
+  })
+  .strict()
+  .meta({ id: "ChecklistItem" });
+
+const taskFields = {
+  id,
+  ref: z.string().meta({ description: "KEY-N, or INBOX-N while in the Inbox" }),
+  url: z.url().meta({ description: "The card in the app" }),
+  project: projectRef.nullable(),
+  number: z.int().nullable(),
+  inbox_number: z.int().nullable(),
+  title: z.string(),
+  description_md: z.string(),
+  status,
+  column_id: id.nullable(),
+  priority,
+  due_date: z.iso.date().nullable(),
+  blocked: z.boolean(),
+  blocked_reason: z.string().nullable(),
+  labels: z.array(z.string()),
+  archived_at: stamp.nullable(),
+  completed_at: stamp.nullable(),
+  version: z.int(),
+  created_at: stamp,
+  updated_at: stamp,
+};
+
+export const taskResponse = z.object(taskFields).strict().meta({ id: "Task" });
+
+export const taskDetailResponse = z
+  .object({
+    ...taskFields,
+    column: z.object({ id, name: z.string() }).strict().nullable(),
+    checklist: z.array(checklistItemResponse),
+  })
+  .strict()
+  .meta({ id: "TaskDetail" });
+
+export const commentResponse = z
+  .object({
+    id,
+    task_id: id,
+    body_md: z.string(),
+    author: actor,
+    version: z.int(),
+    created_at: stamp,
+    edited_at: stamp.nullable(),
+  })
+  .strict()
+  .meta({ id: "Comment" });
+
+export const activityResponse = z
+  .object({
+    id,
+    action: z.string().meta({ description: "task.updated, comment.added, column.created…" }),
+    entity_type: z.string(),
+    entity_id: z.string().nullable(),
+    actor,
+    diff: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .meta({ description: "{ field: { from, to } } for changes; a snapshot for creations" }),
+    created_at: stamp,
+    task: z
+      .object({ ref: z.string(), url: z.url().nullable(), title: z.string() })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: "Activity" });
+
+export const labelResponse = z
+  .object({
+    id,
+    project_id: id,
+    project_key: z.string(),
+    name: z.string(),
+    color: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: "Label" });
+
+export const searchResultResponse = z
+  .object({
+    id,
+    ref: z.string(),
+    url: z.url(),
+    title: z.string(),
+    status,
+    priority,
+    project: z.object({ key: z.string(), name: z.string() }).strict().nullable(),
+    archived: z.boolean(),
+    labels: z.array(z.string()),
+    snippet: z.string().nullable().meta({
+      description: "Around the match in the description or a comment; matches between ⟦ ⟧",
+    }),
+    exact: z.boolean().meta({ description: "Found by its KEY-N / INBOX-N" }),
+  })
+  .strict()
+  .meta({ id: "SearchResult" });
+
+const todayReason = z.enum(["in_progress", "blocked", "overdue", "due_soon", "inbox"]);
+const todayCounts = z
+  .object(Object.fromEntries(todayReason.options.map((r) => [r, z.int()])))
+  .strict();
+
+export const todayResponse = z
+  .object({
+    today: z.iso.date().meta({ description: "The date in America/Sao_Paulo" }),
+    counts: todayCounts,
+    groups: z.array(
+      z
+        .object({
+          project: z
+            .object({
+              id,
+              key: z.string(),
+              name: z.string(),
+              icon: z.string().nullable(),
+              color: z.string().nullable(),
+            })
+            .strict()
+            .nullable()
+            .meta({ description: "null = the Inbox" }),
+          counts: todayCounts,
+          items: z.array(
+            z
+              .object({
+                id,
+                ref: z.string(),
+                url: z.url(),
+                title: z.string(),
+                status,
+                priority,
+                due_date: z.iso.date().nullable(),
+                blocked: z.boolean(),
+                blocked_reason: z.string().nullable(),
+                reasons: z.array(todayReason),
+              })
+              .strict(),
+          ),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: "Today" });
+
+/** `{ data: [...] }`, plus `next_cursor` for paginated lists (null on the last page). */
+export function listOf<T extends z.ZodType>(item: T, paginated = false) {
+  return z
+    .object(
+      paginated
+        ? { data: z.array(item), next_cursor: z.string().nullable() }
+        : { data: z.array(item) },
+    )
+    .strict();
+}

@@ -45,6 +45,28 @@ function toTsQuery(q: string): string | null {
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
+const SEARCH_VECTOR = sql`"tasks"."search_vector"`;
+
+/**
+ * The text condition for `q`: full text over title, description and comments, or the title as a
+ * substring (accents and case ignored) — a safety net for words the stemmer splits differently
+ * and for stopwords. A `q` with no words at all ("%", "--") matches by title substring only.
+ */
+function textQuery(q: string, tsquery: string | null = toTsQuery(q)) {
+  const query = tsquery ? sql`to_tsquery('doozy_pt', ${tsquery})` : null;
+  const titleLike = q
+    ? sql`unaccent(lower(${tasks.title})) like unaccent(lower(${`%${likeEscape(q)}%`}))`
+    : null;
+  if (!query) return { query, match: titleLike };
+  const commentMatch = sql`exists (select 1 from comments c where c.task_id = ${tasks.id} and c.search_vector @@ ${query})`;
+  return { query, match: sql`(${SEARCH_VECTOR} @@ ${query} or ${commentMatch} or ${titleLike})` };
+}
+
+/** Cards matching `q` the way search does (for filtered lists, e.g. the API's `tasks?q=`). */
+export function taskTextMatch(q: string): SQL | null {
+  return q.trim() ? textQuery(q.trim()).match : null;
+}
+
 /**
  * Global search (RF-13): Portuguese full text over title, description and comments ("migracao"
  * finds "Migração"), plus the exact card for a `KEY-N`/`INBOX-N` (any case, old keys too).
@@ -83,20 +105,8 @@ export async function searchTasks(
   const tsquery = toTsQuery(data.q);
   if (!data.q && filters.length === 0) return [];
 
-  const query = tsquery ? sql`to_tsquery('doozy_pt', ${tsquery})` : null;
-  const vector = sql`"tasks"."search_vector"`;
-  const commentMatch = query
-    ? sql`exists (select 1 from comments c where c.task_id = ${tasks.id} and c.search_vector @@ ${query})`
-    : null;
-  // A safety net for words the stemmer splits differently (and stopwords): the title, accents
-  // and case ignored, as a substring.
-  const titleLike = data.q
-    ? sql`unaccent(lower(${tasks.title})) like unaccent(lower(${`%${likeEscape(data.q)}%`}))`
-    : null;
-  // No words at all ("%", "--"): only the title substring.
-  const textMatch = query
-    ? sql`(${vector} @@ ${query} or ${commentMatch} or ${titleLike})`
-    : titleLike;
+  const { query, match: textMatch } = textQuery(data.q, tsquery);
+  const vector = SEARCH_VECTOR;
 
   const where = and(
     ...filters,
