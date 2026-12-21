@@ -60,7 +60,7 @@ export function Shortcuts() {
     <>
       <Button variant="ghost" size="sm" aria-keyshortcuts="/" onClick={() => setSearching(true)}>
         <Search aria-hidden />
-        Buscar
+        <span className="sr-only sm:not-sr-only">Buscar</span>
         <kbd className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
           /
         </kbd>
@@ -68,6 +68,7 @@ export function Shortcuts() {
       <Button
         variant="ghost"
         size="icon-sm"
+        className="hidden sm:inline-flex"
         aria-label="Atalhos de teclado"
         aria-keyshortcuts="?"
         title="Atalhos (?)"

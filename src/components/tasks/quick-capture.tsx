@@ -87,7 +87,7 @@ export function QuickCapture({ projects }: { projects: CaptureProject[] }) {
     <>
       <Button variant="ghost" size="sm" aria-keyshortcuts="c" onClick={start}>
         <Plus aria-hidden />
-        Capturar
+        <span className="sr-only sm:not-sr-only">Capturar</span>
         <kbd className="ml-1 hidden rounded border px-1 font-mono text-[10px] text-muted-foreground sm:inline">
           c
         </kbd>

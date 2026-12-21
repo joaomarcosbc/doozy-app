@@ -28,6 +28,14 @@ const nextConfig: NextConfig = {
           authProductionURL: process.env.AUTH_PRODUCTION_URL,
         }),
       },
+      {
+        // The service worker is always fetched fresh, so a new version takes over on the next visit.
+        source: "/sw.js",
+        headers: [
+          { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+          { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        ],
+      },
     ];
   },
 };

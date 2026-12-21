@@ -5,6 +5,10 @@ import { expect, test, uniqueKey } from "./fixtures/auth";
 
 /** axe on a screen: no serious or critical violations (WCAG 2.1 A/AA rules). */
 async function audit(page: Page, label: string) {
+  // Mid-animation (a dialog fading in), colours are translucent and contrast reads low.
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running"),
+  );
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();

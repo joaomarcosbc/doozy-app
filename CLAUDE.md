@@ -242,6 +242,23 @@ Rules:
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).
 
+## PWA
+
+- Installable (T2.11): `src/app/manifest.ts`, icons in `public/icons/` (regenerate with
+  `node scripts/generate-icons.mts`), service worker `public/sw.js`, registered by `ServiceWorker`
+  (`src/components/layout/pwa.tsx`).
+- The service worker caches only `/offline.html` and the icons. **Never cache pages or API responses**:
+  they carry João's data. Navigations go to the network; when that fails, the offline page is shown.
+  Bump `CACHE` in `sw.js` when the shell changes.
+- No offline data mode: actions fail without a network, as before, and `OfflineBanner` (browser
+  `online`/`offline` events) says so. `experimental.useOffline` was tried and dropped: it queues Server
+  Actions silently, so a move looked saved while nothing was.
+- `src/proxy.ts` lets root-level static files (`*.js`, `*.html`, `*.webmanifest`…) and `/icons/*` through
+  without a session; anything new the PWA needs before sign-in must match there.
+- Screens João uses on the phone (Hoje, Inbox, quick capture, card panel) must work at 375 px: header labels
+  collapse to icons below `sm`, and grids that hold truncated text need `grid-cols-[minmax(0,1fr)]`.
+  `tests/e2e/pwa.spec.ts` checks it.
+
 ## Conventions
 
 - **One service layer.** Business rules only in `src/server/services/`. Server Actions, `/api/v1` routes and
