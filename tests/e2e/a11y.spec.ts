@@ -41,20 +41,25 @@ for (const theme of ["light", "dark"] as const) {
     test.setTimeout(120_000); // nine screens, axe on each
     await page.emulateMedia({ colorScheme: theme });
     const key = await setup(page);
-    const screens = [
-      "/today",
-      "/inbox",
-      "/projects",
-      `/projects/${key}`,
-      `/projects/${key}/tasks/1`,
-      `/projects/${key}/activity`,
-      "/search?q=exemplo",
-      "/settings/tokens",
-      "/docs/api",
+    // Each screen with something only its loaded content has, so axe never audits a skeleton.
+    const screens: Array<[string, (p: Page) => ReturnType<Page["getByRole"]>]> = [
+      ["/today", (p) => p.getByRole("region", { name: new RegExp(`Acessível ${key}`) })],
+      ["/inbox", (p) => p.getByRole("heading", { name: "Inbox", level: 1 })],
+      ["/projects", (p) => p.getByRole("link", { name: new RegExp(`Acessível ${key}`) }).first()],
+      [`/projects/${key}`, (p) => p.getByRole("article", { name: /Cartão de exemplo$/ })],
+      [
+        `/projects/${key}/tasks/1`,
+        (p) => p.getByRole("complementary").getByRole("heading", { name: "Cartão de exemplo" }),
+      ],
+      [`/projects/${key}/activity`, (p) => p.getByText(`criou ${key}-1`).first()],
+      ["/search?q=exemplo", (p) => p.getByRole("link", { name: /Cartão de exemplo/ }).first()],
+      ["/settings/tokens", (p) => p.getByRole("heading", { name: "Tokens", level: 1 })],
+      ["/docs/api", (p) => p.getByRole("heading", { name: "API", level: 1 })],
     ];
-    for (const path of screens) {
+    for (const [path, loaded] of screens) {
       await page.goto(path);
-      await expect(page.locator("main").first()).toBeVisible();
+      await expect(loaded(page)).toBeVisible();
+      await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
       await audit(page, `${path} (${theme})`);
     }
     // Open dialogs too: quick capture, search, shortcuts.
