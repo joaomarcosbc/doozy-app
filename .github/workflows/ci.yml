@@ -69,6 +69,8 @@ jobs:
       BETTER_AUTH_URL: http://localhost:3100
       GITHUB_CLIENT_ID: ci-client-id
       GITHUB_CLIENT_SECRET: ci-client-secret
+      GITHUB_APP_WEBHOOK_SECRET: ci-webhook-secret
+      GITHUB_APP_SLUG: doozy-ci
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

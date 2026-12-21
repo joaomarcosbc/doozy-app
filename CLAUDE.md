@@ -226,6 +226,22 @@ Rules:
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
 
+## GitHub App
+
+- One App for Doozy (ADR-0003), set up per `docs/github-app.md`. Env: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`,
+  `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_WEBHOOK_SECRET`, read only in `src/server/github/config.ts`. All
+  optional: without them webhooks answer 503 and `/settings/github` explains what's missing.
+- `POST /api/github/webhook` (`src/server/github/webhook.ts`) verifies the signature on the raw body first,
+  then calls `receiveGitHubWebhook` (`src/server/services/github.ts`) as the `github` actor. The delivery
+  row (`github_deliveries`, by `X-GitHub-Delivery`) commits with the effects: a processed delivery is
+  skipped, a failed one runs again on retry. Add an event's handler to `HANDLERS` there; handlers run
+  inside that transaction and must not call GitHub (do that before, or in a later step).
+- GitHub API calls go through `GitHubAppClient` (`src/server/github/client.ts`), so tests pass a stub.
+  Never call the GitHub API while rendering a page (T2.9).
+- Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
+  goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
+  skips unless you set it).
+
 ## Conventions
 
 - **One service layer.** Business rules only in `src/server/services/`. Server Actions, `/api/v1` routes and

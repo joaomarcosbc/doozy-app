@@ -38,7 +38,7 @@ async function setup(page: Page) {
 
 for (const theme of ["light", "dark"] as const) {
   test(`main screens have no serious axe violations (${theme})`, async ({ page }) => {
-    test.setTimeout(120_000); // nine screens, axe on each
+    test.setTimeout(120_000); // ten screens, axe on each
     await page.emulateMedia({ colorScheme: theme });
     const key = await setup(page);
     // Each screen with something only its loaded content has, so axe never audits a skeleton.
@@ -54,6 +54,10 @@ for (const theme of ["light", "dark"] as const) {
       [`/projects/${key}/activity`, (p) => p.getByText(`criou ${key}-1`).first()],
       ["/search?q=exemplo", (p) => p.getByRole("link", { name: /Cartão de exemplo/ }).first()],
       ["/settings/tokens", (p) => p.getByRole("heading", { name: "Tokens", level: 1 })],
+      [
+        "/settings/github",
+        (p) => p.getByText(/não está configurada neste servidor|Repositórios acessíveis/).first(),
+      ],
       ["/docs/api", (p) => p.getByRole("heading", { name: "API", level: 1 })],
     ];
     for (const [path, loaded] of screens) {

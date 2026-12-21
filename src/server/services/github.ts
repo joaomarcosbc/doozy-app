@@ -1,0 +1,265 @@
+import { asc, eq, lt, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import type { Tx } from "@/server/db/client";
+import { githubDeliveries, githubInstallations, type GitHubRepo } from "@/server/db/schema";
+
+import { withTransaction, type ServiceContext, type TxContext } from "./context";
+import { parseInput } from "./validation";
+
+/**
+ * GitHub App (T2.1, ADR-0003). Webhook deliveries are processed once each (`X-GitHub-Delivery`),
+ * in one transaction with their effects; installations and their repositories are kept in
+ * `github_installations`. The handlers for `push`, `pull_request` and checks come with T2.4/T2.8;
+ * until then those deliveries are only recorded.
+ */
+
+/** Deliveries are kept this long for de-duplication (GitHub redelivers within days, not weeks). */
+const DELIVERY_RETENTION = "30 days";
+
+export type InstallationSnapshot = {
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  repositorySelection: string;
+  suspendedAt: Date | null;
+  repos: GitHubRepo[];
+};
+
+const webhookInput = z.object({
+  deliveryId: z.string().min(1).max(200),
+  event: z.string().min(1).max(100),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type WebhookInput = z.input<typeof webhookInput>;
+
+const repoPayload = z.object({
+  id: z.number(),
+  full_name: z.string(),
+  private: z.boolean().optional(),
+});
+
+const installationPayload = z.object({
+  id: z.number(),
+  account: z.object({ login: z.string(), type: z.string().optional() }).nullable(),
+  repository_selection: z.string(),
+  suspended_at: z.string().nullable().optional(),
+});
+
+const installationEvent = z.object({
+  action: z.string(),
+  installation: installationPayload,
+  repositories: z.array(repoPayload).optional(),
+});
+
+const installationRepositoriesEvent = z.object({
+  action: z.string(),
+  installation: installationPayload,
+  repository_selection: z.string().optional(),
+  repositories_added: z.array(repoPayload).default([]),
+  repositories_removed: z.array(repoPayload).default([]),
+});
+
+type Handler = (ctx: TxContext, payload: Record<string, unknown>) => Promise<string>;
+
+/** What each event does. Events missing here are recorded and acknowledged. */
+const HANDLERS: Partial<Record<string, Handler>> = {
+  installation: onInstallation,
+  installation_repositories: onInstallationRepositories,
+};
+
+export type WebhookResult = { duplicate: boolean; handled: string };
+
+/**
+ * Processes one webhook delivery. The delivery row and its effects commit together, so a delivery
+ * received twice (a retry, a redelivery) is handled once, and one that failed is handled again
+ * when GitHub retries it. A concurrent duplicate waits on the first one's row and then skips.
+ * The signature is checked by the route before this is called.
+ */
+export async function receiveGitHubWebhook(
+  svc: ServiceContext,
+  input: WebhookInput,
+): Promise<WebhookResult> {
+  const { deliveryId, event, payload } = parseInput(webhookInput, input);
+  return withTransaction(svc, async (ctx) => {
+    const action = typeof payload.action === "string" ? payload.action : null;
+    const installation = payload.installation as { id?: unknown } | undefined;
+    const inserted = await ctx.tx
+      .insert(githubDeliveries)
+      .values({
+        deliveryId,
+        event,
+        action,
+        installationId: typeof installation?.id === "number" ? installation.id : null,
+      })
+      .onConflictDoNothing()
+      .returning({ deliveryId: githubDeliveries.deliveryId });
+    if (inserted.length === 0) return { duplicate: true, handled: "duplicate" };
+
+    await ctx.tx
+      .delete(githubDeliveries)
+      .where(lt(githubDeliveries.receivedAt, sql`now() - ${DELIVERY_RETENTION}::interval`));
+
+    const handler = HANDLERS[event];
+    const handled = handler ? await handler(ctx, payload) : "recorded";
+    return { duplicate: false, handled };
+  });
+}
+
+/** The installations the App knows about, oldest first. */
+export async function listGitHubInstallations(svc: ServiceContext) {
+  return svc.db.select().from(githubInstallations).orderBy(asc(githubInstallations.createdAt));
+}
+
+/**
+ * Replaces the stored installations with what the GitHub API reports (after installing, or when
+ * a webhook was missed). Installations no longer reported are removed.
+ */
+export async function syncGitHubInstallations(
+  svc: ServiceContext,
+  snapshots: InstallationSnapshot[],
+): Promise<{ installations: number; repos: number }> {
+  return withTransaction(svc, async (ctx) => {
+    const seen = new Set(snapshots.map((s) => s.installationId));
+    const stored = await ctx.tx
+      .select({ installationId: githubInstallations.installationId })
+      .from(githubInstallations)
+      .for("update");
+    for (const row of stored) {
+      if (!seen.has(row.installationId)) await removeInstallation(ctx, row.installationId);
+    }
+    for (const snapshot of snapshots) await upsertInstallation(ctx, snapshot);
+    await ctx.record({
+      action: "github.installations.synced",
+      entityType: "github_installation",
+      diff: {
+        installations: snapshots.length,
+        repos: snapshots.reduce((n, s) => n + s.repos.length, 0),
+      },
+    });
+    return {
+      installations: snapshots.length,
+      repos: snapshots.reduce((n, s) => n + s.repos.length, 0),
+    };
+  });
+}
+
+// --- handlers ---------------------------------------------------------------------------------
+
+async function onInstallation(ctx: TxContext, payload: Record<string, unknown>) {
+  const event = parseInput(installationEvent, payload);
+  const id = event.installation.id;
+  if (event.action === "deleted") {
+    await removeInstallation(ctx, id);
+    return "installation.deleted";
+  }
+  const current = await findInstallation(ctx.tx, id);
+  const repos = event.repositories ? event.repositories.map(toRepo) : (current?.repos ?? []);
+  await upsertInstallation(ctx, {
+    ...fromPayload(event.installation),
+    // `suspend` comes with suspended_at set, `unsuspend` with null.
+    repos,
+  });
+  return `installation.${event.action}`;
+}
+
+async function onInstallationRepositories(ctx: TxContext, payload: Record<string, unknown>) {
+  const event = parseInput(installationRepositoriesEvent, payload);
+  const current = await findInstallation(ctx.tx, event.installation.id);
+  const removed = new Set(event.repositories_removed.map((r) => r.id));
+  const byId = new Map<number, GitHubRepo>();
+  for (const repo of current?.repos ?? []) if (!removed.has(repo.id)) byId.set(repo.id, repo);
+  for (const repo of event.repositories_added)
+    byId.set(repo.id, { ...byId.get(repo.id), ...toRepo(repo) });
+  await upsertInstallation(ctx, {
+    ...fromPayload(event.installation),
+    repositorySelection: event.repository_selection ?? event.installation.repository_selection,
+    repos: [...byId.values()],
+  });
+  return `installation_repositories.${event.action}`;
+}
+
+// --- storage ----------------------------------------------------------------------------------
+
+async function findInstallation(tx: Tx, installationId: number) {
+  const [row] = await tx
+    .select()
+    .from(githubInstallations)
+    .where(eq(githubInstallations.installationId, installationId))
+    .for("update");
+  return row;
+}
+
+async function upsertInstallation(ctx: TxContext, snapshot: InstallationSnapshot) {
+  const repos = [...snapshot.repos].sort((a, b) => a.fullName.localeCompare(b.fullName));
+  const before = await findInstallation(ctx.tx, snapshot.installationId);
+  const values = {
+    accountLogin: snapshot.accountLogin,
+    accountType: snapshot.accountType,
+    repositorySelection: snapshot.repositorySelection,
+    suspendedAt: snapshot.suspendedAt,
+    repos,
+  };
+  if (!before) {
+    await ctx.tx
+      .insert(githubInstallations)
+      .values({ installationId: snapshot.installationId, ...values });
+    await ctx.record({
+      action: "github.installation.created",
+      entityType: "github_installation",
+      entityId: String(snapshot.installationId),
+      diff: { account: snapshot.accountLogin, repos: repos.map((r) => r.fullName) },
+    });
+    return;
+  }
+  const beforeNames = before.repos.map((r) => r.fullName);
+  const afterNames = repos.map((r) => r.fullName);
+  const changed =
+    before.accountLogin !== values.accountLogin ||
+    before.repositorySelection !== values.repositorySelection ||
+    (before.suspendedAt?.getTime() ?? null) !== (values.suspendedAt?.getTime() ?? null) ||
+    JSON.stringify(before.repos) !== JSON.stringify(repos);
+  if (!changed) return;
+  await ctx.tx
+    .update(githubInstallations)
+    .set(values)
+    .where(eq(githubInstallations.installationId, snapshot.installationId));
+  await ctx.record({
+    action: "github.installation.updated",
+    entityType: "github_installation",
+    entityId: String(snapshot.installationId),
+    diff: {
+      added: afterNames.filter((n) => !beforeNames.includes(n)),
+      removed: beforeNames.filter((n) => !afterNames.includes(n)),
+      suspended: values.suspendedAt !== null,
+    },
+  });
+}
+
+async function removeInstallation(ctx: TxContext, installationId: number) {
+  const deleted = await ctx.tx
+    .delete(githubInstallations)
+    .where(eq(githubInstallations.installationId, installationId))
+    .returning({ accountLogin: githubInstallations.accountLogin });
+  if (deleted.length === 0) return;
+  await ctx.record({
+    action: "github.installation.deleted",
+    entityType: "github_installation",
+    entityId: String(installationId),
+    diff: { account: deleted[0].accountLogin },
+  });
+}
+
+function fromPayload(i: z.output<typeof installationPayload>): Omit<InstallationSnapshot, "repos"> {
+  return {
+    installationId: i.id,
+    accountLogin: i.account?.login ?? "",
+    accountType: i.account?.type ?? "User",
+    repositorySelection: i.repository_selection,
+    suspendedAt: i.suspended_at ? new Date(i.suspended_at) : null,
+  };
+}
+
+function toRepo(r: z.output<typeof repoPayload>): GitHubRepo {
+  return { id: r.id, fullName: r.full_name, private: r.private ?? true };
+}

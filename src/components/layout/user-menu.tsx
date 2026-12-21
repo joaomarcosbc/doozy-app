@@ -1,4 +1,4 @@
-import { KeyRound, LogOut } from "lucide-react";
+import { GitBranch, KeyRound, LogOut } from "lucide-react";
 import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -15,6 +15,10 @@ export async function UserMenu() {
         <img src={user.avatarUrl} alt="" className="size-6 rounded-full" />
       ) : null}
       <span className="hidden text-sm sm:inline">{user.name}</span>
+      <Link href="/settings/github" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+        <GitBranch aria-hidden />
+        GitHub
+      </Link>
       <Link href="/settings/tokens" className={buttonVariants({ variant: "ghost", size: "sm" })}>
         <KeyRound aria-hidden />
         Tokens
