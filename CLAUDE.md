@@ -1,0 +1,113 @@
+@AGENTS.md
+
+# CLAUDE.md — Doozy app
+
+How to build Doozy. **What** to build and **why** live in the brain, at `~/dev/doozy/brain` (private).
+**The brain wins**: if this file disagrees with the brain, the brain is right. Fix this file.
+
+Before any task, read, in this order:
+
+1. `~/dev/doozy/brain/AGENTS.md`
+2. `~/dev/doozy/brain/arquitetura/project-context.md` (critical rules)
+3. `~/dev/doozy/brain/produto/PRD-Doozy.md`
+4. The task in `~/dev/doozy/brain/produto/Plano-Implementacao.md`
+5. `~/dev/doozy/brain/arquitetura/adr/` and `~/dev/doozy/brain/decisoes.md`
+
+Always reference the brain by absolute path (`~/dev/doozy/brain`). Worktrees live elsewhere, so `../brain` breaks.
+
+## This repo is public
+
+`joaomarcosbc/doozy-app` is **public**. Never commit `.env*` (only `.env.example`, without values), tokens,
+secrets, or anything from other projects' brains, not even in fixtures, tests or snapshots.
+Test fixtures are synthetic (`tests/fixtures/`). Tests that read real brains under `~/dev/*/brain` skip
+themselves when the folder doesn't exist (CI).
+
+## Commands
+
+Node 24 (`.nvmrc`, run `nvm use`), pnpm (version pinned in `packageManager`).
+
+| Command                                       | What it does                                                                                         |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                    | Dev server on http://localhost:3000                                                                  |
+| `pnpm build` / `pnpm start`                   | Production build / serve it                                                                          |
+| `pnpm lint`                                   | ESLint (`eslint-config-next` + Prettier compat)                                                      |
+| `pnpm format` / `pnpm format:check`           | Prettier (with the Tailwind class sorter)                                                            |
+| `pnpm typecheck`                              | `next typegen && tsc --noEmit` (route types need `typegen` first)                                    |
+| `pnpm test`                                   | Vitest, all projects (unit; integration from T0.2)                                                   |
+| `pnpm test:watch`                             | Vitest in watch mode                                                                                 |
+| `pnpm test:e2e`                               | Playwright. Locally against `next dev` on port 3100; with `CI=1`, against `next build && next start` |
+| `pnpm db:generate` / `db:migrate` / `db:seed` | Drizzle migrations and seed (from T0.2)                                                              |
+
+First E2E run on a machine: `pnpm exec playwright install chromium`.
+
+CI (`.github/workflows/ci.yml`) runs lint, format check, typecheck, unit tests and E2E on every PR.
+
+## Versions
+
+Next.js 16.5 (App Router, Turbopack, **Cache Components on**), React 19.3, TypeScript strict, Tailwind 4,
+shadcn/ui (`base-nova` style, on Base UI, not Radix), Vitest 5, Playwright 1.66. Exact versions: `package.json`.
+
+**Do not code Next.js from memory.** Read `node_modules/next/dist/docs/` for the installed version first
+(see `AGENTS.md`). Same for every other library: read the README/docs in the installed package.
+
+## Layout
+
+```
+src/
+  app/
+    (auth)/login/          GitHub login
+    (app)/                 Authenticated screens: hoje, inbox, projects/[key], settings
+    api/v1/                REST API
+    api/mcp/               MCP server
+    api/github/webhook/    Webhooks (phase 2)
+  server/
+    db/                    Drizzle schema, client
+    services/              Business rules (the only layer that touches the DB)
+    auth/                  Session, agent tokens, Actor
+    brain/                 Plan, questions and decisions parsers (phase 2)
+    github/                GitHub App (phase 2)
+    ai/                    Anthropic client, context, suggestions (phase 3)
+  lib/                     Shared zod schemas, utilities (client-safe)
+  components/              UI (shadcn/ui in components/ui)
+packages/cli/              `doozy` CLI (phase 2)
+tests/                     unit/, integration/, e2e/, fixtures/ (synthetic only)
+drizzle/                   Generated SQL migrations
+```
+
+## Conventions
+
+- **One service layer.** Business rules only in `src/server/services/`. Server Actions, `/api/v1` routes and
+  MCP tools only parse input, call a service and format output. They never touch the DB.
+- Every service receives an `Actor` and writes `activity` in the same transaction as the change.
+- Status is fixed (`backlog`, `todo`, `in_progress`, `review`, `done`); columns are presentation only. No code
+  decides anything by a column's name. `blocked` is a flag, not a status.
+- Code, identifiers, tables, API and MCP in English. **UI text in PT-BR.**
+- Every task ships tests. Unit tests in `tests/unit/` (or next to the code as `*.test.ts`); component tests
+  opt into jsdom with `// @vitest-environment jsdom`.
+- Theme: the `dark` class on `<html>` is set by an inline script in `<head>` before first paint
+  (`src/lib/theme.ts`); components read it via `useSyncExternalStore` to avoid hydration mismatches.
+- Branch and PR per plan task, with the ID in the name (`t1.3-cards`). Cite the task ID in the PR title.
+- When a task is done, the brain gets `**Status:** FEITO dd/mm/aaaa` in the plan and a line in `decisoes.md`.
+
+## Glossary
+
+| PT-BR (UI)             | Code                   | Meaning                                                                          |
+| ---------------------- | ---------------------- | -------------------------------------------------------------------------------- |
+| Projeto                | `project`              | Something João works on, with a board; may have an app repo and a brain repo     |
+| Chave                  | `key`                  | Short uppercase project key (2–6 letters, e.g. `ABC`)                            |
+| Quadro                 | `board`                | A project's columns                                                              |
+| Coluna                 | `column`               | Visual stage, mapped to a fixed status                                           |
+| Status                 | `status`               | `backlog`, `todo`, `in_progress`, `review`, `done` (PRD 5.1)                     |
+| Bloqueado              | `blocked`              | Flag (with reason) valid in any status; not a status                             |
+| Cartão / tarefa        | `task`                 | Unit of work, cited as `KEY-N` (e.g. `ABC-42`); may come from a plan task `Tn.m` |
+| Épico                  | `epic`                 | A plan phase (`FASE 0`)                                                          |
+| Inbox                  | `inbox`                | Tasks without a project                                                          |
+| Hoje                   | `today`                | Cross-project view: in progress, blocked, due soon, inbox                        |
+| Histórico / atividade  | `activity`             | Who changed what, before → after                                                 |
+| Ator                   | `actor`                | Who did it: `user`, `agent`, `github`, `system`                                  |
+| Brain                  | `brain_repo`           | A project's knowledge repo (PRD, plan, ADRs, decisions, questions)               |
+| Repo do app            | `app_repo`             | A project's code repo                                                            |
+| Plano de implementação | `plan`                 | The brain's plan: phases and tasks with prompt and acceptance criteria           |
+| Critério de aceite     | `acceptance_criterion` | Verifiable condition for a task to be done                                       |
+| Agente                 | `agent`                | Automated client (Claude Code, Orca…) with its own token (`dz_…`)                |
+| Sugestão               | `suggestion`           | AI proposal João accepts or dismisses; never applied on its own                  |
