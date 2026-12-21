@@ -37,6 +37,9 @@ const cardLink = (page: Page, key: string, n: number) =>
 async function press(page: Page, key: string, announced: RegExp) {
   await page.keyboard.press(key);
   await expect(page.locator('[id^="DndLiveRegion"]')).toHaveText(announced);
+  // dnd-kit's keyboard sensor starts listening for arrows a tick after it announces the pick-up;
+  // a person never presses that fast, and an arrow pressed sooner is dropped.
+  await page.waitForTimeout(100);
 }
 
 /** Card numbers in a status's column, by rank (what a reload will show). */
