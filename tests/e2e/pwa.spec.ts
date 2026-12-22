@@ -1,4 +1,5 @@
 import { expect, test, uniqueKey } from "./fixtures/auth";
+import { withToken } from "./fixtures/tokens";
 
 test.describe("installable app", () => {
   test("manifest and icons are public and valid", async ({ request }) => {
@@ -115,5 +116,14 @@ test.describe("on a 375 px phone", () => {
     // Five columns and the "add column" form are far wider than the phone; only the board scrolls.
     await noSideScroll(page);
     expect(await page.evaluate(() => window.innerWidth)).toBe(375);
+  });
+
+  test("the tokens table scrolls inside itself, not the whole page", async ({ page }) => {
+    await withToken(async () => {
+      await page.goto("/settings/tokens");
+      await expect(page.getByRole("table")).toBeVisible();
+      await noSideScroll(page);
+      expect(await page.evaluate(() => window.innerWidth)).toBe(375);
+    });
   });
 });
