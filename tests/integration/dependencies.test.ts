@@ -249,6 +249,19 @@ describe("dependencies and the plan (T2.6 review)", () => {
     ]);
   });
 
+  it("a manual add during a plan import doesn't deadlock", async () => {
+    const { key } = await cards(0);
+    await importPlan(ctx(), key, { source: "upload", markdown: phasePlan(5) });
+    const extra = await createTask(ctx(), { project: key, title: "Avulso" });
+    for (let round = 0; round < 5; round++) {
+      const results = await Promise.allSettled([
+        importPlan(ctx(), key, { source: "upload", markdown: phasePlan(5 + (round % 2)) }),
+        addDependency(ctx(), `${key}-${1 + round}`, { dependsOn: extra.id }),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    }
+  });
+
   it("a card with an open dependency still moves (a warning, not a lock)", async () => {
     const { refs } = await cards(2);
     await addDependency(ctx(), refs[0], { dependsOn: refs[1] });

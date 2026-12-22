@@ -208,7 +208,8 @@ function PlanImportStatus({ project, last }: { project: Project; last: PlanImpor
               <ul className="mt-2 grid gap-1 pl-4 text-muted-foreground">
                 {last.warnings.map((w, i) => (
                   <li key={i} className="break-words">
-                    Linha {w.line}
+                    {/* Line 0: a warning about the whole plan (a dependency cycle), not one line. */}
+                    {w.line > 0 ? `Linha ${w.line}` : "Plano"}
                     {w.ref ? ` (${w.ref})` : ""}: {w.message}
                   </li>
                 ))}
