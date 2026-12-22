@@ -7,6 +7,7 @@ import { z } from "zod";
 import { formValues, type FormState } from "@/lib/form-state";
 import type { UpdateChecklistItemInput, UpdateTaskInput } from "@/lib/schemas/task";
 import { userServiceContext } from "@/server/auth/service-context";
+import { addDependency, removeDependency } from "@/server/services/dependencies";
 import { toFormState } from "@/server/http/form-errors";
 import {
   addChecklistItem,
@@ -207,4 +208,18 @@ export async function triageTasksAction(taskIds: string[], projectId: string): P
   return run(() =>
     triageTasks(svc, { tasks: z.array(id).parse(taskIds), project: id.parse(projectId) }),
   );
+}
+
+/** "Bloqueada por" (RF-25): the card waits on `dependsOn` (KEY-N). */
+export async function addDependencyAction(taskId: string, dependsOn: string): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() => addDependency(svc, id.parse(taskId), { dependsOn: String(dependsOn) }));
+}
+
+export async function removeDependencyAction(
+  taskId: string,
+  dependsOnId: string,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  return run(() => removeDependency(svc, id.parse(taskId), { dependsOn: id.parse(dependsOnId) }));
 }

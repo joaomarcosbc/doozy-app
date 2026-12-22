@@ -156,11 +156,33 @@ const taskFields = {
 
 export const taskResponse = z.object(taskFields).strict().meta({ id: "Task" });
 
+export const dependencyResponse = z
+  .object({
+    id,
+    ref: z.string().meta({ description: "KEY-N of the card it waits on" }),
+    title: z.string(),
+    status,
+    plan_ref: z.string().nullable(),
+    source: z.enum(["plan", "manual"]).meta({
+      description: "plan: follows the brain's plan (change it there); manual: added in Doozy",
+    }),
+  })
+  .strict()
+  .meta({ id: "Dependency" });
+
 export const taskDetailResponse = z
   .object({
     ...taskFields,
+    plan_ref: z
+      .string()
+      .nullable()
+      .meta({ description: "The plan task it comes from (T2.4), e.g. T2.6; null if manual" }),
     column: z.object({ id, name: z.string() }).strict().nullable(),
     checklist: z.array(checklistItemResponse),
+    dependencies: z.array(dependencyResponse).meta({
+      description:
+        "Cards it waits on (blocked by). An open one is a warning; the card still moves.",
+    }),
   })
   .strict()
   .meta({ id: "TaskDetail" });

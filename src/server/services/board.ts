@@ -1,7 +1,14 @@
-import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
+import { aliasedTable, and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import type { TaskPriority, TaskStatus } from "@/lib/domain";
-import { checklistItems, labels, taskLabels, tasks } from "@/server/db/schema";
+import {
+  checklistItems,
+  epics,
+  labels,
+  taskDependencies,
+  taskLabels,
+  tasks,
+} from "@/server/db/schema";
 
 import type { Database } from "@/server/db/client";
 
@@ -21,18 +28,26 @@ export type TaskCardSummary = {
   planRef: string | null;
   planDone: boolean | null;
   planRemoved: boolean;
+  /** The plan phase (epic) it belongs to, if any. */
+  epicId: string | null;
+  /** Dependencies not done yet (RF-25): a warning on the card, never a lock. */
+  openDependencies: number;
   labels: Array<{ id: string; name: string; color: string | null }>;
   checklist: { done: number; total: number };
 };
 
+export type BoardEpic = { id: string; planRef: string; title: string };
+
 export type Board = {
   project: Project;
   columns: Array<Column & { tasks: TaskCardSummary[] }>;
+  /** The plan's phases, in order, for the phase filter and lanes (T2.6). */
+  epics: BoardEpic[];
 };
 
 /**
  * A project's board: columns in order, each with its non-archived cards by rank (PRD 5.2).
- * Five queries whatever the size of the board, in one read-only snapshot, so a card can't point at
+ * Seven queries whatever the size of the board, in one read-only snapshot, so a card can't point at
  * a column the board didn't see.
  */
 export async function getBoard(svc: ServiceContext, projectRef: string): Promise<Board> {
@@ -58,6 +73,7 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
       planRef: tasks.planRef,
       planDone: tasks.planDone,
       planRemovedAt: tasks.planRemovedAt,
+      epicId: tasks.epicId,
     })
     .from(tasks)
     .where(and(eq(tasks.projectId, project.id), isNull(tasks.archivedAt)))
@@ -92,6 +108,29 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
           .where(inArray(checklistItems.taskId, ids))
           .groupBy(checklistItems.taskId);
 
+  const dep = aliasedTable(tasks, "dep");
+  const openRows =
+    ids.length === 0
+      ? []
+      : await svc.db
+          .select({ taskId: taskDependencies.taskId, open: count() })
+          .from(taskDependencies)
+          .innerJoin(dep, eq(dep.id, taskDependencies.dependsOnTaskId))
+          .where(
+            and(
+              inArray(taskDependencies.taskId, ids),
+              ne(dep.status, "done"),
+              isNull(dep.archivedAt),
+            ),
+          )
+          .groupBy(taskDependencies.taskId);
+  const epicRows = await svc.db
+    .select({ id: epics.id, planRef: epics.planRef, title: epics.title })
+    .from(epics)
+    .where(eq(epics.projectId, project.id))
+    .orderBy(asc(epics.position));
+
+  const openByTask = new Map(openRows.map((r) => [r.taskId, r.open]));
   const labelsByTask = new Map<string, TaskCardSummary["labels"]>();
   for (const { taskId, ...label } of labelRows) {
     const list = labelsByTask.get(taskId) ?? [];
@@ -107,6 +146,7 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
       ...row,
       number: number!,
       planRemoved: planRemovedAt !== null,
+      openDependencies: openByTask.get(row.id) ?? 0,
       labels: labelsByTask.get(row.id) ?? [],
       checklist: { done: checklist?.done ?? 0, total: checklist?.total ?? 0 },
     });
@@ -115,5 +155,6 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
   return {
     project,
     columns: columns.map((c) => ({ ...c, tasks: tasksByColumn.get(c.id) ?? [] })),
+    epics: epicRows,
   };
 }

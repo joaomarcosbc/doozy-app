@@ -34,6 +34,7 @@ import {
 } from "@/server/db/schema";
 
 import { firstColumnOf } from "./columns";
+import { dependenciesOf, type Dependency } from "./dependencies";
 import { withTransaction, type ServiceContext } from "./context";
 import { clipText, diffFields } from "./diff";
 import { conflict, notFound, validationFailed } from "./errors";
@@ -283,6 +284,8 @@ export type TaskDetail = Task & {
   column: { id: string; name: string } | null;
   labels: Array<{ id: string; name: string; color: string | null }>;
   checklist: ChecklistItem[];
+  /** The cards it waits on (RF-25), from the plan and by hand. */
+  dependencies: Dependency[];
 };
 
 /** A card with everything the detail panel and the API show. */
@@ -316,8 +319,10 @@ export async function getTask(svc: ServiceContext, ref: string): Promise<TaskDet
     .from(checklistItems)
     .where(eq(checklistItems.taskId, task.id))
     .orderBy(asc(checklistItems.position));
+  const dependencies = await dependenciesOf(svc.db, task.id);
   return {
     ...task,
+    dependencies,
     ref: formatTaskRef(task, projectRow?.key),
     project: projectRow ?? null,
     column: columnRow ?? null,

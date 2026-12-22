@@ -1,4 +1,4 @@
-import { Ban, CalendarDays, CheckSquare, GitCompareArrows } from "lucide-react";
+import { Ban, CalendarDays, CheckSquare, GitCompareArrows, Link2 } from "lucide-react";
 
 import { daysBetween, formatDate } from "@/lib/dates";
 import type { TaskPriority } from "@/lib/domain";
@@ -68,6 +68,7 @@ export function TaskCard({
       {task.blocked ||
       task.dueDate ||
       task.checklist.total > 0 ||
+      task.openDependencies > 0 ||
       divergence ||
       task.planRemoved ? (
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -78,6 +79,14 @@ export function TaskCard({
             </span>
           ) : null}
           {task.planRemoved ? <span className="italic">Removida do plano</span> : null}
+          {task.openDependencies > 0 ? (
+            <span className="inline-flex items-center gap-1 font-medium text-orange-700 dark:text-orange-300">
+              <Link2 aria-hidden className="size-3.5" />
+              {task.openDependencies === 1
+                ? "Depende de 1 aberta"
+                : `Depende de ${task.openDependencies} abertas`}
+            </span>
+          ) : null}
           {task.blocked ? (
             <span className="inline-flex items-center gap-1 font-medium text-destructive">
               <Ban aria-hidden className="size-3.5" />

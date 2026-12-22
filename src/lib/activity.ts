@@ -197,6 +197,16 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
     }
     case "task.plan_removed":
       return { summary: "marcou como removida do plano", changes: [] };
+    case "task.dependency_added":
+      return {
+        summary: `passou a depender de ${str(d.depends_on)} (${str(d.title)})`,
+        changes: [],
+      };
+    case "task.dependency_removed":
+      return {
+        summary: `deixou de depender de ${str(d.depends_on)} (${str(d.title)})`,
+        changes: [],
+      };
     case "plan.imported":
       return {
         summary: `importou o plano: ${importCounts({ created: num(d.created), updated: num(d.updated), removed: num(d.removed) })}`,

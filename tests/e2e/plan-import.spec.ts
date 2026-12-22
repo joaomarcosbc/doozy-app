@@ -110,8 +110,10 @@ test("a plan card shows the plan read-only and copies the agent prompt", async (
     await expect(section.getByText(/falta decidir P9/)).toBeVisible();
     await expect(section.getByText("Nota do plano.")).toBeVisible();
     await expect(section.getByText("Editar no brain")).toBeVisible();
-    const dep = section.getByRole("link", { name: /T0\.1 — Primeira tarefa/ });
+    const deps = panel.getByRole("region", { name: "Bloqueada por" });
+    const dep = deps.getByRole("link", { name: /T0\.1 — Primeira tarefa/ });
     await expect(dep).toHaveAttribute("href", `/projects/${key}/tasks/1`);
+    await expect(deps.getByText("do plano")).toBeVisible();
 
     // The brain owns the plan text: no way to edit the title or the plan content here.
     await expect(panel.getByRole("button", { name: "Editar título" })).toHaveCount(0);

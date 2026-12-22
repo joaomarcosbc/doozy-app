@@ -2,7 +2,7 @@
 
 import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 
 import {
@@ -14,6 +14,7 @@ import {
 import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { CopyPromptButton } from "@/components/tasks/copy-prompt-button";
+import { DependenciesEditor } from "@/components/tasks/dependencies-editor";
 import { Comments } from "@/components/tasks/comments";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
 import { LabelsEditor } from "@/components/tasks/labels-editor";
@@ -67,7 +68,11 @@ export function TaskPanel({
   projects?: CaptureProject[];
 }) {
   const router = useRouter();
-  const boardUrl = task.project ? `/projects/${task.project.key}` : "/inbox";
+  const params = useSearchParams();
+  // Back to the board as it was (a phase filter, lanes: T2.6).
+  const boardUrl = task.project
+    ? `/projects/${task.project.key}${params.size > 0 ? `?${params.toString()}` : ""}`
+    : "/inbox";
   const { pending, result, run } = useMutation();
   const heading = useRef<HTMLHeadingElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -243,6 +248,10 @@ export function TaskPanel({
         ) : null}
 
         {plan && task.planRef ? <PlanContent task={task} plan={plan} today={today} /> : null}
+
+        {task.project ? (
+          <DependenciesEditor taskId={task.id} dependencies={task.dependencies} />
+        ) : null}
 
         <DescriptionEditor
           value={task.descriptionMd}

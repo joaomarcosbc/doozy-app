@@ -18,6 +18,7 @@ import { withTransaction, type ServiceContext, type TxContext } from "./context"
 import { conflict, notFound, validationFailed } from "./errors";
 import { findProject } from "./projects";
 import { endRank, formatTaskRef, type Task } from "./tasks";
+import { lockDependencies, pathBetween, refsOf } from "./dependencies";
 import { parseInput } from "./validation";
 
 /**
@@ -104,6 +105,9 @@ export async function importPlan(
     // One import per project at a time, taken before anything is read: a second import waits
     // here and then sees every card the first one created.
     await ctx.tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`plan_import:${found.id}`}))`);
+    // Then the dependency lock, before any card row: `addDependency` takes it first too, so the
+    // two never wait on each other in opposite orders (a deadlock).
+    await lockDependencies(ctx.tx);
     if (source.readAt) {
       const [last] = await ctx.tx
         .select({ readAt: planImports.readAt })
@@ -241,7 +245,8 @@ async function applyPlan(
   }
 
   // A card whose only change is its plan dependencies is updated too.
-  for (const ref of await syncDependencies(tx, plan, cardOf)) {
+  const cycleWarnings: PlanImportWarning[] = [];
+  for (const ref of await syncDependencies(tx, plan, cardOf, cycleWarnings)) {
     if (!untouched.delete(ref)) continue;
     const card = cardOf.get(ref)!;
     counts.updated++;
@@ -256,12 +261,15 @@ async function applyPlan(
   }
   counts.unchanged = untouched.size;
 
-  const warnings: PlanImportWarning[] = plan.warnings.map((w) => ({
-    code: w.code,
-    message: w.message,
-    line: w.line,
-    ...(w.ref ? { ref: w.ref } : {}),
-  }));
+  const warnings: PlanImportWarning[] = [
+    ...plan.warnings.map((w) => ({
+      code: w.code,
+      message: w.message,
+      line: w.line,
+      ...(w.ref ? { ref: w.ref } : {}),
+    })),
+    ...cycleWarnings,
+  ];
   const [row] = await tx
     .insert(planImports)
     .values({
@@ -400,7 +408,9 @@ async function syncDependencies(
   tx: Tx,
   plan: ParsedPlan,
   cardOf: Map<string, Task>,
+  warnings: PlanImportWarning[],
 ): Promise<Set<string>> {
+  // Runs under the dependency lock `importPlan` took first: no add slips a cycle in between.
   const byPhase = new Map<string, PlanTask[]>();
   for (const t of plan.tasks) {
     if (t.phaseRef) byPhase.set(t.phaseRef, [...(byPhase.get(t.phaseRef) ?? []), t]);
@@ -445,18 +455,43 @@ async function syncDependencies(
       );
     changed.add(refOf.get(d.taskId)!);
   }
+  // A pair added by hand that the plan now declares becomes the plan's: it follows the brain.
+  const adopted = current.filter(
+    (d) => d.source === "manual" && wanted.has(`${d.taskId}:${d.dependsOnTaskId}`),
+  );
+  for (const d of adopted) {
+    changed.add(refOf.get(d.taskId)!);
+    await tx
+      .update(taskDependencies)
+      .set({ source: "plan" })
+      .where(
+        and(
+          eq(taskDependencies.taskId, d.taskId),
+          eq(taskDependencies.dependsOnTaskId, d.dependsOnTaskId),
+        ),
+      );
+  }
+  // One at a time, each checked against what's there (manual ones included): an edge that would
+  // close a cycle is left out, with a warning, instead of breaking the "no cycles" rule.
   const added = [...wanted].filter((pair) => !have.has(pair));
-  if (added.length > 0) {
+  for (const pair of added) {
+    const [taskId, dependsOnTaskId] = pair.split(":");
+    const cycle = await pathBetween(tx, dependsOnTaskId, taskId);
+    if (cycle) {
+      const refs = await refsOf(tx, [taskId, ...cycle]);
+      warnings.push({
+        code: "dependency_cycle",
+        message: `Dependência ignorada: fecharia um ciclo (${refs.join(" → ")})`,
+        line: 0,
+        ref: refOf.get(taskId),
+      });
+      continue;
+    }
     await tx
       .insert(taskDependencies)
-      .values(
-        added.map((pair) => {
-          const [taskId, dependsOnTaskId] = pair.split(":");
-          return { taskId, dependsOnTaskId, source: "plan" as const };
-        }),
-      )
+      .values({ taskId, dependsOnTaskId, source: "plan" })
       .onConflictDoNothing();
-    for (const pair of added) changed.add(refOf.get(pair.split(":")[0])!);
+    changed.add(refOf.get(taskId)!);
   }
   return changed;
 }

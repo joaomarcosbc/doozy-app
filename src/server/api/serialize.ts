@@ -6,6 +6,7 @@ import type { PlanImport } from "@/server/services/plan-import";
 import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
+import type { Dependency } from "@/server/services/dependencies";
 import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
 import type { SearchResult } from "@/server/services/search";
 import type { TaskListItem } from "@/server/services/task-list";
@@ -80,6 +81,14 @@ export function serializers(origin: string) {
     updated_at: stamp(t.updatedAt),
   });
 
+  const dependency = (d: Dependency): Out<typeof S.dependencyResponse> => ({
+    id: d.id,
+    ref: d.ref,
+    title: d.title,
+    status: d.status,
+    plan_ref: d.planRef,
+    source: d.source,
+  });
   const checklistItem = (i: ChecklistItem): Out<typeof S.checklistItemResponse> => ({
     id: i.id,
     task_id: i.taskId,
@@ -95,6 +104,7 @@ export function serializers(origin: string) {
     url,
     column,
     checklistItem,
+    dependency,
     task,
     me: (a: Actor): Out<typeof S.meResponse> => ({
       type: a.type,
@@ -136,8 +146,10 @@ export function serializers(origin: string) {
     }),
     taskDetail: (t: TaskDetail): Out<typeof S.taskDetailResponse> => ({
       ...task({ ...t, labels: t.labels.map((l) => l.name) }),
+      plan_ref: t.planRef,
       column: t.column,
       checklist: t.checklist.map(checklistItem),
+      dependencies: t.dependencies.map(dependency),
     }),
     comment: (c: Comment): Out<typeof S.commentResponse> => ({
       id: c.id,
