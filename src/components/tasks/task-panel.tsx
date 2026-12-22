@@ -13,9 +13,11 @@ import {
 } from "@/app/(app)/task-actions";
 import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
+import { CopyPromptButton } from "@/components/tasks/copy-prompt-button";
 import { Comments } from "@/components/tasks/comments";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
 import { LabelsEditor } from "@/components/tasks/labels-editor";
+import { PlanContent } from "@/components/tasks/plan-content";
 import type { CaptureProject } from "@/components/tasks/quick-capture";
 import { useMutation } from "@/components/tasks/use-mutation";
 import {
@@ -35,6 +37,7 @@ import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
 import { PRIORITY_LABELS, STATUS_LABELS } from "@/lib/labels";
 import type { UpdateTaskInput } from "@/lib/schemas/task";
 import type { CommentView } from "@/server/services/comments";
+import type { TaskPlanContext } from "@/server/services/task-plan";
 import type { TaskDetail } from "@/server/services/tasks";
 
 const selectClass =
@@ -47,8 +50,14 @@ export function TaskPanel({
   projects = [],
   comments,
   history,
+  plan,
+  agentPrompt,
 }: {
   task: TaskDetail;
+  /** Phase, dependencies and brain of a project card (T2.5). */
+  plan?: TaskPlanContext;
+  /** "Copiar prompt para agente" (PRD 5.13); project cards only. */
+  agentPrompt?: string;
   comments: CommentView[];
   /** The card's history, rendered on the server. */
   history: React.ReactNode;
@@ -145,10 +154,13 @@ export function TaskPanel({
           id={`${uid}-title`}
           headingRef={heading}
           title={task.title}
+          fromPlan={task.source === "plan" && task.planRemovedAt === null}
           pending={pending}
           error={fieldError("title")}
           onSave={(title, done) => save({ title }, done)}
         />
+
+        {agentPrompt ? <CopyPromptButton prompt={agentPrompt} /> : null}
 
         <dl className="grid grid-cols-[7rem_1fr] items-center gap-x-4 gap-y-3 text-sm">
           {task.project ? (
@@ -230,6 +242,8 @@ export function TaskPanel({
           />
         ) : null}
 
+        {plan && task.planRef ? <PlanContent task={task} plan={plan} today={today} /> : null}
+
         <DescriptionEditor
           value={task.descriptionMd}
           pending={pending}
@@ -303,6 +317,7 @@ function TitleEditor({
   id,
   headingRef,
   title,
+  fromPlan,
   pending,
   error,
   onSave,
@@ -310,6 +325,8 @@ function TitleEditor({
   id: string;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   title: string;
+  /** The brain owns the title: no editing here (the service refuses it too). */
+  fromPlan: boolean;
   pending: boolean;
   error?: string;
   onSave: (title: string, done: () => void) => void;
@@ -333,16 +350,18 @@ function TitleEditor({
         >
           {title}
         </h2>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setBase(title);
-            setEditing(true);
-          }}
-        >
-          Editar título
-        </Button>
+        {fromPlan ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setBase(title);
+              setEditing(true);
+            }}
+          >
+            Editar título
+          </Button>
+        )}
       </div>
     );
   }

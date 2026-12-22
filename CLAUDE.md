@@ -250,6 +250,10 @@ Rules:
   A manual card titled `T2.4 — …` is adopted instead of duplicated. Divergence (`src/lib/plan.ts`) is
   computed from `plan_done` and the status, never stored and never applied on its own.
   Never call the GitHub API while rendering a page (T2.9).
+- Plan card (T2.5): the panel shows the plan fields read-only (`PlanContent`), with phase, dependencies and
+  brain from `getTaskPlanContext` (`src/server/services/task-plan.ts`). `updateTask` refuses a new title
+  on a card still in the plan (the brain owns it). "Copiar prompt para agente" is `buildAgentPrompt`
+  (`src/lib/agent-prompt.ts`, PRD 5.13), pure, built on the server; `get_task_prompt` (T2.10) reuses it.
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).
