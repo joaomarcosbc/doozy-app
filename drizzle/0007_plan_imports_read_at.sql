@@ -1,0 +1,1 @@
+ALTER TABLE "plan_imports" ADD COLUMN "read_at" timestamp with time zone;

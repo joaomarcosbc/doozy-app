@@ -95,7 +95,7 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
           Plano de implementação
         </h2>
         <PlanImportStatus project={project} last={lastImport} />
-        {project.brainSource === "github" && project.brainRepo && project.planPath ? (
+        {!archived && project.brainSource === "github" && project.brainRepo && project.planPath ? (
           <ImportPlanButton
             label={lastImport ? "Reimportar" : "Importar plano"}
             action={importPlanAction.bind(null, project.id)}

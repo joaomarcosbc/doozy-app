@@ -204,7 +204,7 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       };
     case "plan.import_failed":
       return {
-        summary: `não importou o plano${d.commit ? ` (commit ${str(d.commit)})` : ""}: ${str(d.message)}`,
+        summary: `não importou o plano${d.commit ? ` (commit ${str(d.commit)})` : ""}: ${str(d.reason)}`,
         changes: [],
       };
     case "project.created":

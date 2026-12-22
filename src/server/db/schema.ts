@@ -487,6 +487,12 @@ export const planImports = pgTable(
     /** The brain commit read; null for uploads that didn't say. */
     commitSha: text("commit_sha"),
     planPath: text("plan_path"),
+    /**
+     * When the plan was read from GitHub (before the import's transaction). An import whose read is
+     * older than the last one's is refused as stale, so a slow or redelivered push can't put an
+     * older plan back. Null for uploads.
+     */
+    readAt: timestamp("read_at", { withTimezone: true }),
     created: integer("created").notNull(),
     updated: integer("updated").notNull(),
     removed: integer("removed").notNull(),

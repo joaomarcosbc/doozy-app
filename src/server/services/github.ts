@@ -5,7 +5,7 @@ import type { Tx } from "@/server/db/client";
 import { githubDeliveries, githubInstallations, type GitHubRepo } from "@/server/db/schema";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
-import { isDomainError } from "./errors";
+import { isDomainError, type DomainError } from "./errors";
 import { importPlan } from "./plan-import";
 import { parseInput } from "./validation";
 
@@ -75,6 +75,7 @@ export type PushedPlan = {
   markdown: string;
   commitSha: string;
   planPath: string;
+  readAt: Date;
 };
 
 /** What the route read from GitHub before the transaction: handlers never call GitHub. */
@@ -345,26 +346,44 @@ async function onPush(
         source: "github",
         commitSha: plan.commitSha,
         planPath: plan.planPath,
+        readAt: plan.readAt,
       });
       imported++;
     } catch (error) {
       if (!isDomainError(error)) throw error;
+      // Another delivery already imported a newer read: nothing to do.
+      if (error.details.reason === "stale_plan") continue;
       failed++;
       await ctx.record({
         action: "plan.import_failed",
         entityType: "project",
         entityId: plan.projectId,
         projectId: plan.projectId,
-        diff: {
-          commit: plan.commitSha.slice(0, 7),
-          code: error.code,
-          message: error.message,
-          issues: error.details.issues ?? null,
-        },
+        diff: { commit: plan.commitSha.slice(0, 7), reason: failureReason(error) },
       });
     }
   }
   return failed > 0
     ? `push.plans_imported:${imported},failed:${failed}`
     : `push.plans_imported:${imported}`;
+}
+
+/** Why an import was refused, in PT-BR for the history. */
+function failureReason(error: DomainError): string {
+  const issues = (error.details.issues ?? []) as Array<{ message: string }>;
+  if (error.code === "validation_failed" && issues.length > 0) {
+    return issues.map((i) => i.message).join(" ");
+  }
+  if (error.details.reason === "project_archived") return "o projeto está arquivado.";
+  if (error.code === "not_found") return "o projeto não existe mais.";
+  return "a importação foi recusada.";
+}
+
+/** Whether a delivery was already processed (a cheap check before reading GitHub for it). */
+export async function isDeliveryProcessed(svc: ServiceContext, deliveryId: string) {
+  const [row] = await svc.db
+    .select({ id: githubDeliveries.deliveryId })
+    .from(githubDeliveries)
+    .where(eq(githubDeliveries.deliveryId, deliveryId));
+  return row !== undefined;
 }

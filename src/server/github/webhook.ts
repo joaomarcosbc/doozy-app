@@ -3,7 +3,7 @@ import { verify } from "@octokit/webhooks-methods";
 import { GITHUB_ACTOR } from "@/server/auth/actor";
 import type { DbOrTx } from "@/server/db/client";
 import { toErrorResponse } from "@/server/http/errors";
-import { receiveGitHubWebhook } from "@/server/services/github";
+import { isDeliveryProcessed, receiveGitHubWebhook } from "@/server/services/github";
 
 import { readPushedPlans } from "./brain-import";
 import { githubClientFromEnv, type GitHubAppClient } from "./client";
@@ -61,8 +61,9 @@ export async function handleGitHubWebhook(req: Request, deps: WebhookDeps): Prom
     const svc = { db: deps.db(), actor: GITHUB_ACTOR };
     // GitHub reads happen here, before the delivery's transaction; if one fails, nothing is
     // recorded and the delivery can be redelivered.
+    // A redelivery of a processed push is skipped without asking GitHub (the service checks again).
     const prefetch =
-      event === "push"
+      event === "push" && !(await isDeliveryProcessed(svc, deliveryId))
         ? { plans: await readPushedPlans(svc, payload, (deps.client ?? githubClientFromEnv)()) }
         : {};
     const result = await receiveGitHubWebhook(

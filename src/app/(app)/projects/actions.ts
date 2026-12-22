@@ -150,6 +150,7 @@ const IMPORT_REFUSALS: Record<string, string> = {
   github_not_configured: "A GitHub App não está configurada neste servidor.",
   no_access: "A GitHub App não tem acesso ao repo do brain. Confira a instalação em GitHub.",
   project_archived: "O projeto está arquivado. Desarquive para importar.",
+  stale_plan: "Uma importação mais recente acabou de terminar. Nada mudou.",
 };
 
 /** "Importar plano" / "Reimportar" (T2.4): reads the plan on GitHub and imports it. */

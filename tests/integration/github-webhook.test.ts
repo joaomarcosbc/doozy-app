@@ -507,6 +507,24 @@ describe("push to a brain (T2.4)", () => {
     expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toHaveLength(1);
   });
 
+  it("a force-push without commits rereads the plan; a redelivery doesn't call GitHub", async () => {
+    const p = await brainProject("PUSHE", "produto/E.md", "joaomarcosbc/forca-brain");
+    const calls: string[] = [];
+    const client = github({ "produto/E.md": PLAN("Forçada") }, calls);
+    const payload = push({
+      repository: { full_name: "joaomarcosbc/forca-brain", default_branch: "main" },
+      forced: true,
+      commits: [],
+    });
+    const first = await deliver("push", payload, { id: "forced-1", client });
+    expect(first.json).toEqual({ duplicate: false, handled: "push.plans_imported:1" });
+    expect(calls).toHaveLength(1);
+    const again = await deliver("push", payload, { id: "forced-1", client });
+    expect(again.json).toEqual({ duplicate: true, handled: "duplicate" });
+    expect(calls).toHaveLength(1);
+    expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toHaveLength(1);
+  });
+
   it("a plan the import refuses is recorded in the project's history; the delivery succeeds", async () => {
     const p = await brainProject("PUSHD", "produto/D.md");
     const twice = `${PLAN("Uma")}\n### T0.1 — Outra\n`;
@@ -523,6 +541,7 @@ describe("push to a brain (T2.4)", () => {
       .orderBy(sql`${activity.createdAt} desc`)
       .limit(1);
     expect(failure).toMatchObject({ action: "plan.import_failed", actorType: "github" });
+    expect((failure.diff as { reason: string }).reason).toMatch(/T0\.1/);
     expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toEqual([]);
   });
 });

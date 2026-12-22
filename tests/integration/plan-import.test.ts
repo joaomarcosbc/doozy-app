@@ -16,7 +16,7 @@ import {
 import { DomainError } from "@/server/services/errors";
 import { importPlan } from "@/server/services/plan-import";
 import { archiveProject, createProject } from "@/server/services/projects";
-import { createTask, moveTask, updateTask } from "@/server/services/tasks";
+import { archiveTask, createTask, moveTask, updateTask } from "@/server/services/tasks";
 
 import { setupTestDb } from "../helpers/db";
 
@@ -310,6 +310,69 @@ describe("importPlan: reimport", () => {
     const result = await importPlan(svc(), p.key, upload(plan(edited)));
     expect(result).toMatchObject({ updated: 1, unchanged: 3 });
     expect(await deps(p.id)).toEqual(["T0.2→T0.1", "T1.1→T0.1 (manual)", "T1.2→T0.1", "T1.2→T0.2"]);
+  });
+});
+
+describe("importPlan: concurrency and edge cases", () => {
+  it("two imports at once: one creates, the other then finds the cards", async () => {
+    const p = await project();
+    const [a, b] = await Promise.all([
+      importPlan(svc(), p.key, upload(plan(BASE))),
+      importPlan(svc(), p.key, upload(plan(BASE))),
+    ]);
+    expect([a.created, b.created].sort()).toEqual([0, 4]);
+    expect(await cards(p.id)).toHaveLength(4);
+  });
+
+  it("refuses a GitHub read older than the last one imported", async () => {
+    const p = await project();
+    const github = (readAt: Date) => ({
+      markdown: plan(BASE),
+      source: "github" as const,
+      commitSha: "b".repeat(40),
+      readAt,
+    });
+    await importPlan(svc(), p.key, github(new Date("2026-12-21T12:00:00Z")));
+    const stale = await failure(importPlan(svc(), p.key, github(new Date("2026-12-21T11:59:00Z"))));
+    expect(stale.details.reason).toBe("stale_plan");
+    expect(await importPlan(svc(), p.key, github(new Date("2026-12-21T12:01:00Z")))).toMatchObject({
+      unchanged: 4,
+    });
+  });
+
+  it("depending on its own phase means the tasks before it, never after", async () => {
+    const p = await project();
+    const phases = [
+      {
+        n: 0,
+        title: "Base",
+        tasks: [
+          { ref: "T0.1", title: "Um" },
+          { ref: "T0.2", title: "Dois", deps: "Fase 0" },
+          { ref: "T0.3", title: "Três" },
+        ],
+      },
+    ];
+    await importPlan(svc(), p.key, upload(plan(phases)));
+    expect(await deps(p.id)).toEqual(["T0.2→T0.1"]);
+  });
+
+  it("doesn't adopt an archived manual card", async () => {
+    const p = await project();
+    const manual = await createTask(svc(), { project: p.key, title: "T0.1 — Antigo" });
+    await archiveTask(svc(), manual.id);
+    expect(await importPlan(svc(), p.key, upload(plan(BASE)))).toMatchObject({ created: 4 });
+  });
+
+  it("clips a long title by characters, so an emoji isn't split and reimport is clean", async () => {
+    const p = await project();
+    const long = [
+      { n: 0, title: "Base", tasks: [{ ref: "T0.1", title: `${"a".repeat(191)}🌱🌱🌱` }] },
+    ];
+    await importPlan(svc(), p.key, upload(plan(long)));
+    const [card] = await cards(p.id);
+    expect(Array.from(card.title)).toHaveLength(200);
+    expect(await importPlan(svc(), p.key, upload(plan(long)))).toMatchObject({ updated: 0 });
   });
 });
 

@@ -31,6 +31,7 @@ export async function importPlanFromGitHub(
   const repo = (await listInstalledRepos(svc)).get(project.brainRepo.toLowerCase());
   if (!repo) throw conflict("The GitHub App can't read the brain repo", { reason: "no_access" });
 
+  const readAt = new Date();
   const sha = await client.headCommit(
     repo.installationId,
     repo.fullName,
@@ -48,6 +49,7 @@ export async function importPlanFromGitHub(
     source: "github",
     commitSha: sha,
     planPath: project.planPath,
+    readAt,
   });
 }
 
@@ -57,6 +59,7 @@ const pushPayload = z.object({
   deleted: z.boolean().optional(),
   repository: z.object({ full_name: z.string(), default_branch: z.string() }),
   installation: z.object({ id: z.number() }).optional(),
+  forced: z.boolean().optional(),
   commits: z
     .array(
       z.object({
@@ -68,10 +71,14 @@ const pushPayload = z.object({
 });
 
 /**
- * For a `push` to a brain's default branch that touches a project's plan, reads that plan at the
- * pushed commit, one entry per project (several may share the brain). The webhook handler then
- * imports them inside the delivery's transaction. A failure here throws: the delivery isn't
- * recorded and can be redelivered.
+ * For a `push` to a brain's default branch that touches a project's plan, reads that plan, one entry
+ * per project (several may share the brain). The webhook handler then imports them inside the
+ * delivery's transaction. A failure here throws: the delivery isn't recorded and can be redelivered.
+ *
+ * The plan is read at the branch's tip, not at the pushed commit, with the time of the read: a slow
+ * or redelivered push then brings the current plan, and the import refuses a read older than the
+ * last one (`stale_plan`). A force-push, or one without commits (a reset), may change the plan
+ * without listing it, so it counts as touching every plan.
  */
 export async function readPushedPlans(
   svc: ServiceContext,
@@ -84,27 +91,28 @@ export async function readPushedPlans(
   if (push.deleted || push.ref !== `refs/heads/${push.repository.default_branch}`) return [];
   if (/^0+$/.test(push.after) || !push.installation) return [];
 
+  const everything = push.forced === true || push.commits.length === 0;
   const touched = new Set(push.commits.flatMap((c) => [...c.added, ...c.modified]));
   const projects = (await listProjectsByBrainRepo(svc, push.repository.full_name)).filter(
-    (p) => p.planPath && touched.has(p.planPath),
+    (p) => p.planPath && (everything || touched.has(p.planPath)),
   );
   if (projects.length === 0) return [];
   if (!client) throw new Error("A brain push arrived but the GitHub App is not configured");
 
+  const { id: installationId } = push.installation;
+  const repo = push.repository.full_name;
+  const readAt = new Date();
+  const sha = await client.headCommit(installationId, repo, push.repository.default_branch);
   const plans: PushedPlan[] = [];
   for (const project of projects) {
-    const markdown = await client.readFile(
-      push.installation.id,
-      push.repository.full_name,
-      project.planPath!,
-      push.after,
-    );
-    if (markdown === null) continue; // touched but gone at that commit (renamed away)
+    const markdown = await client.readFile(installationId, repo, project.planPath!, sha);
+    if (markdown === null) continue; // gone at the tip (renamed away)
     plans.push({
       projectId: project.id,
       markdown,
-      commitSha: push.after,
+      commitSha: sha,
       planPath: project.planPath!,
+      readAt,
     });
   }
   return plans;

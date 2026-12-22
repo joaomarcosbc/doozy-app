@@ -26,14 +26,14 @@ import { parseInput } from "./validation";
  * transaction: the whole plan applies, or nothing changes.
  */
 
-/** Generous: the largest real plan is ~150 KB. */
-export const PLAN_MAX_BYTES = 2_000_000;
+/** Generous: the largest real plan is ~150 K characters. */
+export const PLAN_MAX_CHARS = 2_000_000;
 /** Same limit as a card title typed in the app. */
 const TITLE_MAX = 200;
 
 export const planSourceInput = z
   .object({
-    markdown: z.string().max(PLAN_MAX_BYTES),
+    markdown: z.string().max(PLAN_MAX_CHARS),
     source: z.enum(["github", "upload"]),
     commitSha: z
       .string()
@@ -42,6 +42,8 @@ export const planSourceInput = z
       .optional(),
     /** The plan's path in the brain, for the record. */
     planPath: z.string().max(300).nullable().optional(),
+    /** When a GitHub plan was read; see `plan_imports.read_at`. */
+    readAt: z.date().nullable().optional(),
   })
   .strict();
 export type PlanSourceInput = z.input<typeof planSourceInput>;
@@ -99,8 +101,22 @@ export async function importPlan(
   return withTransaction(svc, async (ctx) => {
     const found = await findProject(ctx.tx, projectRef);
     if (!found) throw notFound("project", projectRef);
+    // One import per project at a time, taken before anything is read: a second import waits
+    // here and then sees every card the first one created.
+    await ctx.tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`plan_import:${found.id}`}))`);
+    if (source.readAt) {
+      const [last] = await ctx.tx
+        .select({ readAt: planImports.readAt })
+        .from(planImports)
+        .where(eq(planImports.projectId, found.id))
+        .orderBy(sql`${planImports.readAt} desc nulls last`)
+        .limit(1);
+      if (last?.readAt && last.readAt > source.readAt) {
+        throw conflict("A newer read of the plan was already imported", { reason: "stale_plan" });
+      }
+    }
     // Same lock order as every card write (card, then project): the project's cards by id, then
-    // the project row, which also serializes imports of one project and numbers new cards.
+    // the project row, which also numbers new cards.
     const cards = await ctx.tx
       .select()
       .from(tasks)
@@ -127,7 +143,7 @@ async function applyPlan(
   cards: Task[],
   plan: ParsedPlan,
   origin: BrainSource,
-  source: { commitSha?: string | null; planPath?: string | null },
+  source: { commitSha?: string | null; planPath?: string | null; readAt?: Date | null },
 ): Promise<PlanImport> {
   const { tx, record } = ctx;
   const epicIds = await syncEpics(tx, project.id, plan);
@@ -253,6 +269,7 @@ async function applyPlan(
       source: origin,
       commitSha: source.commitSha ?? null,
       planPath: source.planPath ?? null,
+      readAt: source.readAt ?? null,
       ...counts,
       warnings,
       actorType: ctx.actor.type,
@@ -306,8 +323,8 @@ async function syncEpics(tx: Tx, projectId: string, plan: ParsedPlan) {
 
 /**
  * Manual cards a plan task can adopt: not from a plan, title starting with the ref and a dash or
- * colon (`T2.4 — …`, `t2.4: …`), and the only such card for that ref. Archived ones too: adopting
- * keeps the card's history instead of creating a twin.
+ * colon (`T2.4 — …`, `t2.4: …`), not archived, and the only such card for that ref. Adopting keeps
+ * the card's history instead of creating a twin.
  */
 function adoptableCards(
   cards: Task[],
@@ -316,7 +333,8 @@ function adoptableCards(
 ): Map<string, Task> {
   const missing = plan.tasks.filter((t) => !byRef.has(t.ref.toUpperCase()));
   if (missing.length === 0) return new Map();
-  const manual = cards.filter((t) => t.planRef === null);
+  // Not archived ones: the plan task would live in a hidden card.
+  const manual = cards.filter((t) => t.planRef === null && t.archivedAt === null);
   const candidates = new Map<string, Task[]>();
   for (const card of manual) {
     const match = /^\s*([TS]\d+(?:\.\d+)*[a-z]?)\s*(?:—|–|-|:)\s*\S/i.exec(card.title);
@@ -383,16 +401,21 @@ async function syncDependencies(
   plan: ParsedPlan,
   cardOf: Map<string, Task>,
 ): Promise<Set<string>> {
-  const byPhase = new Map<string, string[]>();
+  const byPhase = new Map<string, PlanTask[]>();
   for (const t of plan.tasks) {
-    if (t.phaseRef) byPhase.set(t.phaseRef, [...(byPhase.get(t.phaseRef) ?? []), t.ref]);
+    if (t.phaseRef) byPhase.set(t.phaseRef, [...(byPhase.get(t.phaseRef) ?? []), t]);
   }
   const refOf = new Map([...cardOf].map(([ref, card]) => [card.id, ref]));
   const wanted = new Set<string>();
   for (const t of plan.tasks) {
     const card = cardOf.get(t.ref)!;
     const on = new Set(t.dependsOn);
-    for (const phase of t.dependsOnPhases) for (const ref of byPhase.get(phase) ?? []) on.add(ref);
+    for (const phase of t.dependsOnPhases) {
+      // A dependency on its own phase (`todas`) means the tasks before it, never the ones after.
+      for (const other of byPhase.get(phase) ?? []) {
+        if (phase !== t.phaseRef || other.position < t.position) on.add(other.ref);
+      }
+    }
     on.delete(t.ref);
     for (const ref of on) {
       const dep = cardOf.get(ref);
@@ -470,8 +493,11 @@ function canonical(value: unknown): string {
   );
 }
 
-const clip = (text: string) =>
-  text.length <= TITLE_MAX ? text : `${text.slice(0, TITLE_MAX - 1)}…`;
+/** Cut by code points, so an emoji is never split (a split one would differ on every reimport). */
+function clip(text: string): string {
+  const chars = Array.from(text);
+  return chars.length <= TITLE_MAX ? text : `${chars.slice(0, TITLE_MAX - 1).join("")}…`;
+}
 
 /** The project's most recent import, or null. */
 export async function lastPlanImport(

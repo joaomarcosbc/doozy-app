@@ -606,4 +606,14 @@ describe("brain-sync", () => {
     expect((await post("/projects/BSZ/brain-sync", { plan: PLAN, extra: 1 })).status).toBe(422);
     expect((await post("/projects/NOPE/brain-sync", { plan: PLAN })).status).toBe(404);
   });
+
+  it("refuses an upload for a project whose brain is on GitHub", async () => {
+    const p = await project("BSG");
+    await testDb.db.execute(
+      sql`UPDATE projects SET brain_source = 'github', brain_repo = 'acme/brain', plan_path = 'p.md' WHERE id = ${p.id}`,
+    );
+    const res = await post("/projects/BSG/brain-sync", { plan: PLAN });
+    expect(res.status).toBe(409);
+    expect(res.body.error.details.reason).toBe("brain_on_github");
+  });
 });
