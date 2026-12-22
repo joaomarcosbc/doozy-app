@@ -58,7 +58,8 @@ async function TokenList() {
   return tokens.length === 0 ? (
     <p className="text-sm text-muted-foreground">Nenhum token ativo.</p>
   ) : (
-    <div className="overflow-x-auto rounded-lg border">
+    // `relative` keeps the sr-only header inside the scroller (it would widen the page on phones).
+    <div className="relative overflow-x-auto rounded-lg border">
       <table className="w-full text-sm">
         <thead className="bg-muted/40 text-left text-muted-foreground">
           <tr>
