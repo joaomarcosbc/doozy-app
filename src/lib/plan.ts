@@ -35,7 +35,8 @@ export function planTaskTitle(title: string, planRef: string): string {
 
 /** The brain questions a text cites (`P13`), once each, in order (PRD 5.10). */
 export function questionRefs(text: string): string[] {
-  return [...new Set(text.match(/\bP\d+\b/g) ?? [])];
+  // Normalized like the questions parser (`P007` → `P7`), so a padded ref still links.
+  return [...new Set((text.match(/\bP\d{1,9}\b/g) ?? []).map((r) => `P${Number(r.slice(1))}`))];
 }
 
 /**

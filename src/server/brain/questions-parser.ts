@@ -48,7 +48,8 @@ export interface ParsedQuestions {
 }
 
 const REF_HEADERS = new Set(["#", "ref", "id", "n", "no", "nº", "n.º", "numero"]);
-const REF = /^P(\d+)$/i;
+/** Up to 9 digits: the number is an `integer` column; a longer ref isn't a question. */
+const REF = /^P(\d{1,9})$/i;
 const PARTIAL = /^\*\*\s*parcial/i;
 const WORD = /[\p{L}\p{N}]+/gu;
 

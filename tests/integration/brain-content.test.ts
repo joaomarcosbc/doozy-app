@@ -205,9 +205,9 @@ describe("importPlan with questions and decisions", () => {
   it("a failure halfway rolls the plan back with the questions", async () => {
     const p = await project();
     await importPlan(svc(), p.id, upload({ questions: { markdown: QUESTIONS } }));
-    // A ref number too big for the column fails the questions' insert, after the new card was
+    // A NUL byte (Postgres text refuses it) fails the questions' insert, after the new card was
     // written: nothing of the import stays.
-    const broken = QUESTIONS.replace("| P1 |", "| P99999999999 |");
+    const broken = QUESTIONS.replace("canteiro", "cant\u0000eiro");
     await expect(
       importPlan(svc(), p.id, {
         markdown: `${PLAN}\n### T0.3 — Nova\n**Prompt:**\n> Nova.\n`,
