@@ -7,6 +7,24 @@ export function todayISO(now: Date = new Date(), timeZone = APP_TIME_ZONE): stri
   return new Intl.DateTimeFormat("en-CA", { timeZone }).format(now);
 }
 
+/** The zone's UTC offset at `at`, in minutes (São Paulo: -180). */
+function offsetMinutes(at: Date, timeZone: string): number {
+  const name =
+    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
+      .formatToParts(at)
+      .find((p) => p.type === "timeZoneName")?.value ?? "GMT";
+  const m = /GMT([+-])(\d{2}):(\d{2})/.exec(name);
+  return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+}
+
+/** The instant a day (`YYYY-MM-DD`) starts in the app's time zone. */
+export function zonedMidnight(day: string, timeZone = APP_TIME_ZONE): Date {
+  const utc = Date.parse(`${day}T00:00:00Z`);
+  const guess = utc - offsetMinutes(new Date(utc), timeZone) * 60_000;
+  // Across an offset change, the offset at the guess is the right one.
+  return new Date(utc - offsetMinutes(new Date(guess), timeZone) * 60_000);
+}
+
 /** Whole days from `today` to `date`, both `YYYY-MM-DD` (negative = past). */
 export function daysBetween(today: string, date: string): number {
   return Math.round(

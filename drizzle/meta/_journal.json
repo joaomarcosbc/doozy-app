@@ -71,6 +71,20 @@
       "when": 1797913133795,
       "tag": "0009_task_links",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797913829035,
+      "tag": "0010_repo_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797915226679,
+      "tag": "0011_commit_checks_lowercase",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import type { CiState, LinkKind, TaskStatus } from "@/lib/domain";
 import type { DbOrTx, Tx } from "@/server/db/client";
-import { commitChecks, projects, taskLinks, tasks } from "@/server/db/schema";
+import { commitChecks, projects, repoPullRequests, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
@@ -27,7 +27,7 @@ const repository = z.object({
 });
 
 /** A GitHub timestamp, or null when absent or unreadable. */
-const timestampOf = (value: string | null | undefined) => {
+export const timestampOf = (value: string | null | undefined) => {
   const t = value ? new Date(value) : null;
   return t && !Number.isNaN(t.getTime()) ? t : null;
 };
@@ -400,6 +400,17 @@ const statusEvent = z.object({
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
 
+/** A check run's state: anything not completed runs; a completed one passes or fails. */
+export function checkRunState(status: string, conclusion: string | null | undefined): CiState {
+  if (status !== "completed") return "pending";
+  return PASSING.has(conclusion ?? "") ? "success" : "failure";
+}
+
+/** A commit status's state (`error` fails too). */
+export function commitStatusState(state: string): CiState {
+  return state === "success" ? "success" : state === "pending" ? "pending" : "failure";
+}
+
 /**
  * `check_run` (RF-29): the state of the commit's latest run of this check. Keyed by app and name,
  * as GitHub's "latest" filter does, so a re-run that passes replaces the failed run. `check_suite` events aren't used: GitHub
@@ -411,12 +422,7 @@ export async function onCheckRun(ctx: TxContext, payload: Record<string, unknown
   if (!parsed.success) return "check_run.ignored";
   const { check_run: run, repository: repo } = parsed.data;
   if (!(await linkedRepo(ctx.tx, repo.full_name))) return "check_run.unlinked_repo";
-  const state: CiState =
-    run.status !== "completed"
-      ? "pending"
-      : PASSING.has(run.conclusion ?? "")
-        ? "success"
-        : "failure";
+  const state = checkRunState(run.status, run.conclusion);
   await saveCheck(ctx.tx, {
     repo: repo.full_name,
     sha: run.head_sha,
@@ -434,7 +440,7 @@ export async function onStatus(ctx: TxContext, payload: Record<string, unknown>)
   if (!parsed.success) return "status.ignored";
   const { sha, state: raw, context, updated_at, repository: repo } = parsed.data;
   if (!(await linkedRepo(ctx.tx, repo.full_name))) return "status.unlinked_repo";
-  const state: CiState = raw === "success" ? "success" : raw === "pending" ? "pending" : "failure";
+  const state = commitStatusState(raw);
   await saveCheck(ctx.tx, {
     repo: repo.full_name,
     sha,
@@ -446,39 +452,52 @@ export async function onStatus(ctx: TxContext, payload: Record<string, unknown>)
   return `status.${state}`;
 }
 
-type Check = {
-  repo: string;
-  sha: string;
-  key: string;
-  name: string;
-  state: CiState;
-  eventAt: Date | null;
-};
+/** A check of a commit, as a webhook or the API reports it. */
+export type CheckSnapshot = { key: string; name: string; state: CiState; eventAt: Date | null };
 
-/** Stores a check, unless what's stored is newer (a late delivery of an earlier state). */
-async function saveCheck(tx: Tx, check: Check) {
+type Check = CheckSnapshot & { repo: string; sha: string };
+
+/**
+ * Stores a check, unless what's stored is newer (a late delivery of an earlier state). The repo is
+ * stored in lowercase, so checks match a PR whatever the spelling (GitHub names are
+ * case-insensitive). `prune: false` leaves the stale-check prune to the caller (the repo sync runs
+ * it once per sync, not per check).
+ */
+export async function saveCheck(tx: Tx, check: Check, options: { prune?: boolean } = {}) {
+  const row = { ...check, repo: check.repo.toLowerCase() };
   await tx
     .insert(commitChecks)
-    .values(check)
+    .values(row)
     .onConflictDoUpdate({
       target: [commitChecks.repo, commitChecks.sha, commitChecks.key],
-      set: { name: check.name, state: check.state, eventAt: check.eventAt, updatedAt: new Date() },
-      setWhere: check.eventAt
-        ? sql`${commitChecks.eventAt} is null or ${commitChecks.eventAt} <= ${check.eventAt.toISOString()}`
+      set: { name: row.name, state: row.state, eventAt: row.eventAt, updatedAt: new Date() },
+      setWhere: row.eventAt
+        ? sql`${commitChecks.eventAt} is null or ${commitChecks.eventAt} <= ${row.eventAt.toISOString()}`
         : undefined,
     });
-  // Old checks go, except those of an open PR's head, whose CI the card still shows.
+  if (options.prune !== false) await pruneStaleChecks(tx);
+}
+
+/**
+ * Old checks go, except those of an open PR's head, whose CI the card or the repo panel (T2.9)
+ * still shows.
+ */
+export async function pruneStaleChecks(tx: Tx) {
   await tx
     .delete(commitChecks)
     .where(
       and(
         lt(commitChecks.updatedAt, sql`now() - ${CHECKS_RETENTION}::interval`),
-        sql`not exists (select 1 from ${taskLinks} where ${taskLinks.kind} = 'pr' and ${taskLinks.state} = 'open' and ${taskLinks.repo} = ${commitChecks.repo} and ${taskLinks.headSha} = ${commitChecks.sha})`,
+        sql`not exists (select 1 from ${taskLinks} where ${taskLinks.kind} = 'pr' and ${taskLinks.state} = 'open' and lower(${taskLinks.repo}) = ${commitChecks.repo} and ${taskLinks.headSha} = ${commitChecks.sha})`,
+        sql`not exists (select 1 from ${repoPullRequests} where ${repoPullRequests.state} = 'open' and ${repoPullRequests.repo} = ${commitChecks.repo} and ${repoPullRequests.headSha} = ${commitChecks.sha})`,
       ),
     );
 }
 
-/** Aggregate CI of commits (RF-29): any failure fails, else any pending runs, else passed. */
+/**
+ * Aggregate CI of commits (RF-29): any failure fails, else any pending runs, else passed. Matches
+ * the repo case-insensitively; the result is keyed `repo@sha` with the repo as the caller spelled it.
+ */
 export async function ciOf(
   tx: DbOrTx,
   commits: Array<{ repo: string; sha: string }>,
@@ -489,15 +508,24 @@ export async function ciOf(
     .select({ repo: commitChecks.repo, sha: commitChecks.sha, state: commitChecks.state })
     .from(commitChecks)
     .where(
-      or(...commits.map((c) => and(eq(commitChecks.repo, c.repo), eq(commitChecks.sha, c.sha)))),
+      or(
+        ...commits.map((c) =>
+          and(eq(commitChecks.repo, c.repo.toLowerCase()), eq(commitChecks.sha, c.sha)),
+        ),
+      ),
     );
   const states = new Map<string, Set<CiState>>();
   for (const r of rows) {
     const k = `${r.repo}@${r.sha}`;
     states.set(k, (states.get(k) ?? new Set()).add(r.state));
   }
-  for (const [k, s] of states) {
-    result.set(k, s.has("failure") ? "failure" : s.has("pending") ? "pending" : "success");
+  for (const c of commits) {
+    const s = states.get(`${c.repo.toLowerCase()}@${c.sha}`);
+    if (!s) continue;
+    result.set(
+      `${c.repo}@${c.sha}`,
+      s.has("failure") ? "failure" : s.has("pending") ? "pending" : "success",
+    );
   }
   return result;
 }

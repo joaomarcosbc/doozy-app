@@ -130,6 +130,13 @@ const UNCHECKED: Record<string, string> = {
   error: "o GitHub não respondeu",
 };
 
+/** Why the repo sync after saving a new app repo (T2.9) didn't happen. */
+const UNSYNCED: Record<string, string> = {
+  not_configured: "a GitHub App não está configurada neste servidor",
+  no_access: "a GitHub App não tem acesso ao repo",
+  failed: "o GitHub não respondeu",
+};
+
 /** After saving the link: what the check on the brain's default branch found (T2.2). */
 function LinkCheck({
   project,
@@ -142,11 +149,20 @@ function LinkCheck({
   const listed = new Set((one(query.missing) ?? "").split(","));
   const missing = BRAIN_PATH_FIELDS.filter((f) => listed.has(f) && project[f]);
   const unchecked = UNCHECKED[one(query.unchecked) ?? ""];
-  if (missing.length === 0 && !unchecked) {
+  const repoSync = one(query.repo_sync);
+  const repoSynced = repoSync === "synced" || repoSync === "skipped";
+  const repoUnsynced = repoSync && !repoSynced ? (UNSYNCED[repoSync] ?? UNSYNCED.failed) : null;
+  const panel = (
+    <Link href={`/projects/${project.key}/repo`} className="underline">
+      painel do repo
+    </Link>
+  );
+  if (missing.length === 0 && !unchecked && !repoUnsynced) {
     return (
       <p role="status" className="max-w-xl text-sm text-muted-foreground">
         Vínculo salvo.
         {one(query.checked) === "1" ? " Os arquivos do brain estão na branch padrão." : ""}
+        {repoSynced ? <> A atividade do repo do app está no {panel}.</> : null}
       </p>
     );
   }
@@ -169,6 +185,12 @@ function LinkCheck({
         </>
       ) : null}
       {unchecked ? <p>Não deu para conferir os arquivos: {unchecked}.</p> : null}
+      {repoUnsynced ? (
+        <p>
+          Não deu para ler a atividade do repo do app: {repoUnsynced}. Tente “Sincronizar” no{" "}
+          {panel}.
+        </p>
+      ) : null}
     </div>
   );
 }

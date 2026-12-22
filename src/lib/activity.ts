@@ -254,6 +254,11 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       return { summary: `criou o projeto ${str(d.key)}`.trim(), changes: [] };
     case "project.updated":
       return { summary: "editou o projeto", changes: changes() };
+    case "project.repo_synced":
+      return {
+        summary: `sincronizou a atividade de ${str(d.repo)}: ${num(d.commits)} ${num(d.commits) === 1 ? "commit" : "commits"}, ${num(d.pulls)} ${num(d.pulls) === 1 ? "PR aberto" : "PRs abertos"}`,
+        changes: [],
+      };
     case "project.archived":
       return { summary: "arquivou o projeto", changes: [] };
     case "project.unarchived":

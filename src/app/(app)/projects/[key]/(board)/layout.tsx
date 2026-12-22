@@ -1,4 +1,10 @@
-import { History, MessageCircleQuestionMark, Scale, Settings } from "lucide-react";
+import {
+  GitCommitHorizontal,
+  History,
+  MessageCircleQuestionMark,
+  Scale,
+  Settings,
+} from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -64,6 +70,13 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           >
             <Scale aria-hidden />
             Decisões
+          </Link>
+          <Link
+            href={`/projects/${project.key}/repo`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <GitCommitHorizontal aria-hidden />
+            Repo
           </Link>
           <Link
             href={`/projects/${project.key}/activity`}
