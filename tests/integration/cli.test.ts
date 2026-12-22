@@ -81,6 +81,16 @@ async function login(token = WRITE) {
 }
 
 describe("doozy login", () => {
+  it("logs in over a broken config file; other commands say how to fix it", async () => {
+    await mkdir(join(home, ".config", "doozy"), { recursive: true, mode: 0o700 });
+    await writeFile(configFile(), "{ quebrado", { mode: 0o600 });
+    const ls = await doozy(["ls"]);
+    expect(ls.code).not.toBe(0);
+    expect(ls.stderr).toContain("doozy login");
+    await login();
+    expect(JSON.parse(await readFile(configFile(), "utf8"))).toEqual({ token: WRITE });
+  });
+
   it("checks the token and saves it in ~/.config/doozy/config.json, mode 600, without printing it", async () => {
     const res = await login();
     expect(res.stdout).toContain("Conectado a https://doozy.test como cli (escopo write)");
@@ -340,7 +350,16 @@ describe("doozy sync-brain", () => {
     expect(await syncBodies()).toHaveLength(0);
   });
 
-  it("a project without a local folder or plan path says what to fill in", async () => {
+  it("a project without brain source or local folder says what to fill in", async () => {
+    // No brain source: switching it off stops the CLI too, even for a shared brain folder.
+    const none = await doozy(["sync-brain", "-p", "CLI"]);
+    expect(none.code).toBe(2);
+    expect(none.stderr).toContain("não tem fonte do brain");
+
+    await testDb.db
+      .update(projects)
+      .set({ brainSource: "upload", planPath: "plano.md" })
+      .where(eq(projects.key, "CLI"));
     const res = await doozy(["sync-brain", "-p", "CLI"]);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("não tem a pasta local do brain");

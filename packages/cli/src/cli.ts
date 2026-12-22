@@ -172,7 +172,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
 
     const path = configPath(io.env, io.home);
-    const config = await readConfig(path, err);
+    // A broken config must not lock João out of `doozy login`, which rewrites it.
+    const config = await readConfig(path, err).catch((error) => {
+      if (name === "login") return {} as Awaited<ReturnType<typeof readConfig>>;
+      throw error;
+    });
     secrets.push(config.token);
     const json = values.json === true;
     const print = (data: unknown, text: () => string) =>
@@ -261,7 +265,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           const all = (await client.request<List<Project>>("GET", "/projects")).data;
           targets = all.filter(
             (p) =>
-              p.brain_source !== "github" &&
+              p.brain_source === "upload" &&
               p.brain_local_path &&
               isInside(io.cwd, expandHome(p.brain_local_path, io.home)),
           );

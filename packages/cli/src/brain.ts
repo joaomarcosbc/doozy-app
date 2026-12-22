@@ -71,6 +71,10 @@ export async function commitOf(dir: string, files: string[]): Promise<string | n
 }
 
 async function readBrainFile(dir: string, path: string): Promise<string | null> {
+  // The server validates the paths; refuse anything outside the brain anyway.
+  if (!isInside(resolve(dir, path), dir)) {
+    throw new CliError(`O caminho ${path} sai da pasta do brain.`);
+  }
   try {
     return await readFile(resolve(dir, path), "utf8");
   } catch (error) {
@@ -90,6 +94,12 @@ export async function syncBrain(
   if (project.brain_source === "github") {
     throw new CliError(
       `O brain de ${project.key} está no GitHub: o plano vem de lá a cada push (ou pelo botão em Configurações do projeto).`,
+    );
+  }
+  if (project.brain_source !== "upload") {
+    throw new CliError(
+      `${project.key} não tem fonte do brain. Escolha "upload" em Configurações do projeto para sincronizar pela CLI.`,
+      2,
     );
   }
   const base = options.dir ?? project.brain_local_path;

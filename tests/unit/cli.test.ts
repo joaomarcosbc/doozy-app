@@ -233,4 +233,20 @@ describe("sync-brain and the other brain files", () => {
     expect(sent).toEqual([{ plan: "# Outro", commit_sha: null }]);
     expect(await readFile(res.file, "utf8")).toBe("# Outro");
   });
+
+  it("syncs only projects whose brain source is upload", async () => {
+    const opts = { dir, home: dir, cwd: dir };
+    await expect(syncBrain(stub([], []), { ...project, brain_source: null }, opts)).rejects.toThrow(
+      /não tem fonte do brain/,
+    );
+  });
+
+  it("refuses a brain path that leaves the brain folder", async () => {
+    const opts = { dir, home: dir, cwd: dir };
+    for (const plan_path of ["../fora.md", "/etc/hosts"]) {
+      await expect(syncBrain(stub([], []), { ...project, plan_path }, opts)).rejects.toThrow(
+        /sai da pasta do brain/,
+      );
+    }
+  });
 });
