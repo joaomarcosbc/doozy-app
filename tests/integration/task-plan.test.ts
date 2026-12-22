@@ -120,6 +120,7 @@ describe("plan card (T2.5)", () => {
       expect.objectContaining({
         ref: `${key}-1`,
         number: 1,
+        projectKey: key,
         title: "T0.1 — Esqueleto",
         status: "done",
         planRef: "T0.1",

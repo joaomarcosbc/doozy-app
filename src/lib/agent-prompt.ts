@@ -24,9 +24,8 @@ export type AgentPromptInput = {
  * without criteria or pendencies doesn't hand the agent an empty heading.
  */
 export function buildAgentPrompt(input: AgentPromptInput): string {
-  const name = input.planRef
-    ? `${input.planRef} — ${planTaskTitle(input.title, input.planRef)}`
-    : input.title;
+  const rest = input.planRef ? planTaskTitle(input.title, input.planRef) : input.title;
+  const name = input.planRef && rest.trim() !== input.planRef ? `${input.planRef} — ${rest}` : rest;
   const blocks: string[] = [
     `Trabalhe na tarefa ${name} do projeto ${input.project.name} (${input.ref} no Doozy).`,
     `Antes de começar, leia ${brainAgentsMd(input.brain)}, o project-context e o PRD.`,
@@ -38,9 +37,10 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
   const criteria = [...(input.planCriteria ?? []), ...input.checklist];
   if (criteria.length > 0) {
     blocks.push(
-      ["Critérios de aceite:", ...criteria.map((c) => `- [${c.done ? "x" : " "}] ${c.text}`)].join(
-        "\n",
-      ),
+      [
+        "Critérios de aceite:",
+        ...criteria.map((c) => `- [${c.done ? "x" : " "}] ${joinLines(c.text)}`),
+      ].join("\n"),
     );
   }
 
@@ -79,9 +79,15 @@ function brainAgentsMd(brain: AgentPromptInput["brain"]): string {
  */
 function oneLine(text: string): string {
   return text
-    .replace(/^\*\*\s*pend[eêÊ]ncia\s*([^*]*?)\s*:?\s*\*\*\s*:?\s*/iu, (_, named: string) =>
-      named ? `${named}: ` : "",
+    .replace(
+      /^\*\*\s*(?:\u26A0\uFE0F?\s*)?pend[eêÊ]ncia\s*([^*]*?)\s*:?\s*\*\*\s*:?\s*/iu,
+      (_, named: string) => (named ? `${named}: ` : ""),
     )
     .replace(/\s*\n\s*/g, " ")
     .trim();
+}
+
+/** A criterion on one bullet line. */
+function joinLines(text: string): string {
+  return text.replace(/\s*\n\s*/g, " ").trim();
 }

@@ -39,7 +39,7 @@ export function PlanContent({
   return (
     <section
       aria-labelledby={`${uid}-plan`}
-      className="grid gap-4 rounded-lg border bg-muted/20 p-4"
+      className="grid grid-cols-[minmax(0,1fr)] gap-4 rounded-lg border bg-muted/20 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id={`${uid}-plan`} className="text-sm font-medium">
@@ -50,7 +50,7 @@ export function PlanContent({
 
       <div className="flex flex-wrap items-center gap-1.5">
         {plan.epic ? (
-          <Badge variant="secondary" className="max-w-full" title={plan.epic.title}>
+          <Badge variant="secondary" className="max-w-full shrink" title={plan.epic.title}>
             <span className="truncate">{plan.epic.title}</span>
           </Badge>
         ) : null}
@@ -131,9 +131,9 @@ export function PlanContent({
           <ul className="grid gap-1 text-sm">
             {plan.dependencies.map((d) => (
               <li key={d.id} className="flex min-w-0 items-baseline gap-2">
-                {task.project && d.number !== null ? (
+                {d.projectKey && d.number !== null ? (
                   <Link
-                    href={`/projects/${task.project.key}/tasks/${d.number}`}
+                    href={`/projects/${d.projectKey}/tasks/${d.number}`}
                     scroll={false}
                     className="min-w-0 truncate underline-offset-4 hover:underline"
                   >
@@ -166,7 +166,7 @@ function PlanBlock({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
       <h4 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{title}</h4>
       {hint ? <p className="-mt-1 text-xs text-muted-foreground">{hint}</p> : null}
       {children}

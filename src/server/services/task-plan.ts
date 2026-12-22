@@ -14,6 +14,8 @@ export type TaskPlanContext = {
     id: string;
     ref: string;
     number: number | null;
+    /** The dependency's own project (a manual one may live elsewhere). */
+    projectKey: string | null;
     title: string;
     status: TaskStatus;
     planRef: string | null;
@@ -64,17 +66,20 @@ export async function getTaskPlanContext(
       status: tasks.status,
       planRef: tasks.planRef,
       source: taskDependencies.source,
+      projectKey: projects.key,
     })
     .from(taskDependencies)
     .innerJoin(tasks, eq(tasks.id, taskDependencies.dependsOnTaskId))
+    .leftJoin(projects, eq(projects.id, tasks.projectId))
     .where(eq(taskDependencies.taskId, task.id))
     .orderBy(asc(tasks.number));
   return {
     epic: epic ?? null,
     dependencies: deps.map((d) => ({
       id: d.id,
-      ref: formatTaskRef(d, project?.key),
+      ref: formatTaskRef(d, d.projectKey),
       number: d.number,
+      projectKey: d.projectKey,
       title: d.title,
       status: d.status,
       planRef: d.planRef,

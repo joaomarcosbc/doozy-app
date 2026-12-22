@@ -19,12 +19,15 @@ export function CopyPromptButton({ prompt }: { prompt: string }) {
         type="button"
         variant="outline"
         size="sm"
-        onClick={() =>
-          navigator.clipboard.writeText(prompt).then(
-            () => setState("copied"),
-            () => setState("failed"),
-          )
-        }
+        onClick={async () => {
+          // No clipboard API outside a secure context (plain http on the LAN): say so.
+          try {
+            await navigator.clipboard.writeText(prompt);
+            setState("copied");
+          } catch {
+            setState("failed");
+          }
+        }}
       >
         {state === "copied" ? <Check aria-hidden /> : <ClipboardCopy aria-hidden />}
         {state === "copied" ? "Prompt copiado" : "Copiar prompt para agente"}

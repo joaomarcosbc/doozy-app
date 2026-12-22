@@ -126,4 +126,47 @@ test.describe("on a 375 px phone", () => {
       expect(await page.evaluate(() => window.innerWidth)).toBe(375);
     });
   });
+
+  test("a plan card's panel fits, even with long phase and dependency titles", async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    await withToken(async (token) => {
+      const api = await playwright.request.newContext({
+        baseURL,
+        extraHTTPHeaders: { authorization: `Bearer ${token}` },
+      });
+      const key = uniqueKey();
+      await api.post("/api/v1/projects", { data: { key, name: `Celular ${key}` } });
+      const long = "Integração com o GitHub e importação completa do brain do projeto";
+      const plan = [
+        `## FASE 0 — ${long}`,
+        "",
+        `### T0.1 — ${long} na primeira tarefa`,
+        "**Prompt:**",
+        "> Primeira.",
+        "",
+        "### T0.2 — Segunda",
+        "**Depende de:** T0.1",
+        "**Prompt:**",
+        `> Segunda, com um caminho longo: \`src/server/github/brain-import-and-everything-else.ts\`.`,
+        "",
+        "**Critérios de aceite:**",
+        "- [ ] Cabe na tela.",
+        "",
+      ].join("\n");
+      await api.post(`/api/v1/projects/${key}/brain-sync`, { data: { plan } });
+
+      await page.goto(`/projects/${key}/tasks/2`);
+      const panel = page.getByRole("complementary");
+      await expect(panel.getByRole("region", { name: /Do plano/ })).toBeVisible();
+      await noSideScroll(page);
+      const { scroll, client } = await panel.evaluate((el) => ({
+        scroll: el.scrollWidth,
+        client: el.clientWidth,
+      }));
+      expect(scroll).toBeLessThanOrEqual(client);
+    });
+  });
 });

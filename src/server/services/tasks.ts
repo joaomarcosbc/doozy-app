@@ -364,7 +364,8 @@ export async function updateTask(
     }
 
     // The brain owns a plan card's title (ADR-0003): reimporting would silently undo an edit made
-    // here. A card gone from the plan is no longer kept in sync, so it can be renamed.
+    // here. A card gone from the plan is no longer kept in sync, so it can be renamed; if the task
+    // comes back to the plan, the plan's title wins again.
     if (
       patch.title !== undefined &&
       patch.title !== found.title &&

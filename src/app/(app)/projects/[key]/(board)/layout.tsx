@@ -29,15 +29,16 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
 
   return (
     <>
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
+      {/* Wraps: on a phone a long name would push the section links past the screen's edge. */}
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div className="flex min-w-0 items-center gap-3">
           {project.icon ? (
             <span aria-hidden className="text-2xl">
               {project.icon}
             </span>
           ) : null}
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{project.name}</h1>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight break-words">{project.name}</h1>
             <p className="font-mono text-sm text-muted-foreground">
               {project.key}
               {project.archivedAt ? (

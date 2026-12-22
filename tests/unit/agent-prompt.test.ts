@@ -84,6 +84,23 @@ Ao começar, chame claim_task("HORTA-7") no MCP do Doozy. Cite T0.2 no nome da b
     expect(buildAgentPrompt(base)).toContain("- quem pode apagar um canteiro? Ver P3.\n");
   });
 
+  it("puts multi-line criteria on one bullet and drops an emoji lead-in", () => {
+    const text = buildAgentPrompt({
+      ...base,
+      planCriteria: [{ text: "Primeira linha\n  continua", done: false }],
+      checklist: [],
+      planPendencies: ["**⚠️ PENDÊNCIA:** algo."],
+    });
+    expect(text).toContain("Critérios de aceite:\n- [ ] Primeira linha continua\n");
+    expect(text).toContain("Pendências:\n- algo.\n");
+  });
+
+  it("doesn't repeat a ref that is the whole title", () => {
+    expect(buildAgentPrompt({ ...base, title: "T0.2" }).split("\n")[0]).toBe(
+      "Trabalhe na tarefa T0.2 do projeto Horta (HORTA-7 no Doozy).",
+    );
+  });
+
   it("keeps what a pendency's lead-in names, on one line", () => {
     const text = buildAgentPrompt({
       ...base,
