@@ -19,6 +19,7 @@ const READ_TOOLS = [
   "get_task",
   "get_today",
   "list_projects",
+  "list_questions",
   "list_tasks",
   "search",
 ];
@@ -211,6 +212,37 @@ describe("each tool through the MCP client", () => {
     expect(today.text).toMatch(/^Hoje \d{4}-\d{2}-\d{2}: 1 in progress, 1 blocked/);
     expect(today.text).toContain("MCP-1");
     expect(today.data.counts.inbox).toBeGreaterThan(0);
+  });
+});
+
+describe("list_questions (T2.7)", () => {
+  it("lists the brain's open questions; waiting_on J is João's queue", async () => {
+    const questions = [
+      "## Fecham o escopo",
+      "",
+      "| # | Pergunta | Quem | Resposta |",
+      "|---|---|---|---|",
+      "| P1 | Só para **mim**? | J | |",
+      "| P2 | Qual domínio? | J | **18/12/2026:** o próprio |",
+      "| P3 | Quem publica? | M | |",
+    ].join("\n");
+    const plan =
+      "## FASE 0 — Base\n\n### T0.1 — Uma\n**Prompt:**\n> Faça.\n\n> ⚠️ **PENDÊNCIA:** P1.\n";
+    const sync = await api.call("POST", "/projects/MCP/brain-sync", {
+      token: WRITE,
+      body: { plan, questions },
+    });
+    expect(sync.status).toBe(200);
+
+    const mine = await callTool(reader, "list_questions", { project: "MCP", waiting_on: "J" });
+    expect(mine.isError).toBe(false);
+    expect(mine.data.data.map((q: { ref: string }) => q.ref)).toEqual(["P1"]);
+    expect(mine.text).toMatch(/^1 question:\nMCP P1 \[open, J\] Só para mim\? — cited by MCP-\d+$/);
+
+    const all = await callTool(reader, "list_questions", { project: "MCP", state: "all" });
+    expect(all.data.data).toHaveLength(3);
+    const bad = await callTool(reader, "list_questions", { project: "NOPE" });
+    expect(bad.isError).toBe(true);
   });
 });
 

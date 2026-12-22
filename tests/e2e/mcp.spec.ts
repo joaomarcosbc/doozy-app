@@ -74,6 +74,7 @@ test("MCP: a read token lists only read tools; no token is 401", async ({ baseUR
           "get_task",
           "get_today",
           "list_projects",
+          "list_questions",
           "list_tasks",
           "search",
         ]);

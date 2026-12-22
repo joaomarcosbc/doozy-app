@@ -143,6 +143,7 @@ describe("plan card (T2.5)", () => {
     expect(plan).toEqual({
       epic: null,
       brain: { source: null, repo: null, planPath: null, localPath: null },
+      questions: [],
     });
   });
 });

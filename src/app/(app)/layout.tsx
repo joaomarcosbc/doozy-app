@@ -1,3 +1,4 @@
+import { UserRoundCheck } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -45,6 +46,15 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
           </Link>
           <Link href="/projects" className="text-sm text-muted-foreground hover:text-foreground">
             Projetos
+          </Link>
+          {/* Icon only below sm: the header has to fit a 375 px phone. */}
+          <Link
+            href="/me"
+            title="Precisa de mim"
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <UserRoundCheck aria-hidden className="size-4 sm:hidden" />
+            <span className="max-sm:sr-only">Precisa de mim</span>
           </Link>
         </nav>
         <div className="flex items-center gap-1">

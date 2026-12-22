@@ -24,14 +24,15 @@ import {
   ACTOR_TYPES,
   BRAIN_SOURCES,
   DEPENDENCY_SOURCES,
+  QUESTION_STATES,
   TASK_PRIORITIES,
   TASK_SOURCES,
   TASK_STATUSES,
   TOKEN_SCOPES,
 } from "@/lib/domain";
 
-// PRD §6. Phase 2/3 tables (task_links, plan_imports, questions, decisions, suggestions, ai_runs,
-// digests) are added by their own tasks.
+// PRD §6. Phase 2/3 tables (task_links, suggestions, ai_runs, digests) are added by their own
+// tasks.
 
 export const taskStatus = pgEnum("task_status", TASK_STATUSES);
 export const taskPriority = pgEnum("task_priority", TASK_PRIORITIES);
@@ -40,6 +41,7 @@ export const tokenScope = pgEnum("token_scope", TOKEN_SCOPES);
 export const taskSource = pgEnum("task_source", TASK_SOURCES);
 export const dependencySource = pgEnum("dependency_source", DEPENDENCY_SOURCES);
 export const brainSource = pgEnum("brain_source", BRAIN_SOURCES);
+export const questionState = pgEnum("question_state", QUESTION_STATES);
 
 /** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
 export const inboxNumberSeq = pgSequence("inbox_number_seq");
@@ -468,8 +470,17 @@ export const githubDeliveries = pgTable(
   (t) => [index("github_deliveries_received_idx").on(t.receivedAt)],
 );
 
-/** A warning the plan parser raised, as kept with an import (PRD 5.9). */
-export type PlanImportWarning = { code: string; message: string; line: number; ref?: string };
+/**
+ * A warning a brain parser raised, as kept with an import (PRD 5.9–5.11). `file` says which file it
+ * is about; absent means the plan.
+ */
+export type PlanImportWarning = {
+  code: string;
+  message: string;
+  line: number;
+  ref?: string;
+  file?: "questions" | "decisions";
+};
 
 /**
  * Every plan import (T2.4, PRD §6): where it came from, who ran it and what it did. The newest row is
@@ -497,6 +508,14 @@ export const planImports = pgTable(
     updated: integer("updated").notNull(),
     removed: integer("removed").notNull(),
     unchanged: integer("unchanged").notNull(),
+    /**
+     * The questions and decisions files read with the plan (T2.7), and how many entries each had.
+     * Null when that file wasn't part of the import (no path set, or not uploaded).
+     */
+    questionsPath: text("questions_path"),
+    questionCount: integer("question_count"),
+    decisionsPath: text("decisions_path"),
+    decisionCount: integer("decision_count"),
     warnings: jsonb("warnings").$type<PlanImportWarning[]>().notNull().default([]),
     actorType: actorType("actor_type").notNull(),
     actorId: text("actor_id").notNull(),
@@ -504,4 +523,71 @@ export const planImports = pgTable(
     createdAt: timestamps.createdAt,
   },
   (t) => [index("plan_imports_project_created_idx").on(t.projectId, t.createdAt)],
+);
+
+/**
+ * The brain's open questions (T2.7, PRD 5.10), as of the project's last import that read them. The
+ * brain owns them: each import that reads the questions file replaces the project's rows.
+ */
+export const questions = pgTable(
+  "questions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** `P12`. */
+    ref: text("ref").notNull(),
+    number: integer("number").notNull(),
+    /** The `##` heading above the question's table. */
+    groupTitle: text("group_title"),
+    questionMd: text("question_md").notNull(),
+    /** `Quem` as written (`J/M`). */
+    who: text("who").notNull(),
+    /** The words of `who`, uppercased: "Precisa de mim" is `'J' = ANY(waiting_on)`. */
+    waitingOn: text("waiting_on")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    contextMd: text("context_md"),
+    answerMd: text("answer_md"),
+    state: questionState("state").notNull(),
+    /** Order in the file. */
+    position: integer("position").notNull(),
+    line: integer("line").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    unique("questions_project_ref_key").on(t.projectId, t.ref),
+    index("questions_project_position_idx").on(t.projectId, t.position),
+    check("questions_ref_format", sql`${t.ref} ~ '^P[0-9]+$'`),
+  ],
+);
+
+/** A link in a decision's ADR cell, as written (relative to the decisions file). */
+export type DecisionLinkRow = { label: string; href: string };
+
+/**
+ * The brain's decisions log (T2.7, PRD 5.11), as of the project's last import that read it. Replaced
+ * whole by each import that reads `decisoes.md`.
+ */
+export const decisions = pgTable(
+  "decisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** Null when the date cell isn't `dd/mm/aaaa`; `dateText` keeps it as written. */
+    decidedOn: date("decided_on", { mode: "string" }),
+    dateText: text("date_text").notNull(),
+    decisionMd: text("decision_md").notNull(),
+    adrMd: text("adr_md"),
+    adrLinks: jsonb("adr_links").$type<DecisionLinkRow[]>().notNull().default([]),
+    /** Order in the file (the log keeps the newest on top). */
+    position: integer("position").notNull(),
+    line: integer("line").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("decisions_project_position_idx").on(t.projectId, t.position)],
 );

@@ -161,8 +161,17 @@ export async function importPlanAction(ref: unknown): Promise<FormState> {
   try {
     const result = await importPlanFromGitHub(svc, id);
     const warnings = result.warnings.length;
+    const extra = [
+      result.questionCount !== null
+        ? `${result.questionCount} ${result.questionCount === 1 ? "pergunta" : "perguntas"}`
+        : null,
+      result.decisionCount !== null
+        ? `${result.decisionCount} ${result.decisionCount === 1 ? "decisão" : "decisões"}`
+        : null,
+    ].filter(Boolean);
     message =
       `Plano importado: ${importCounts(result)}` +
+      (extra.length > 0 ? `; ${extra.join(", ")}` : "") +
       (warnings > 0 ? `; ${warnings} ${warnings === 1 ? "aviso" : "avisos"}.` : ".");
   } catch (error) {
     if (error instanceof DomainError) {

@@ -1,4 +1,4 @@
-import type { TaskPriority, TaskStatus } from "./domain";
+import type { QuestionState, TaskPriority, TaskStatus } from "./domain";
 
 /** PT-BR names for the fixed statuses (PRD 5.1). Columns have their own, editable names. */
 export const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -25,3 +25,10 @@ export const TODAY_REASON_LABELS = {
   in_progress: "Fazendo",
   inbox: "Inbox",
 } as const;
+
+/** A brain question's state (PRD 5.10). */
+export const QUESTION_STATE_LABELS: Record<QuestionState, string> = {
+  open: "Aberta",
+  partial: "Parcial",
+  answered: "Respondida",
+};

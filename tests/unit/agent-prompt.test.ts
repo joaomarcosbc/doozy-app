@@ -123,6 +123,7 @@ describe("plan helpers", () => {
 
   it("finds the questions a pendency cites", () => {
     expect(questionRefs("Ver P3 e P12, e P3 de novo; não APP3")).toEqual(["P3", "P12"]);
+    expect(questionRefs("P007 e P7; P99999999999 não")).toEqual(["P7"]);
   });
 
   it("links the plan on GitHub only for a GitHub brain", () => {

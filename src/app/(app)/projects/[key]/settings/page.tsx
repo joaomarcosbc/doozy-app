@@ -177,15 +177,16 @@ function LinkCheck({
 function PlanImportStatus({ project, last }: { project: Project; last: PlanImport | null }) {
   const how =
     project.brainSource === "github"
-      ? "Cada push na branch padrão do brain que mexe no plano reimporta sozinho. O botão lê o plano agora."
+      ? "Cada push na branch padrão do brain que mexe no plano, nas perguntas ou nas decisões reimporta sozinho. O botão lê os três agora."
       : project.brainSource === "upload"
-        ? `Envie o plano pela CLI (doozy sync-brain) ou pela API: POST /api/v1/projects/${project.key}/brain-sync.`
+        ? `Envie o plano (e, se quiser, as perguntas e as decisões) pela CLI (doozy sync-brain) ou pela API: POST /api/v1/projects/${project.key}/brain-sync.`
         : "Vincule um brain acima para importar o plano.";
   return (
     <div className="grid gap-2 text-sm">
       <p className="text-muted-foreground">
         Cada tarefa do plano vira um cartão. Reimportar atualiza o texto e nunca mexe em status,
-        coluna, ordem, etiquetas, comentários ou checklist. {how}
+        coluna, ordem, etiquetas, comentários ou checklist. As perguntas e as decisões do brain vêm
+        junto, quando o caminho delas está definido. {how}
       </p>
       {last ? (
         <div className="grid gap-1 rounded-lg border p-3">
@@ -200,16 +201,42 @@ function PlanImportStatus({ project, last }: { project: Project; last: PlanImpor
             .
           </p>
           <p className="text-muted-foreground">{importCounts(last)}.</p>
+          {last.questionCount !== null || last.decisionCount !== null ? (
+            <p className="text-muted-foreground">
+              {last.questionCount !== null ? (
+                <Link href={`/projects/${project.key}/questions`} className="underline">
+                  {last.questionCount} {last.questionCount === 1 ? "pergunta" : "perguntas"}
+                </Link>
+              ) : (
+                "Perguntas não lidas"
+              )}
+              {" · "}
+              {last.decisionCount !== null ? (
+                <Link href={`/projects/${project.key}/decisions`} className="underline">
+                  {last.decisionCount} {last.decisionCount === 1 ? "decisão" : "decisões"}
+                </Link>
+              ) : (
+                "decisões não lidas"
+              )}
+              .
+            </p>
+          ) : null}
           {last.warnings.length > 0 ? (
             <details>
               <summary className="cursor-pointer">
-                {last.warnings.length} {last.warnings.length === 1 ? "aviso" : "avisos"} do plano
+                {last.warnings.length} {last.warnings.length === 1 ? "aviso" : "avisos"} da
+                importação
               </summary>
               <ul className="mt-2 grid gap-1 pl-4 text-muted-foreground">
                 {last.warnings.map((w, i) => (
                   <li key={i} className="break-words">
                     {/* Line 0: a warning about the whole plan (a dependency cycle), not one line. */}
-                    {w.line > 0 ? `Linha ${w.line}` : "Plano"}
+                    {w.file === "questions"
+                      ? "Perguntas, "
+                      : w.file === "decisions"
+                        ? "Decisões, "
+                        : ""}
+                    {w.line > 0 ? `linha ${w.line}` : "plano"}
                     {w.ref ? ` (${w.ref})` : ""}: {w.message}
                   </li>
                 ))}

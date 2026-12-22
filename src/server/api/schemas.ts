@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   ACTOR_TYPES,
   BRAIN_SOURCES,
+  QUESTION_STATES,
   TASK_PRIORITIES,
   TASK_STATUSES,
   TOKEN_SCOPES,
@@ -346,11 +347,49 @@ export const planImportResponse = z
           message: z.string(),
           line: z.int(),
           ref: z.string().optional(),
+          file: z
+            .enum(["questions", "decisions"])
+            .optional()
+            .meta({ description: "Which file the warning is about; absent = the plan" }),
         })
         .strict(),
     ),
+    questions_path: z.string().nullable(),
+    question_count: z
+      .int()
+      .nullable()
+      .meta({ description: "Questions read with the plan; null when the file wasn't part of it" }),
+    decisions_path: z.string().nullable(),
+    decision_count: z
+      .int()
+      .nullable()
+      .meta({ description: "Decisions read with the plan; null when the file wasn't part of it" }),
     actor,
     created_at: stamp,
   })
   .strict()
   .meta({ id: "PlanImport" });
+
+export const questionResponse = z
+  .object({
+    id,
+    ref: z.string().meta({ description: "`P12`, as in the brain's questions file" }),
+    url: z.url().meta({ description: "The question in the project's Perguntas tab" }),
+    project: z.object({ id, key: z.string(), name: z.string() }).strict(),
+    group: z.string().nullable().meta({ description: "The `##` heading above its table" }),
+    question_md: z.string(),
+    who: z.string().meta({ description: "`Quem` as written, e.g. `J/M`" }),
+    waiting_on: z
+      .array(z.string())
+      .meta({ description: 'The words of `who`, uppercased: `J/M` → `["J", "M"]`' }),
+    context_md: z.string().nullable().meta({ description: "`Por que importa`" }),
+    answer_md: z.string().nullable(),
+    state: z.enum(QUESTION_STATES).meta({
+      description: "open (no answer), partial (answer starting with **Parcial), answered",
+    }),
+    cited_by: z
+      .array(z.object({ ref: z.string(), url: z.url(), title: z.string() }).strict())
+      .meta({ description: "The project's plan cards whose pendencies cite this question" }),
+  })
+  .strict()
+  .meta({ id: "Question" });

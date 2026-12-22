@@ -39,6 +39,14 @@ const brainSyncBody = z
     plan: z.string().max(PLAN_MAX_CHARS).meta({
       description: "The plan file's Markdown (the brain's `produto/Plano-Implementacao.md`)",
     }),
+    questions: z.string().max(PLAN_MAX_CHARS).optional().meta({
+      description:
+        "The questions file's Markdown (`operacao/perguntas-para-o-cliente.md`). Absent: the project's questions stay as they are",
+    }),
+    decisions: z.string().max(PLAN_MAX_CHARS).optional().meta({
+      description:
+        "The decisions log's Markdown (`decisoes.md`). Absent: the project's decisions stay as they are",
+    }),
     commit_sha: z
       .string()
       .regex(/^[0-9a-f]{7,64}$/i)
@@ -140,9 +148,9 @@ export const projectEndpoints = [
     path: "/projects/{key}/brain-sync",
     operationId: "syncBrain",
     tag,
-    summary: "Import the plan from uploaded files",
+    summary: "Import the plan, questions and decisions from uploaded files",
     description:
-      "For brains without a GitHub remote (RF-22a): send the plan's content and it goes through the same import as a GitHub brain. Refused (409) when the project's brain is on GitHub. Atomic: the whole plan applies or nothing changes. Reimporting keeps each card's status, column, order, labels, comments and checklist.",
+      "For brains without a GitHub remote (RF-22a): send the plan's content, and optionally the questions and decisions files, and they go through the same import as a GitHub brain. Refused (409) when the project's brain is on GitHub. Atomic: the whole plan, questions and decisions apply or nothing changes. Reimporting keeps each card's status, column, order, labels, comments and checklist; questions and decisions sent replace the project's copy.",
     scope: "write",
     body: brainSyncBody,
     response: S.planImportResponse,
@@ -160,6 +168,14 @@ export const projectEndpoints = [
           source: "upload",
           commitSha: body.commit_sha ?? null,
           planPath: project.planPath,
+          questions:
+            body.questions === undefined
+              ? null
+              : { markdown: body.questions, path: project.questionsPath },
+          decisions:
+            body.decisions === undefined
+              ? null
+              : { markdown: body.decisions, path: project.decisionsPath },
         }),
       );
     },

@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
 import { buildAgentPrompt } from "@/lib/agent-prompt";
+import { QUESTION_STATE_LABELS } from "@/lib/labels";
 import { todayISO } from "@/lib/dates";
 import { userServiceContext } from "@/server/auth/service-context";
 import { DomainError } from "@/server/services/errors";
@@ -39,8 +40,17 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
     loadCardExtras(svc, task.id, today),
     getTaskPlanContext(svc, task),
   ]);
+  const states = new Map(plan.questions.map((q) => [q.ref, q.state]));
   const agentPrompt = task.project
-    ? buildAgentPrompt({ ...task, project: task.project, brain: plan.brain })
+    ? buildAgentPrompt({
+        ...task,
+        project: task.project,
+        brain: plan.brain,
+        questionState: (ref) => {
+          const state = states.get(ref);
+          return state ? QUESTION_STATE_LABELS[state].toLowerCase() : undefined;
+        },
+      })
     : undefined;
   // Keyed by card, not version: a conflict re-read keeps the panel and its warning, while
   // uncontrolled fields re-key on the values they show.

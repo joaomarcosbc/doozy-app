@@ -76,6 +76,9 @@ export type PushedPlan = {
   commitSha: string;
   planPath: string;
   readAt: Date;
+  /** Read at the same commit when the project sets their paths (T2.7); null skips that part. */
+  questions?: { markdown: string; path: string } | null;
+  decisions?: { markdown: string; path: string } | null;
 };
 
 /** What the route read from GitHub before the transaction: handlers never call GitHub. */
@@ -325,8 +328,8 @@ export async function listInstalledRepos(
 }
 
 /**
- * A push to a brain's default branch that touched a plan (T2.4): reimports each project's plan,
- * read by the route at the pushed commit. A plan the import refuses (repeated refs, archived
+ * A push to a brain's default branch that touched a plan, questions or decisions (T2.4, T2.7):
+ * reimports each project's plan with its questions and decisions, read by the route at the tip. A plan the import refuses (repeated refs, archived
  * project) is recorded in the project's history and doesn't fail the delivery: redelivering it
  * would fail the same way.
  */
@@ -347,6 +350,8 @@ async function onPush(
         commitSha: plan.commitSha,
         planPath: plan.planPath,
         readAt: plan.readAt,
+        questions: plan.questions ?? null,
+        decisions: plan.decisions ?? null,
       });
       imported++;
     } catch (error) {

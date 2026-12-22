@@ -2,6 +2,8 @@ import type { z } from "zod";
 
 import type { Actor } from "@/server/auth/actor";
 import type { ActivityItem } from "@/server/services/activity";
+import { questionHref } from "@/lib/plan";
+import type { QuestionItem } from "@/server/services/brain-content";
 import type { PlanImport } from "@/server/services/plan-import";
 import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
@@ -178,8 +180,30 @@ export function serializers(origin: string) {
       removed: i.removed,
       unchanged: i.unchanged,
       warnings: i.warnings,
+      questions_path: i.questionsPath,
+      question_count: i.questionCount,
+      decisions_path: i.decisionsPath,
+      decision_count: i.decisionCount,
       actor: { type: i.actorType, id: i.actorId, name: i.actorName },
       created_at: stamp(i.createdAt),
+    }),
+    question: (q: QuestionItem): Out<typeof S.questionResponse> => ({
+      id: q.id,
+      ref: q.ref,
+      url: url(questionHref(q.project.key, q.ref, q.state)),
+      project: { id: q.project.id, key: q.project.key, name: q.project.name },
+      group: q.groupTitle,
+      question_md: q.questionMd,
+      who: q.who,
+      waiting_on: q.waitingOn,
+      context_md: q.contextMd,
+      answer_md: q.answerMd,
+      state: q.state,
+      cited_by: q.citedBy.map((c) => ({
+        ref: c.ref,
+        url: url(`/projects/${q.project.key}/tasks/${c.number}`),
+        title: c.title,
+      })),
     }),
     activity: (a: ActivityItem): Out<typeof S.activityResponse> => ({
       id: a.id,

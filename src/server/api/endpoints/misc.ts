@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
+import { listQuestions, QUESTION_FILTER_STATES } from "@/server/services/brain-content";
 import { listAllLabels } from "@/server/services/labels";
 import { searchTasks } from "@/server/services/search";
 import { getToday } from "@/server/services/today";
@@ -17,6 +18,27 @@ export const searchQuery = z
     label: z.string().min(1).max(40).optional(),
     archived: z.enum(["include", "exclude", "only"]).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const questionsQuery = z
+  .object({
+    project: z
+      .string()
+      .min(1)
+      .max(80)
+      .optional()
+      .meta({ description: "A project key; without it, every active project" }),
+    waiting_on: z
+      .string()
+      .trim()
+      .min(1)
+      .max(40)
+      .optional()
+      .meta({ description: "A word of `Quem`, e.g. `J` (João): his questions" }),
+    state: z.enum(QUESTION_FILTER_STATES).optional().meta({
+      description: "Default `unanswered` (open or partial); `all` for every question",
+    }),
   })
   .strict();
 
@@ -57,6 +79,27 @@ export const miscEndpoints = [
     response: S.listOf(S.searchResultResponse),
     run: async ({ svc, query, out }) => ({
       data: (await searchTasks(svc, query)).map(out.searchResult),
+    }),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/questions",
+    operationId: "listQuestions",
+    tag: "Brain",
+    summary: "Questions from the brains",
+    description:
+      "The questions in each project's brain (PRD 5.10), read with the plan, in project then file order. By default only the unanswered ones (open or partial). `waiting_on=J` is João's queue, \"Precisa de mim\". Read-only: answer them in the brain.",
+    scope: "read",
+    query: questionsQuery,
+    response: S.listOf(S.questionResponse),
+    run: async ({ svc, query, out }) => ({
+      data: (
+        await listQuestions(svc, {
+          project: query.project,
+          waitingOn: query.waiting_on,
+          state: query.state,
+        })
+      ).map(out.question),
     }),
   }),
   endpoint({
