@@ -220,6 +220,9 @@ export const taskDetailResponse = z
       .nullable()
       .meta({ description: "The plan task it comes from (T2.4), e.g. T2.6; null if manual" }),
     column: z.object({ id, name: z.string() }).strict().nullable(),
+    assignee: actor.nullable().meta({
+      description: "Who took the card with claim_task (an agent token, or João); null when nobody",
+    }),
     checklist: z.array(checklistItemResponse),
     links: z.array(taskLinkResponse).meta({
       description: "Branches, PRs and commits that cite the card (PRs first)",
@@ -231,6 +234,58 @@ export const taskDetailResponse = z
   })
   .strict()
   .meta({ id: "TaskDetail" });
+
+export const claimResponse = z
+  .object({
+    task: taskDetailResponse,
+    claimed: z.boolean().meta({
+      description: "false: you already had it in progress, nothing changed",
+    }),
+    taken_from: actor.nullable().meta({
+      description:
+        "Who had it before: an idle claim (24 h without activity), or any claim when João takes it",
+    }),
+  })
+  .strict()
+  .meta({ id: "Claim" });
+
+export const nextTaskResponse = z
+  .object({
+    task: taskDetailResponse.nullable().meta({ description: "null: no card is ready" }),
+    reason: z.string().meta({ description: "Why this card, or why none" }),
+    skipped: z
+      .array(
+        z
+          .object({
+            ref: z.string(),
+            plan_ref: z.string().nullable(),
+            title: z.string(),
+            why: z.array(z.string()),
+          })
+          .strict(),
+      )
+      .meta({ description: "Open cards that come before it in order, and why each isn't ready" }),
+  })
+  .strict()
+  .meta({ id: "NextTask" });
+
+export const taskPromptResponse = z
+  .object({
+    ref: z.string(),
+    plan_ref: z.string().nullable(),
+    prompt: z.string().meta({ description: "PRD 5.13, the same text as the card's copy button" }),
+  })
+  .strict()
+  .meta({ id: "TaskPrompt" });
+
+export const linkPullRequestResponse = z
+  .object({
+    task: taskDetailResponse,
+    link: taskLinkResponse,
+    created: z.boolean().meta({ description: "false: it was linked already" }),
+  })
+  .strict()
+  .meta({ id: "PullRequestLink" });
 
 export const commentResponse = z
   .object({

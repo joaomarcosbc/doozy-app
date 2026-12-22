@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createColumnInput, reorderColumnsInput, updateColumnInput } from "@/lib/schemas/column";
 import { createProjectInput, updateProjectInput } from "@/lib/schemas/project";
 import { listProjectActivity } from "@/server/services/activity";
+import { nextTask } from "@/server/services/agent-work";
 import { conflict } from "@/server/services/errors";
 import { importPlan, PLAN_MAX_CHARS } from "@/server/services/plan-import";
 import { getBoard } from "@/server/services/board";
@@ -191,6 +192,30 @@ export const projectEndpoints = [
     scope: "read",
     response: S.boardResponse,
     run: async ({ svc, params, out }) => out.board(await getBoard(svc, params.key)),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/projects/{key}/next-task",
+    operationId: "nextTask",
+    tag: "Agents",
+    summary: "The card to work on next, by rule",
+    description:
+      "The first open card, in order of phase (the plan's), then the plan ref's phase and task numbers (T2.10 → 2, 10), then card number, that is not done in the plan (a divergence), not blocked, has every dependency done (in Doozy or in the plan; archived ones don't count), has no open pendency (one citing no question, or a question not answered), is not in review and is not taken (in progress with someone else as assignee who did something on it in the last 24 h, or in progress with no assignee). `reason` says why; `skipped`, why not the cards before it. Doesn't claim it: call claim next.",
+    scope: "read",
+    response: S.nextTaskResponse,
+    run: async ({ svc, params, out }) => {
+      const next = await nextTask(svc, params.key);
+      return {
+        task: next.task ? out.taskDetail(next.task) : null,
+        reason: next.reason,
+        skipped: next.skipped.map((s) => ({
+          ref: s.ref,
+          plan_ref: s.planRef,
+          title: s.title,
+          why: s.why,
+        })),
+      };
+    },
   }),
   endpoint({
     method: "GET",

@@ -194,6 +194,17 @@ export function TaskPanel({
               </dd>
             </>
           ) : null}
+          {task.assignee ? (
+            <>
+              <dt className="text-sm leading-none font-medium">Responsável</dt>
+              <dd className="min-w-0 truncate">
+                {task.assignee.name}
+                {task.assignee.type === "agent" ? (
+                  <span className="text-muted-foreground"> (agente)</span>
+                ) : null}
+              </dd>
+            </>
+          ) : null}
           <dt>
             <Label htmlFor={`${uid}-priority`}>Prioridade</Label>
           </dt>

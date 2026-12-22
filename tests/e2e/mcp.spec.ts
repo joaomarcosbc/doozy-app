@@ -51,6 +51,22 @@ test("MCP through the real server: create, move, and the token in the card's his
           }),
         );
         expect(moved).toMatchObject({ status: "in_progress" });
+
+        // T2.10: next_task picks the open card, claim_task takes it.
+        json(
+          await client.callTool({
+            name: "create_task",
+            arguments: { project: key, title: "Cartão Y" },
+          }),
+        );
+        const next = json(
+          await client.callTool({ name: "next_task", arguments: { project: key } }),
+        );
+        expect(next).toMatchObject({ task: { ref: `${key}-2` } });
+        const claimed = json(
+          await client.callTool({ name: "claim_task", arguments: { ref: `${key}-2` } }),
+        );
+        expect(claimed).toMatchObject({ claimed: true, task: { status: "in_progress" } });
       } finally {
         await client.close();
       }
@@ -58,6 +74,13 @@ test("MCP through the real server: create, move, and the token in the card's his
       await page.goto(`/projects/${key}/tasks/1`);
       const history = page.getByRole("list", { name: "Histórico do cartão" });
       await expect(history.locator("[data-actor=agent]").first()).toContainText("e2e-mcp");
+
+      await page.goto(`/projects/${key}/tasks/2`);
+      const panel = page.getByRole("complementary");
+      await expect(panel.getByRole("definition").filter({ hasText: "e2e-mcp" })).toContainText(
+        "(agente)",
+      );
+      await expect(panel.getByText("Peguei este cartão")).toBeVisible();
     },
     { name: "e2e-mcp" },
   );
@@ -72,10 +95,12 @@ test("MCP: a read token lists only read tools; no token is 401", async ({ baseUR
         expect(names).toEqual([
           "get_project",
           "get_task",
+          "get_task_prompt",
           "get_today",
           "list_projects",
           "list_questions",
           "list_tasks",
+          "next_task",
           "search",
         ]);
       } finally {

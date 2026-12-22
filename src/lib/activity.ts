@@ -174,6 +174,22 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
         changes: changes(["ref"]),
       };
     }
+    case "task.claimed": {
+      const from = isChange(d.assignee) ? str(d.assignee.from) : "";
+      return {
+        summary: from ? `assumiu o cartão, que estava com ${from}` : "pegou o cartão",
+        changes: [],
+      };
+    }
+    case "task.linked": {
+      const what =
+        d.kind === "pr"
+          ? `o PR #${str(d.ref)}`
+          : d.kind === "branch"
+            ? `a branch ${str(d.ref)}`
+            : `o commit ${str(d.ref).slice(0, 7)}`;
+      return { summary: `ligou ${what} de ${str(d.repo)}`.trim(), changes: [] };
+    }
     case "task.archived":
       return { summary: "arquivou o cartão", changes: [] };
     case "task.unarchived":

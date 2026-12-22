@@ -6,8 +6,10 @@ import type { DbOrTx, Tx } from "@/server/db/client";
 import { commitChecks, projects, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
 
-import type { ServiceContext, TxContext } from "./context";
-import { findTask, updateTask, type Task } from "./tasks";
+import { withTransaction, type ServiceContext, type TxContext } from "./context";
+import { conflict, validationFailed } from "./errors";
+import { findTask, lockTask, updateTask, type Task } from "./tasks";
+import { parseInput } from "./validation";
 
 /**
  * Cards ↔ branches, PRs and commits (T2.8, PRD 5.12, RF-28, RF-29). Webhook handlers, run inside
@@ -607,4 +609,118 @@ export async function listOpenPullRequests(svc: ServiceContext): Promise<OpenPul
     prs.set(id, pr);
   }
   return [...prs.values()];
+}
+
+const PR_URL =
+  /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/;
+
+export const linkPullRequestInput = z
+  .object({
+    url: z
+      .string()
+      .trim()
+      .max(500)
+      .regex(PR_URL, "A GitHub pull request URL: https://github.com/owner/repo/pull/N")
+      .refine((url) => pullRequestOf(url) !== null, "Not a repository name: `.` or `..`"),
+    title: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** `owner/repo` and the PR number (`007` → `7`) of a PR URL; null when it names no repo. */
+function pullRequestOf(url: string): { repo: string; number: string } | null {
+  const m = PR_URL.exec(url);
+  if (!m) return null;
+  const [, owner, rawName, n] = m;
+  const name = rawName.replace(/\.git$/, "");
+  if ([owner, name].some((part) => part === "" || part === "." || part === "..")) return null;
+  return { repo: `${owner}/${name}`, number: String(Number(n)) };
+}
+export type LinkPullRequestInput = z.input<typeof linkPullRequestInput>;
+
+/**
+ * `link_pull_request` (T2.10): links a PR to a card by hand, for a PR whose title and branch don't
+ * cite it. Never calls GitHub: the PR's state stays unknown (null) until a webhook for it arrives,
+ * which then updates this same link. A hand-made link counts as a citation in the title, so the
+ * PR's merge moves the card (with the project's automation on). The repo is spelled as the
+ * project link spells it, when it's a linked repo, so webhooks find the row. Linking it again
+ * changes nothing.
+ */
+export async function linkPullRequest(
+  svc: ServiceContext,
+  ref: string,
+  input: LinkPullRequestInput,
+): Promise<{ link: TaskLink; created: boolean }> {
+  const data = parseInput(linkPullRequestInput, input);
+  const { repo: typed, number } = pullRequestOf(data.url)!;
+  return withTransaction(svc, async (ctx) => {
+    // Locked and read again: the archive check uses the row as it is once the lock is granted.
+    const found = await lockTask(ctx.tx, ref);
+    if (!found.projectId) {
+      throw validationFailed([{ path: ["ref"], message: "Triage the card into a project first" }]);
+    }
+    if (found.archivedAt) throw conflict("The card is archived", { reason: "archived" });
+
+    const wanted = typed.toLowerCase();
+    const [linked] = await ctx.tx
+      .select({ appRepo: projects.appRepo, brainRepo: projects.brainRepo })
+      .from(projects)
+      .where(
+        or(
+          sql`lower(${projects.appRepo}) = ${wanted}`,
+          sql`lower(${projects.brainRepo}) = ${wanted}`,
+        ),
+      )
+      .limit(1);
+    const repo =
+      [linked?.appRepo, linked?.brainRepo].find((r) => r?.toLowerCase() === wanted) ?? typed;
+
+    const [existing] = await ctx.tx
+      .select({ id: taskLinks.id, movesCard: taskLinks.movesCard, title: taskLinks.title })
+      .from(taskLinks)
+      .where(
+        and(
+          eq(taskLinks.taskId, found.id),
+          eq(taskLinks.kind, "pr"),
+          eq(taskLinks.repo, repo),
+          eq(taskLinks.ref, number),
+        ),
+      );
+    let created = false;
+    if (!existing) {
+      await upsertLink(ctx, found, {
+        kind: "pr",
+        repo,
+        ref: number,
+        url: `https://github.com/${repo}/pull/${number}`,
+        title: data.title ?? null,
+        state: null,
+        movesCard: true,
+      });
+      created = true;
+    } else if (!existing.movesCard || (data.title && !existing.title)) {
+      // Linked before by a mention in a PR body: linked by hand, it's now the card's PR.
+      await ctx.tx
+        .update(taskLinks)
+        .set({
+          movesCard: true,
+          title: existing.title ?? data.title ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(taskLinks.id, existing.id));
+      if (!existing.movesCard) {
+        await ctx.record({
+          action: "task.linked",
+          entityType: "task",
+          entityId: found.id,
+          projectId: found.projectId,
+          taskId: found.id,
+          diff: { kind: "pr", repo, ref: number, moves_card: true },
+        });
+      }
+    }
+    const link = ((await linksOf(ctx.tx, [found.id])).get(found.id) ?? []).find(
+      (l) => l.kind === "pr" && l.repo === repo && l.ref === number,
+    )!;
+    return { link, created };
+  });
 }

@@ -8,6 +8,7 @@ import {
   addItemBody,
   commentBody,
   createTaskBody,
+  linkBody,
   moveBody,
   tasksQuery,
   updateItemBody,
@@ -141,6 +142,8 @@ function taskText(t: TaskDetailOut, verb?: string): string {
   return [
     `${verb ? `${verb} ` : ""}${t.ref}: ${t.title}`,
     `${where} · ${flags(t)} · version ${t.version}`,
+    t.plan_ref ? `Plan task: ${t.plan_ref}` : null,
+    t.assignee ? `Assignee: ${t.assignee.name} (${t.assignee.type})` : null,
     t.blocked && t.blocked_reason ? `Blocked: ${t.blocked_reason}` : null,
     t.labels.length ? `Labels: ${t.labels.join(", ")}` : null,
     t.checklist.length ? `Checklist: ${done}/${t.checklist.length} done` : null,
@@ -459,6 +462,82 @@ export const TOOLS: Tool[] = [
         return `${q.project.key} ${q.ref} [${q.state}${q.who ? `, ${q.who}` : ""}] ${oneLineText(q.question_md)}${cited}`;
       });
       return { text: listText(data.length, "question", lines), data: { data } };
+    },
+  }),
+  tool({
+    name: "next_task",
+    title: "Pick the next card to work on",
+    description:
+      "The card to work on next in a project, by rule (no AI): the first open card, in order of plan phase, then plan ref (T2.10 → phase 2, task 10), then card number, that is not done in the plan (a divergence), not blocked, has every dependency done (in Doozy or in the plan; archived ones don't count), has no open pendency (one that cites no question, or cites a question not answered), is not in review and is not taken by someone else (in progress with another assignee active on it in the last 24 h, or in progress with no assignee). Answers with the card, the reason for the choice, and why each card before it was skipped. It doesn't take the card: call claim_task next, then get_task_prompt.",
+    scope: "read",
+    input: z.object({ project: projectKey }).strict(),
+    run: async (ctx, input) => {
+      const next = await call<Out<typeof S.nextTaskResponse>>("nextTask", ctx, {
+        params: { key: input.project },
+      });
+      const skipped = next.skipped.map(
+        (s) => `  ${s.plan_ref ? `${s.plan_ref} (${s.ref})` : s.ref}: ${s.why.join("; ")}`,
+      );
+      return {
+        text: [
+          next.task ? taskText(next.task, "Next:") : "No card is ready.",
+          `Why: ${next.reason}`,
+          ...(skipped.length ? ["Skipped:", ...skipped] : []),
+        ].join("\n"),
+        data: next,
+      };
+    },
+  }),
+  tool({
+    name: "claim_task",
+    title: "Take a card",
+    description:
+      "Marks a card as yours before you start on it: it goes to in_progress with you (this token) as its assignee, and a comment on the card says you took it. Fails with conflict when it is done, blocked or archived, or when it is in progress with another agent as assignee who did something on it in the last 24 h (details.free_after says when it frees up); pick another card then (next_task). Claiming a card you already have in progress changes nothing.",
+    scope: "write",
+    input: z.object({ ref }).strict(),
+    run: async (ctx, input) => {
+      const r = await call<Out<typeof S.claimResponse>>("claimTask", ctx, {
+        params: { ref: input.ref },
+      });
+      const verb = !r.claimed
+        ? "Already yours:"
+        : r.taken_from
+          ? "Claimed (taken from an idle claim by " + r.taken_from.name + "):"
+          : "Claimed";
+      return { text: taskText(r.task, verb), data: r };
+    },
+  }),
+  tool({
+    name: "get_task_prompt",
+    title: "Get a card's prompt for an agent",
+    description:
+      "The ready-made prompt to work on a card (PRD 5.13), the same text as the card's \"Copiar prompt para agente\": what to read first, the plan's prompt (or the card's description), acceptance criteria and checklist, pendencies with their questions' state, and to call claim_task and cite the plan ref (e.g. T2.10) in the branch name and PR title. Project cards only.",
+    scope: "read",
+    input: z.object({ ref }).strict(),
+    run: async (ctx, input) => {
+      const r = await call<Out<typeof S.taskPromptResponse>>("getTaskPrompt", ctx, {
+        params: { ref: input.ref },
+      });
+      return { text: r.prompt, data: r };
+    },
+  }),
+  tool({
+    name: "link_pull_request",
+    title: "Link a pull request to a card",
+    description:
+      "Links a GitHub PR (url: https://github.com/owner/repo/pull/N) to a card by hand, when the PR's title and branch don't cite the card (a PR titled or branched with the card's KEY-N or plan ref links itself). Doozy doesn't call GitHub here: the PR's state shows once GitHub sends an event for it, and its merge then moves the card like any PR of the card. title: optional, shown until then. Linking it again changes nothing.",
+    scope: "write",
+    input: z.object({ ref, ...linkBody.wire.shape }).strict(),
+    run: async (ctx, input) => {
+      const { ref: target, ...body } = input;
+      const r = await call<Out<typeof S.linkPullRequestResponse>>("linkPullRequest", ctx, {
+        params: { ref: target },
+        body: defined(body),
+      });
+      return {
+        text: `${r.created ? "Linked" : "Already linked:"} ${r.link.repo}#${r.link.ref} to ${r.task.ref} (${r.link.url}).`,
+        data: r,
+      };
     },
   }),
 ];

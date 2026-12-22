@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, max, ne, sql } from "drizzle-orm";
 import { generateKeyBetween } from "fractional-indexing";
 
-import type { TaskPriority, TaskStatus } from "@/lib/domain";
+import type { ActorType, TaskPriority, TaskStatus } from "@/lib/domain";
 import {
   addChecklistItemInput,
   createTaskInput,
@@ -23,6 +23,7 @@ import {
 import type { DbOrTx, Tx } from "@/server/db/client";
 import {
   activity,
+  agentTokens,
   checklistItems,
   columns,
   inboxNumberSeq,
@@ -31,6 +32,7 @@ import {
   projects,
   taskLabels,
   tasks,
+  users,
 } from "@/server/db/schema";
 
 import { firstColumnOf } from "./columns";
@@ -106,7 +108,7 @@ async function requireTask(db: DbOrTx, ref: string): Promise<Task> {
  * The card, locked and read again: decisions (status, block, archive) must use the row as it is
  * once the lock is granted, not as it was before another write finished.
  */
-async function lockTask(tx: Tx, ref: string): Promise<Task> {
+export async function lockTask(tx: Tx, ref: string): Promise<Task> {
   const found = await requireTask(tx, ref);
   const [row] = await tx.select().from(tasks).where(eq(tasks.id, found.id)).for("update");
   if (!row) throw notFound("task", ref);
@@ -289,7 +291,36 @@ export type TaskDetail = Task & {
   dependencies: Dependency[];
   /** Branches, PRs and commits that cite it (T2.8), PRs first, with each PR's CI. */
   links: TaskLink[];
+  /** Who took the card (`claim_task`, T2.10); null when nobody did. */
+  assignee: Assignee | null;
 };
+
+/** A card's assignee, with the name it is shown under. */
+export type Assignee = { type: ActorType; id: string; name: string };
+
+/** The assignee's current name: the token's or the user's; the id when it's gone. */
+export async function assigneeOf(
+  db: DbOrTx,
+  task: Pick<Task, "assigneeType" | "assigneeId">,
+): Promise<Assignee | null> {
+  const { assigneeType: type, assigneeId: id } = task;
+  if (!type || !id) return null;
+  let name: string | undefined;
+  if (type === "agent") {
+    [{ name } = { name: undefined }] = await db
+      .select({ name: agentTokens.name })
+      .from(agentTokens)
+      .where(eq(agentTokens.id, id));
+  } else if (type === "user") {
+    [{ name } = { name: undefined }] = await db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, id));
+  } else {
+    name = type === "github" ? "GitHub" : "Doozy";
+  }
+  return { type, id, name: name ?? id };
+}
 
 /** A card with everything the detail panel and the API show. */
 export async function getTask(svc: ServiceContext, ref: string): Promise<TaskDetail> {
@@ -324,10 +355,12 @@ export async function getTask(svc: ServiceContext, ref: string): Promise<TaskDet
     .orderBy(asc(checklistItems.position));
   const dependencies = await dependenciesOf(svc.db, task.id);
   const links = (await linksOf(svc.db, [task.id])).get(task.id) ?? [];
+  const assignee = await assigneeOf(svc.db, task);
   return {
     ...task,
     dependencies,
     links,
+    assignee,
     ref: formatTaskRef(task, projectRow?.key),
     project: projectRow ?? null,
     column: columnRow ?? null,
