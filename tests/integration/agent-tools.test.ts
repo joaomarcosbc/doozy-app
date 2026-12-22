@@ -8,9 +8,10 @@ import { withTransaction } from "@/server/services/context";
 import { DomainError } from "@/server/services/errors";
 import { linkPullRequest, onPullRequest } from "@/server/services/github-links";
 import { importPlan } from "@/server/services/plan-import";
-import { createProject } from "@/server/services/projects";
+import { addComment } from "@/server/services/comments";
+import { archiveProject, createProject } from "@/server/services/projects";
 import { agentPromptFor, getTaskPlanContext } from "@/server/services/task-plan";
-import { createTask, getTask, updateTask } from "@/server/services/tasks";
+import { archiveTask, createTask, getTask, updateTask } from "@/server/services/tasks";
 import { createAgentToken } from "@/server/services/tokens";
 
 import { apiClient } from "../helpers/api";
@@ -241,6 +242,62 @@ describe("next_task (T2.10)", () => {
     expect(next.reason).toContain("it has no dependencies");
   });
 
+  it("a card done in the plan is skipped as a divergence, and counts as done for its dependents", async () => {
+    const { key, project } = await planProject(QUESTIONS("**05/12/2026:** os dois"));
+    await testDb.db
+      .update(tasks)
+      .set({ planDone: true })
+      .where(and(eq(tasks.projectId, project.id), eq(tasks.planRef, "T2.2")));
+    const next = await nextTask(ctx(), key);
+    expect(next.skipped[0]).toMatchObject({
+      planRef: "T2.2",
+      why: ["done in the plan, but the card is backlog (a divergence: João decides)"],
+    });
+    expect(next.task?.planRef).toBe("T2.3");
+    expect(next.reason).toContain("every dependency is done (T2.2)");
+  });
+
+  it("an archived dependency doesn't block, as on the board", async () => {
+    const { key, project } = await planProject();
+    await testDb.db
+      .update(tasks)
+      .set({ archivedAt: new Date() })
+      .where(and(eq(tasks.projectId, project.id), eq(tasks.planRef, "T2.2")));
+    const next = await nextTask(ctx(), key);
+    expect(next.task?.planRef).toBe("T2.3");
+    expect(next.reason).toContain("it has no dependencies");
+  });
+
+  it("a claim holds only in progress: a card moved back is free again", async () => {
+    const [a, b] = await agents("hold-a", "hold-b");
+    const { key, refOf } = await planProject();
+    const ref = await refOf("T2.5");
+    await claimTask(ctx(a.actor), ref);
+    expect((await nextTask(ctx(b.actor), key)).task?.planRef).toBe("T2.10");
+    await updateTask(ctx(), ref, { status: "todo" }); // João moves it back
+    const next = await nextTask(ctx(b.actor), key);
+    expect(next.task?.planRef).toBe("T2.5");
+    expect(next.task?.assignee?.name).toBe("hold-a"); // kept, as a record
+    const taken = await claimTask(ctx(b.actor), ref);
+    expect(taken).toMatchObject({ claimed: true, takenFrom: null });
+    expect(taken.task.assignee?.name).toBe("hold-b");
+  });
+
+  it("cards without a phase: by the ref's phase number, then task number", async () => {
+    const project = await createProject(ctx(), { key: "AWNOP", name: "Sem fases" });
+    await importPlan(ctx(), project.key, {
+      source: "upload",
+      markdown: ["T3.1", "T2.10", "T2.5"]
+        .flatMap((r) => [`### ${r} — Tarefa ${r}`, "**Prompt:**", "> Faça.", ""])
+        .join("\n"),
+    });
+    const next = await nextTask(ctx(), project.key);
+    expect(next.task?.planRef).toBe("T2.5");
+    expect(next.reason).toContain("in plan order (no phase");
+    await updateTask(ctx(), next.task!.id, { blocked: true, blockedReason: "x" });
+    expect((await nextTask(ctx(), project.key)).task?.planRef).toBe("T2.10");
+  });
+
   it("API and MCP: GET /projects/{key}/next-task with a read token", async () => {
     const { key } = await planProject();
     const { value } = await createAgentToken(ctx(), { name: "next-leitor", scope: "read" });
@@ -305,6 +362,8 @@ describe("claim_task (T2.10)", () => {
     expect(err.details).toMatchObject({ reason: "claimed", assignee: { name: "claim-b1" } });
 
     await age(ref);
+    // Only the claimant's own activity keeps the card: João commenting now doesn't.
+    await addComment(ctx(), ref, { bodyMd: "Como vai?" });
     const taken = await claimTask(ctx(b.actor), ref);
     expect(taken.takenFrom).toMatchObject({ type: "agent", name: "claim-b1" });
     expect(taken.task.assignee?.name).toBe("claim-b2");
@@ -337,6 +396,12 @@ describe("claim_task (T2.10)", () => {
     );
     const inbox = await createTask(ctx(), { title: "Solto" });
     expect((await errorOf(claimTask(ctx(a.actor), inbox.id))).code).toBe("validation_failed");
+
+    const other = await planProject();
+    await archiveProject(ctx(), other.key);
+    expect((await errorOf(claimTask(ctx(a.actor), await other.refOf("T2.5")))).details).toEqual({
+      reason: "project_archived",
+    });
   });
 
   it("two agents at the same time: one wins, the other gets conflict", async () => {
@@ -524,5 +589,35 @@ describe("link_pull_request (T2.10)", () => {
     expect(tool.isError).toBe(false);
     expect(tool.text).toBe(`Already linked: exemplo/outro#7 to ${ref} (${url}).`);
     await agent.close();
+  });
+
+  it("normalizes the PR number, refuses . and .. as names, and archived cards", async () => {
+    const [a] = await agents("link-norm");
+    const { refOf } = await planProject();
+    const ref = await refOf("T2.3");
+    const padded = await linkPullRequest(ctx(a.actor), ref, {
+      url: "https://github.com/exemplo/outro/pull/007",
+    });
+    expect(padded.link).toMatchObject({
+      ref: "7",
+      url: "https://github.com/exemplo/outro/pull/7",
+    });
+    for (const url of [
+      "https://github.com/exemplo/./pull/1",
+      "https://github.com/exemplo/../pull/1",
+      "https://github.com/exemplo/.git/pull/1",
+    ]) {
+      expect((await errorOf(linkPullRequest(ctx(a.actor), ref, { url }))).code).toBe(
+        "validation_failed",
+      );
+    }
+    await archiveTask(ctx(), ref);
+    expect(
+      (
+        await errorOf(
+          linkPullRequest(ctx(a.actor), ref, { url: "https://github.com/exemplo/outro/pull/8" }),
+        )
+      ).details,
+    ).toEqual({ reason: "archived" });
   });
 });

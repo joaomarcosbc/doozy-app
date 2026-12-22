@@ -7,8 +7,8 @@ import { commitChecks, projects, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
-import { conflict, notFound, validationFailed } from "./errors";
-import { findTask, updateTask, type Task } from "./tasks";
+import { conflict, validationFailed } from "./errors";
+import { findTask, lockTask, updateTask, type Task } from "./tasks";
 import { parseInput } from "./validation";
 
 /**
@@ -620,10 +620,21 @@ export const linkPullRequestInput = z
       .string()
       .trim()
       .max(500)
-      .regex(PR_URL, "A GitHub pull request URL: https://github.com/owner/repo/pull/N"),
+      .regex(PR_URL, "A GitHub pull request URL: https://github.com/owner/repo/pull/N")
+      .refine((url) => pullRequestOf(url) !== null, "Not a repository name: `.` or `..`"),
     title: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
+
+/** `owner/repo` and the PR number (`007` → `7`) of a PR URL; null when it names no repo. */
+function pullRequestOf(url: string): { repo: string; number: string } | null {
+  const m = PR_URL.exec(url);
+  if (!m) return null;
+  const [, owner, rawName, n] = m;
+  const name = rawName.replace(/\.git$/, "");
+  if ([owner, name].some((part) => part === "" || part === "." || part === "..")) return null;
+  return { repo: `${owner}/${name}`, number: String(Number(n)) };
+}
 export type LinkPullRequestInput = z.input<typeof linkPullRequestInput>;
 
 /**
@@ -640,16 +651,14 @@ export async function linkPullRequest(
   input: LinkPullRequestInput,
 ): Promise<{ link: TaskLink; created: boolean }> {
   const data = parseInput(linkPullRequestInput, input);
-  const [, owner, rawName, number] = PR_URL.exec(data.url)!;
-  const typed = `${owner}/${rawName.replace(/\.git$/, "")}`;
+  const { repo: typed, number } = pullRequestOf(data.url)!;
   return withTransaction(svc, async (ctx) => {
-    const found = await findTask(ctx.tx, ref);
-    if (!found) throw notFound("task", ref);
+    // Locked and read again: the archive check uses the row as it is once the lock is granted.
+    const found = await lockTask(ctx.tx, ref);
     if (!found.projectId) {
       throw validationFailed([{ path: ["ref"], message: "Triage the card into a project first" }]);
     }
     if (found.archivedAt) throw conflict("The card is archived", { reason: "archived" });
-    await lockCards(ctx.tx, [found.id]);
 
     const wanted = typed.toLowerCase();
     const [linked] = await ctx.tx

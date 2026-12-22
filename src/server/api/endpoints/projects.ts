@@ -200,7 +200,7 @@ export const projectEndpoints = [
     tag: "Agents",
     summary: "The card to work on next, by rule",
     description:
-      "The first open card, in order of phase (the plan's), then plan task number, then card number, that is not blocked, has every dependency done, has no open pendency (one citing no question, or a question not answered), is not in review and is not taken (someone else's claim with activity in the last 24 h, or in progress with no claim). `reason` says why; `skipped`, why not the cards before it. Doesn't claim it: call claim next.",
+      "The first open card, in order of phase (the plan's), then the plan ref's phase and task numbers (T2.10 → 2, 10), then card number, that is not done in the plan (a divergence), not blocked, has every dependency done (in Doozy or in the plan; archived ones don't count), has no open pendency (one citing no question, or a question not answered), is not in review and is not taken (in progress with someone else as assignee who did something on it in the last 24 h, or in progress with no assignee). `reason` says why; `skipped`, why not the cards before it. Doesn't claim it: call claim next.",
     scope: "read",
     response: S.nextTaskResponse,
     run: async ({ svc, params, out }) => {

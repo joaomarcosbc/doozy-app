@@ -468,7 +468,7 @@ export const TOOLS: Tool[] = [
     name: "next_task",
     title: "Pick the next card to work on",
     description:
-      "The card to work on next in a project, by rule (no AI): the first open card, in order of plan phase, then plan task number (T2.10 → 10), then card number, that is not blocked, has every dependency done, has no open pendency (one that cites no question, or cites a question not answered), is not in review and is not taken by someone else (a claim with activity in the last 24 h, or in progress with no claim). Answers with the card, the reason for the choice, and why each card before it was skipped. It doesn't take the card: call claim_task next, then get_task_prompt.",
+      "The card to work on next in a project, by rule (no AI): the first open card, in order of plan phase, then plan ref (T2.10 → phase 2, task 10), then card number, that is not done in the plan (a divergence), not blocked, has every dependency done (in Doozy or in the plan; archived ones don't count), has no open pendency (one that cites no question, or cites a question not answered), is not in review and is not taken by someone else (in progress with another assignee active on it in the last 24 h, or in progress with no assignee). Answers with the card, the reason for the choice, and why each card before it was skipped. It doesn't take the card: call claim_task next, then get_task_prompt.",
     scope: "read",
     input: z.object({ project: projectKey }).strict(),
     run: async (ctx, input) => {
@@ -492,7 +492,7 @@ export const TOOLS: Tool[] = [
     name: "claim_task",
     title: "Take a card",
     description:
-      "Marks a card as yours before you start on it: it goes to in_progress with you (this token) as its assignee, and a comment on the card says you took it. Fails with conflict when it is done, archived or blocked, or when another agent claimed it and the card had activity in the last 24 h (details.free_after says when it frees up); pick another card then (next_task). Claiming a card you already have in progress changes nothing.",
+      "Marks a card as yours before you start on it: it goes to in_progress with you (this token) as its assignee, and a comment on the card says you took it. Fails with conflict when it is done, blocked or archived, or when it is in progress with another agent as assignee who did something on it in the last 24 h (details.free_after says when it frees up); pick another card then (next_task). Claiming a card you already have in progress changes nothing.",
     scope: "write",
     input: z.object({ ref }).strict(),
     run: async (ctx, input) => {

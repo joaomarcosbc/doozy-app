@@ -22,29 +22,36 @@ import {
 import { updateVersioned } from "./versioning";
 
 /**
- * Agent work (T2.10, PRD 5.7, RF-32): `claim_task` and `next_task`. A claimed card is the
- * claimer's until it has been idle (no activity at all) for this long; then anyone may take it.
+ * Agent work (T2.10, PRD 5.7, RF-32): `claim_task` and `next_task`.
+ *
+ * A card is taken (claimed) only while it is `in_progress` with an assignee who has done something
+ * on it in the last 24 h. Out of `in_progress` (done, reopened, moved back by João) the assignee
+ * stays as a record but holds nothing. The clock counts the claimant's own history entries on the
+ * card only: João commenting on an agent's card doesn't keep other agents out.
  */
 export const CLAIM_IDLE_MS = 24 * 60 * 60 * 1000;
 
-/** When the card last changed: its row, or the newest entry of its history (comments included). */
-async function lastTouched(db: DbOrTx, cards: Task[]): Promise<Map<string, Date>> {
-  const out = new Map(cards.map((c) => [c.id, c.updatedAt]));
-  if (cards.length === 0) return out;
+/** The newest history entry of each card's assignee on that card; absent when there is none. */
+async function claimantActivity(db: DbOrTx, cards: Task[]): Promise<Map<string, Date>> {
+  const out = new Map<string, Date>();
+  const claimed = cards.filter((c) => c.assigneeType && c.assigneeId);
+  if (claimed.length === 0) return out;
   const rows = await db
     .select({ taskId: activity.taskId, at: max(activity.createdAt) })
     .from(activity)
+    .innerJoin(tasks, eq(tasks.id, activity.taskId))
     .where(
-      inArray(
-        activity.taskId,
-        cards.map((c) => c.id),
+      and(
+        inArray(
+          activity.taskId,
+          claimed.map((c) => c.id),
+        ),
+        eq(activity.actorType, tasks.assigneeType),
+        eq(activity.actorId, tasks.assigneeId),
       ),
     )
     .groupBy(activity.taskId);
-  for (const r of rows) {
-    const current = out.get(r.taskId!);
-    if (r.at && (!current || r.at > current)) out.set(r.taskId!, r.at);
-  }
+  for (const r of rows) if (r.at) out.set(r.taskId!, r.at);
   return out;
 }
 
@@ -52,6 +59,16 @@ const sameActor = (
   card: Pick<Task, "assigneeType" | "assigneeId">,
   a: { type: string; id: string },
 ) => card.assigneeType === a.type && card.assigneeId === a.id;
+
+/** Someone else's claim: in progress, assigned to another, its claimant active in the last 24 h. */
+type Hold = { active: boolean; lastAt: Date | null };
+function holdOf(card: Task, caller: { type: string; id: string }, last: Map<string, Date>): Hold {
+  if (card.status !== "in_progress" || !card.assigneeType || sameActor(card, caller)) {
+    return { active: false, lastAt: null };
+  }
+  const lastAt = last.get(card.id) ?? null;
+  return { active: !!lastAt && Date.now() - lastAt.getTime() <= CLAIM_IDLE_MS, lastAt };
+}
 
 export type ClaimResult = {
   task: TaskDetail;
@@ -65,18 +82,25 @@ export type ClaimResult = {
  * `claim_task`: the card goes to in progress (the end of its first column, as any status change)
  * with the caller as its assignee, and the caller comments that it took it, all in one transaction.
  *
- * Refused (`conflict`) when the card is done, archived or blocked, and when someone else has it
- * and it has had any activity in the last 24 h. João's session (`user`) may take a card from an
- * agent at any time: it's his board. Claiming a card you already have in progress changes nothing.
- * The card's row is locked first, so of two claims at the same time one wins and the other sees
- * the winner and gets `conflict`.
+ * Refused (`conflict`) when the card or its project is archived, the card is done or blocked, or
+ * someone else holds it: in progress, assigned to them, and they did something on it in the last
+ * 24 h. João's session (`user`) may take a card from an agent at any time: it's his board.
+ * Claiming a card you already have in progress changes nothing. The card's row is locked first,
+ * so of two claims at the same time one wins and the other sees the winner and gets `conflict`.
  */
 export async function claimTask(svc: ServiceContext, ref: string): Promise<ClaimResult> {
   return withTransaction(svc, async ({ tx, actor, record, svc: inner }) => {
     const card = await lockTask(tx, ref);
-    const cardRef = await refOf(tx, card);
     if (!card.projectId) {
       throw validationFailed([{ path: ["ref"], message: "Triage the card into a project first" }]);
+    }
+    const [project] = await tx
+      .select({ key: projects.key, archivedAt: projects.archivedAt })
+      .from(projects)
+      .where(eq(projects.id, card.projectId));
+    const cardRef = formatTaskRef(card, project.key);
+    if (project.archivedAt) {
+      throw conflict(`The project of ${cardRef} is archived`, { reason: "project_archived" });
     }
     if (card.archivedAt) throw conflict(`${cardRef} is archived`, { reason: "archived" });
     if (card.status === "done") throw conflict(`${cardRef} is done`, { reason: "done" });
@@ -91,19 +115,16 @@ export async function claimTask(svc: ServiceContext, ref: string): Promise<Claim
       return { task: await getTask(inner, card.id), claimed: false, takenFrom: null };
     }
 
+    const previous = mine ? null : await assigneeOf(tx, card);
+    const hold = holdOf(card, actor, await claimantActivity(tx, [card]));
     let takenFrom: Assignee | null = null;
-    let idleSince: Date | null = null;
-    if (card.assigneeType && !mine) {
-      const previous = (await assigneeOf(tx, card))!;
-      const lastAt = (await lastTouched(tx, [card])).get(card.id)!;
-      const idle = Date.now() - lastAt.getTime() > CLAIM_IDLE_MS;
-      if (idle) idleSince = lastAt;
-      if (!idle && actor.type !== "user") {
+    if (card.status === "in_progress" && previous) {
+      if (hold.active && actor.type !== "user") {
         throw conflict(`${previous.name} already claimed ${cardRef}`, {
           reason: "claimed",
           assignee: previous,
-          last_activity_at: lastAt.toISOString(),
-          free_after: new Date(lastAt.getTime() + CLAIM_IDLE_MS).toISOString(),
+          last_activity_at: hold.lastAt!.toISOString(),
+          free_after: new Date(hold.lastAt!.getTime() + CLAIM_IDLE_MS).toISOString(),
         });
       }
       takenFrom = previous;
@@ -117,16 +138,17 @@ export async function claimTask(svc: ServiceContext, ref: string): Promise<Claim
       { assigneeType: actor.type, assigneeId: actor.id },
       { entity: "task" },
     );
-    if (changed && !mine) {
+    if (changed) {
       await record({
         action: "task.claimed",
         entityType: "task",
         entityId: card.id,
         projectId: card.projectId,
         taskId: card.id,
-        diff: { assignee: { from: takenFrom?.name ?? null, to: actor.name } },
+        diff: { assignee: { from: previous?.name ?? null, to: actor.name } },
       });
     }
+    const idleSince = takenFrom && !hold.active ? hold.lastAt : null;
     await addComment(inner, card.id, {
       bodyMd: takenFrom
         ? `Assumi este cartão (claim_task). Estava com ${takenFrom.name}${idleSince ? `, sem atividade desde ${formatDateTime(idleSince)}` : ""}.`
@@ -136,15 +158,6 @@ export async function claimTask(svc: ServiceContext, ref: string): Promise<Claim
     });
     return { task: await getTask(inner, card.id), claimed: true, takenFrom };
   });
-}
-
-async function refOf(db: DbOrTx, card: Task): Promise<string> {
-  if (!card.projectId) return formatTaskRef(card);
-  const [p] = await db
-    .select({ key: projects.key })
-    .from(projects)
-    .where(eq(projects.id, card.projectId));
-  return formatTaskRef(card, p?.key);
 }
 
 export type NextTaskSkip = { ref: string; planRef: string | null; title: string; why: string[] };
@@ -157,10 +170,10 @@ export type NextTask = {
   skipped: NextTaskSkip[];
 };
 
-/** `T2.10` → 10; `T3.1b` → 1. Manual cards (no plan ref) go after every plan card. */
-function planNumber(planRef: string | null): number {
-  const m = planRef ? /^[A-Z]+\d+\.(\d+)/i.exec(planRef) : null;
-  return m ? Number(m[1]) : Number.POSITIVE_INFINITY;
+/** `T2.10` → [2, 10]; `T3.1b` → [3, 1]. Manual cards (no plan ref) go after every plan card. */
+function planNumber(planRef: string | null): [number, number] {
+  const m = planRef ? /^[A-Z]+(\d+)\.(\d+)/i.exec(planRef) : null;
+  return m ? [Number(m[1]), Number(m[2])] : [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
 }
 
 /** Shown in `skipped`: at most this many, the first ones in order. */
@@ -170,16 +183,18 @@ const MAX_SKIPPED = 50;
  * `next_task` (PRD 5.7): the card an agent should take next in a project, by rule, no AI.
  *
  * Candidates: the project's cards not done, not archived, not gone from the plan. In order: lowest
- * phase (the epic's position in the plan; cards without a phase last), then lowest task number in
- * the phase (`T2.10` → 10), then card number. The first one that passes every check wins:
+ * phase (the epic's position in the plan; cards without a phase last), then the plan ref's phase
+ * and task numbers (`T2.10` → 2, 10), then card number. The first one that passes every check wins:
+ * - not done in the plan (`plan_done` with an open card is a divergence, for João to settle);
  * - not blocked;
- * - every card it depends on (plan or manual) is done;
+ * - every card it depends on (plan or manual) is done, in Doozy or in the plan, or archived;
  * - no open pendency: a pendency that cites no question (`P<n>`) is open, and so is one citing a
  *   question that is open, partial, or not in the imported questions; it's clear only when every
  *   question it cites is answered;
  * - not in review (the work is done, waiting on João);
- * - not taken: someone else's claim with activity in the last 24 h, or in progress with no
- *   assignee (João moved it there by hand), means someone is on it. The caller's own claim is fine.
+ * - not taken: in progress with someone else as assignee who did something on it in the last
+ *   24 h, or in progress with no assignee (João moved it there by hand). The caller's own claim is
+ *   fine, and an assignee outside in progress holds nothing.
  * Read-only: it doesn't claim the card; call `claimTask` for that.
  */
 export async function nextTask(svc: ServiceContext, projectRef: string): Promise<NextTask> {
@@ -202,7 +217,8 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
     (a, b) =>
       (a.phasePosition ?? Number.POSITIVE_INFINITY) -
         (b.phasePosition ?? Number.POSITIVE_INFINITY) ||
-      planNumber(a.task.planRef) - planNumber(b.task.planRef) ||
+      planNumber(a.task.planRef)[0] - planNumber(b.task.planRef)[0] ||
+      planNumber(a.task.planRef)[1] - planNumber(b.task.planRef)[1] ||
       a.task.number! - b.task.number!,
   );
   const ids = rows.map((r) => r.task.id);
@@ -217,6 +233,8 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
             number: tasks.number,
             inboxNumber: tasks.inboxNumber,
             planRef: tasks.planRef,
+            planDone: tasks.planDone,
+            archivedAt: tasks.archivedAt,
             key: projects.key,
           })
           .from(taskDependencies)
@@ -224,8 +242,12 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
           .leftJoin(projects, eq(projects.id, tasks.projectId))
           .where(inArray(taskDependencies.taskId, ids));
   const openDeps = new Map<string, string[]>();
+  // Done in Doozy or in the plan (a divergence is still the work done); archived ones don't
+  // block either, as on the board.
+  const depDone = (d: (typeof deps)[number]) =>
+    d.status === "done" || d.planDone === true || d.archivedAt !== null;
   for (const d of deps) {
-    if (d.status === "done") continue;
+    if (depDone(d)) continue;
     const ref = formatTaskRef(d, d.key);
     const name = d.planRef ? `${d.planRef} (${ref}, ${d.status})` : `${ref} (${d.status})`;
     openDeps.set(d.taskId, [...(openDeps.get(d.taskId) ?? []), name]);
@@ -239,12 +261,17 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
         .where(eq(questions.projectId, project.id))
     ).map((q) => [q.ref, q.state]),
   );
-  const claimed = rows.map((r) => r.task).filter((t) => t.assigneeType && !sameActor(t, svc.actor));
-  const touched = await lastTouched(svc.db, claimed);
+  const touched = await claimantActivity(
+    svc.db,
+    rows.map((r) => r.task).filter((t) => t.status === "in_progress"),
+  );
 
   const skipped: NextTaskSkip[] = [];
   for (const { task, phase } of rows) {
     const why: string[] = [];
+    if (task.planDone === true) {
+      why.push(`done in the plan, but the card is ${task.status} (a divergence: João decides)`);
+    }
     if (task.blocked) why.push(`blocked: ${task.blockedReason ?? "no reason given"}`);
     const waits = openDeps.get(task.id);
     if (waits) why.push(`waits on ${waits.join(", ")}`);
@@ -262,12 +289,12 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
       }
     }
     if (task.status === "review") why.push("in review");
-    if (task.assigneeType && !sameActor(task, svc.actor)) {
-      const last = touched.get(task.id)!;
-      if (Date.now() - last.getTime() <= CLAIM_IDLE_MS) {
-        const who = await assigneeOf(svc.db, task);
-        why.push(`claimed by ${who?.name ?? task.assigneeId} (active ${formatDateTime(last)})`);
-      }
+    const hold = holdOf(task, svc.actor, touched);
+    if (hold.active) {
+      const who = await assigneeOf(svc.db, task);
+      why.push(
+        `claimed by ${who?.name ?? task.assigneeId} (active ${formatDateTime(hold.lastAt!)})`,
+      );
     } else if (task.status === "in_progress" && !task.assigneeType) {
       why.push("in progress, with no claim (someone is on it)");
     }
@@ -275,7 +302,7 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
     const ref = `${project.key}-${task.number}`;
     if (why.length === 0) {
       const done = deps
-        .filter((d) => d.taskId === task.id)
+        .filter((d) => d.taskId === task.id && !d.archivedAt)
         .map((d) => d.planRef ?? formatTaskRef(d, d.key));
       const name = task.planRef ? `${task.planRef} (${ref})` : ref;
       const order = phase
@@ -287,7 +314,9 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
         done.length ? `every dependency is done (${done.join(", ")})` : "it has no dependencies",
         task.planPendencies?.length ? "its pendencies are answered" : "no open pendency",
       ];
-      if (sameActor(task, svc.actor)) facts.push("you already claimed it");
+      if (task.status === "in_progress" && sameActor(task, svc.actor)) {
+        facts.push("you already claimed it");
+      }
       const before = skipped.length
         ? ` ${skipped.length} card${skipped.length === 1 ? "" : "s"} before it ${skipped.length === 1 ? "isn't" : "aren't"} ready (see skipped).`
         : "";

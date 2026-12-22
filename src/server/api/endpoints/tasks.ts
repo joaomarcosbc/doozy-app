@@ -283,7 +283,7 @@ export const taskEndpoints = [
     tag: "Agents",
     summary: "Take a card to work on it",
     description:
-      "The card goes to in progress with the caller as its assignee, and the caller comments that it took it. `conflict` when it is done, archived or blocked, or when someone else claimed it and it had activity in the last 24 h (`details.free_after` says when it frees up). João's session may take a card at any time. Claiming a card you already have in progress changes nothing (`claimed: false`).",
+      "The card goes to in progress with the caller as its assignee, and the caller comments that it took it. `conflict` when it is done, blocked, archived or in an archived project, or when it is in progress with someone else as assignee who did something on it in the last 24 h (`details.free_after` says when it frees up). Out of in progress, an assignee holds nothing. João's session may take a card at any time. Claiming a card you already have in progress changes nothing (`claimed: false`).",
     scope: "write",
     response: S.claimResponse,
     run: async ({ svc, params, out }) => {

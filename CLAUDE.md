@@ -226,13 +226,16 @@ Rules:
   `structuredContent`); domain errors come back as `isError` results with the API's error body (input that fails the tool's own schema gets the SDK's plain-text validation error).
 - Agent tools (T2.10, `src/server/services/agent-work.ts`): `claim_task` (`POST /tasks/{ref}/claim`) locks the
   card, moves it to `in_progress`, sets `assignee_type`/`assignee_id` to the caller and comments, signed by it.
-  Someone else's claim holds until the card has 24 h without activity (`CLAIM_IDLE_MS`; any history entry
-  counts); then `conflict`. João's session may always take a card. `next_task` (`GET /projects/{key}/next-task`)
-  orders by epic position, plan task number (`T2.10` → 10), card number, and skips blocked, in review, taken
-  (an active claim, or `in_progress` with no assignee), waiting on a dependency, or with an open pendency: one
-  citing no `P<n>`, or citing a question that isn't `answered` (or wasn't imported). `get_task_prompt` is
-  `agentPromptFor` (`task-plan.ts`), the card page's prompt. `link_pull_request` writes a `task_links` row
-  (`moves_card` true, `state` null until a webhook) without calling GitHub.
+  A card is taken only while it is `in_progress` with another assignee whose own history entries on it are
+  newer than 24 h (`CLAIM_IDLE_MS`): others' activity (João's comment) doesn't extend it, and out of
+  `in_progress` the assignee is just a record. Refused with `conflict`: taken, done, blocked, archived card or
+  project. João's session may always take a card. `next_task` (`GET /projects/{key}/next-task`) orders by
+  epic position, plan ref (`T2.10` → 2, 10), card number, and skips `plan_done` divergences, blocked, in
+  review, taken (or `in_progress` with no assignee), waiting on a dependency (done in Doozy or in the plan,
+  or archived, doesn't block), or with an open pendency: one citing no `P<n>`, or citing a question that
+  isn't `answered` (or wasn't imported). `get_task_prompt` is `agentPromptFor` (`task-plan.ts`), the card
+  page's prompt. `link_pull_request` writes a `task_links` row (`moves_card` true, `state` null until a
+  webhook) without calling GitHub; the PR number is normalized (`007` → `7`).
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
 
