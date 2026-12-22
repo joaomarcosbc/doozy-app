@@ -1,13 +1,11 @@
 "use client";
 
 import { Check, Circle, ExternalLink, TriangleAlert } from "lucide-react";
-import Link from "next/link";
 import { useId } from "react";
 
 import { MarkdownView } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { formatDate } from "@/lib/dates";
-import { STATUS_LABELS } from "@/lib/labels";
 import { brainFileUrl, planDivergence } from "@/lib/plan";
 import type { TaskPlanContext } from "@/server/services/task-plan";
 import type { TaskDetail } from "@/server/services/tasks";
@@ -123,33 +121,6 @@ export function PlanContent({
       {task.planNotes ? (
         <PlanBlock title="Notas do plano">
           <MarkdownView className="text-sm">{task.planNotes}</MarkdownView>
-        </PlanBlock>
-      ) : null}
-
-      {plan.dependencies.length > 0 ? (
-        <PlanBlock title="Depende de">
-          <ul className="grid gap-1 text-sm">
-            {plan.dependencies.map((d) => (
-              <li key={d.id} className="flex min-w-0 items-baseline gap-2">
-                {d.projectKey && d.number !== null ? (
-                  <Link
-                    href={`/projects/${d.projectKey}/tasks/${d.number}`}
-                    scroll={false}
-                    className="min-w-0 truncate underline-offset-4 hover:underline"
-                  >
-                    <span className="font-mono text-muted-foreground">{d.ref}</span> {d.title}
-                  </Link>
-                ) : (
-                  <span className="min-w-0 truncate">{d.title}</span>
-                )}
-                <span
-                  className={`shrink-0 text-xs ${d.status === "done" ? "text-emerald-700 dark:text-emerald-300" : "text-muted-foreground"}`}
-                >
-                  {STATUS_LABELS[d.status]}
-                </span>
-              </li>
-            ))}
-          </ul>
         </PlanBlock>
       ) : null}
     </section>

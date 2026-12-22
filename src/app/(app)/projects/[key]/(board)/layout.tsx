@@ -4,6 +4,7 @@ import { Suspense } from "react";
 
 import { AddColumnForm } from "@/components/board/add-column-form";
 import { BoardColumns } from "@/components/board/board-columns";
+import { BoardFilters } from "@/components/board/board-filters";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { todayISO } from "@/lib/dates";
@@ -66,6 +67,7 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           </Link>
         </nav>
       </div>
+      {board.epics.length > 0 ? <BoardFilters epics={board.epics} /> : null}
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">
           Nenhum cartão ainda. Use “Adicionar cartão” em qualquer coluna.
@@ -78,6 +80,7 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           projectId={project.id}
           projectKey={project.key}
           columns={board.columns}
+          epics={board.epics}
           today={today}
         />
         <AddColumnForm projectId={project.id} />

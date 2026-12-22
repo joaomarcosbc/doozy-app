@@ -254,6 +254,12 @@ Rules:
   brain from `getTaskPlanContext` (`src/server/services/task-plan.ts`). `updateTask` refuses a new title
   on a card still in the plan (the brain owns it). "Copiar prompt para agente" is `buildAgentPrompt`
   (`src/lib/agent-prompt.ts`, PRD 5.13), pure, built on the server; `get_task_prompt` (T2.10) reuses it.
+- Dependencies (T2.6): `src/server/services/dependencies.ts`. `addDependency` refuses self, Inbox cards and
+  cycles (the message names the path); every write takes one advisory lock, so two opposite adds can't both
+  pass. Plan dependencies (`source='plan'`) can't be removed in Doozy. `getTask` returns `dependencies`
+  (API/MCP `get_task` too); the board card shows open ones as a warning, never a lock. The phase filter and
+  lanes (`?fase=`, `?raias=fase`) are client-side in `BoardColumns`: the board is a layout, which never
+  sees search params.
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).

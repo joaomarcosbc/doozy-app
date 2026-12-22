@@ -258,7 +258,7 @@ export const TOOLS: Tool[] = [
     name: "get_task",
     title: "Get a card",
     description:
-      "A card in full: description, status, column, priority, due date, block, labels, checklist (with item ids) and its most recent comments. Cards are cited as KEY-N (e.g. DOOZY-12); Inbox cards as INBOX-N.",
+      "A card in full: description, status, column, priority, due date, block, labels, checklist (with item ids), plan_ref, dependencies (the cards it waits on, with their status) and its most recent comments. Cards are cited as KEY-N (e.g. DOOZY-12); Inbox cards as INBOX-N.",
     scope: "read",
     input: z
       .object({
@@ -281,6 +281,9 @@ export const TOOLS: Tool[] = [
       const recent = input.comments === 0 ? [] : comments.slice(-input.comments);
       const text = [
         taskText(task),
+        task.dependencies.length
+          ? `Waits on: ${task.dependencies.map((d) => `${d.ref} (${d.status})`).join(", ")}`
+          : null,
         comments.length
           ? `Comments: ${comments.length}${recent.length < comments.length ? ` (last ${recent.length} included)` : ""}`
           : null,

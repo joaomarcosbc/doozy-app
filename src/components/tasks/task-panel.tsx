@@ -14,6 +14,7 @@ import {
 import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { CopyPromptButton } from "@/components/tasks/copy-prompt-button";
+import { DependenciesEditor } from "@/components/tasks/dependencies-editor";
 import { Comments } from "@/components/tasks/comments";
 import { DescriptionEditor } from "@/components/tasks/description-editor";
 import { LabelsEditor } from "@/components/tasks/labels-editor";
@@ -243,6 +244,10 @@ export function TaskPanel({
         ) : null}
 
         {plan && task.planRef ? <PlanContent task={task} plan={plan} today={today} /> : null}
+
+        {task.project ? (
+          <DependenciesEditor taskId={task.id} dependencies={task.dependencies} />
+        ) : null}
 
         <DescriptionEditor
           value={task.descriptionMd}

@@ -13,6 +13,7 @@ export type TokenScope = (typeof TOKEN_SCOPES)[number];
 
 export const TASK_SOURCES = ["manual", "plan"] as const;
 export const DEPENDENCY_SOURCES = ["plan", "manual"] as const;
+export type DependencySource = (typeof DEPENDENCY_SOURCES)[number];
 export const BRAIN_SOURCES = ["github", "upload"] as const;
 export type BrainSource = (typeof BRAIN_SOURCES)[number];
 

@@ -14,6 +14,7 @@ import {
 import { listTaskActivity } from "@/server/services/activity";
 import { addComment, deleteComment, listComments, updateComment } from "@/server/services/comments";
 import type { ServiceContext } from "@/server/services/context";
+import { addDependency, dependencyInput, removeDependency } from "@/server/services/dependencies";
 import { notFound, validationFailed } from "@/server/services/errors";
 import { getProject } from "@/server/services/projects";
 import { listTasks } from "@/server/services/task-list";
@@ -46,6 +47,7 @@ export const commentBody = snakeInput(commentInput);
 export const addItemBody = snakeInput(addChecklistItemInput);
 export const updateItemBody = snakeInput(updateChecklistItemInput);
 const reorderItemsBody = snakeInput(reorderChecklistInput);
+const dependencyBody = snakeInput(dependencyInput);
 
 export const moveBody = z
   .object({
@@ -296,6 +298,37 @@ export const taskEndpoints = [
     run: async ({ svc, params, out }) => ({
       data: (await listComments(svc, params.ref)).map(out.comment),
     }),
+  }),
+  endpoint({
+    method: "POST",
+    path: "/tasks/{ref}/dependencies",
+    operationId: "addDependency",
+    tag,
+    summary: "Make a card wait on another",
+    description:
+      '"Blocked by" (manual). `depends_on`: KEY-N or id, a card of a project. Refused when it would close a cycle (the message names it) or point at the card itself. Adding one that exists changes nothing. Answers with all of the card\'s dependencies.',
+    scope: "write",
+    body: dependencyBody.wire,
+    response: S.listOf(S.dependencyResponse),
+    run: async ({ svc, params, body, out }) => ({
+      data: (await addDependency(svc, params.ref, dependencyBody.toService(body))).map(
+        out.dependency,
+      ),
+    }),
+  }),
+  endpoint({
+    method: "DELETE",
+    path: "/tasks/{ref}/dependencies/{depends_on}",
+    operationId: "removeDependency",
+    tag,
+    summary: "Remove a manual dependency",
+    description:
+      "`depends_on`: KEY-N or id. A dependency from the plan can't be removed here: change the plan in the brain.",
+    scope: "write",
+    response: null,
+    run: async ({ svc, params }) => {
+      await removeDependency(svc, params.ref, { dependsOn: params.depends_on });
+    },
   }),
   endpoint({
     method: "POST",

@@ -116,7 +116,7 @@ describe("plan card (T2.5)", () => {
     const card = await getTask(ctx(), `${key}-2`);
     const plan = await getTaskPlanContext(ctx(), card);
     expect(plan.epic).toEqual({ planRef: "FASE 0", title: "FASE 0 — Fundação" });
-    expect(plan.dependencies).toEqual([
+    expect(card.dependencies).toEqual([
       expect.objectContaining({
         ref: `${key}-1`,
         number: 1,
@@ -142,7 +142,6 @@ describe("plan card (T2.5)", () => {
     const plan = await getTaskPlanContext(ctx(), card);
     expect(plan).toEqual({
       epic: null,
-      dependencies: [],
       brain: { source: null, repo: null, planPath: null, localPath: null },
     });
   });
