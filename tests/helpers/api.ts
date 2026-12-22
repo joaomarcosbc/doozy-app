@@ -86,8 +86,28 @@ export function apiClient(db: () => Database) {
     return { status: res.status, body: json, headers: res.headers };
   }
 
+  /**
+   * A `fetch` for clients like the CLI: serves `/api/v1` from the same handler (and the OpenAPI
+   * document), with agent tokens only. Records each request so tests can check what was sent.
+   */
+  function fetchApi(requests: Request[] = []) {
+    return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const req = new Request(input, init);
+      requests.push(req.clone());
+      const url = new URL(req.url);
+      if (url.pathname === `${API_PREFIX}/openapi.json`) return Response.json(doc);
+      const match = matchEndpoint(req.method, url.pathname.slice(API_PREFIX.length));
+      if (!match) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      return handle(req, match.ep, match.params, {
+        db,
+        actor: (headers) => actorFromHeaders(headers, { db, sessionUser: async () => null }),
+      });
+    };
+  }
+
   return {
     call,
+    fetch: fetchApi,
     get: (path: string, token?: string) => call("GET", path, { token }),
     /** Act as João's session (cookie) for the next calls; null to stop. */
     signIn: (user: { id: string; name: string } | null) => (session = user),

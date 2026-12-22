@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-import { ACTOR_TYPES, TASK_PRIORITIES, TASK_STATUSES, TOKEN_SCOPES } from "@/lib/domain";
+import {
+  ACTOR_TYPES,
+  BRAIN_SOURCES,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  TOKEN_SCOPES,
+} from "@/lib/domain";
 
 // Response shapes of /api/v1 (PRD 5.6), in snake_case. The OpenAPI document is generated from
 // these, and the API tests parse every response with them, so the two can't drift apart.
@@ -63,6 +69,20 @@ const projectFields = {
   icon: z.string().nullable(),
   description: z.string().nullable(),
   archived_at: stamp.nullable(),
+  // The link to repos and brain (PRD 5.8), as set on the project's settings page.
+  app_repo: z.string().nullable().meta({ description: "owner/name of the app's repo" }),
+  brain_source: z
+    .enum(BRAIN_SOURCES)
+    .nullable()
+    .meta({ description: "github: read by the GitHub App; upload: sent to brain-sync" }),
+  brain_repo: z.string().nullable(),
+  plan_path: z.string().nullable().meta({ description: "Relative to the brain's root" }),
+  questions_path: z.string().nullable(),
+  decisions_path: z.string().nullable(),
+  brain_local_path: z
+    .string()
+    .nullable()
+    .meta({ description: "The brain's folder on João's machine, for the CLI (`~` allowed)" }),
   version: z.int(),
   created_at: stamp,
   updated_at: stamp,
