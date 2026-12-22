@@ -296,7 +296,7 @@ describe("importPlan: reimport", () => {
     expect((await cards(p.id)).find((c) => c.planRef === "T1.2")!.planRemovedAt).toBeNull();
   });
 
-  it("plan dependencies follow the plan; manual ones are kept", async () => {
+  it("plan dependencies follow the plan; a manual pair the plan declares becomes the plan's", async () => {
     const p = await project();
     await importPlan(svc(), p.key, upload(plan(BASE)));
     const list = await cards(p.id);
@@ -309,7 +309,8 @@ describe("importPlan: reimport", () => {
     edited[1].tasks[0] = { ...edited[1].tasks[0], deps: "T0.1" };
     const result = await importPlan(svc(), p.key, upload(plan(edited)));
     expect(result).toMatchObject({ updated: 1, unchanged: 3 });
-    expect(await deps(p.id)).toEqual(["T0.2→T0.1", "T1.1→T0.1 (manual)", "T1.2→T0.1", "T1.2→T0.2"]);
+    // T1.1 → T0.1 was added by hand; the plan now declares it, so it follows the brain.
+    expect(await deps(p.id)).toEqual(["T0.2→T0.1", "T1.1→T0.1", "T1.2→T0.1", "T1.2→T0.2"]);
   });
 });
 

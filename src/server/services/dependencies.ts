@@ -54,14 +54,21 @@ export type DependencyInput = z.input<typeof dependencyInput>;
  * Every write to dependencies takes this lock, so two writes can't each pass the cycle check and
  * together close a cycle (A → B and B → A at once). Writes are rare; one lock for all is enough.
  */
-const lockDependencies = (db: DbOrTx) =>
+export const lockDependencies = (db: DbOrTx) =>
   db.execute(sql`select pg_advisory_xact_lock(hashtext('task_dependencies'))`);
 
-async function resolve(db: DbOrTx, ref: string, field: string): Promise<Task> {
+/** A missing `dependsOn` is bad input when adding, and a missing resource when removing. */
+async function resolve(
+  db: DbOrTx,
+  ref: string,
+  field: "task" | "dependsOn" | "url",
+): Promise<Task> {
   const task = await findTask(db, ref);
   if (!task) {
-    if (field === "task") throw notFound("task", ref);
-    throw validationFailed([{ path: [field], message: `Cartão ${ref} não encontrado` }]);
+    if (field === "dependsOn") {
+      throw validationFailed([{ path: [field], message: `Cartão ${ref} não encontrado` }]);
+    }
+    throw notFound("task", ref);
   }
   return task;
 }
@@ -84,7 +91,7 @@ export async function addDependency(
     if (task.projectId === null || target.projectId === null) {
       throw validationFailed([
         {
-          path: [task.projectId === null ? "task" : "dependsOn"],
+          path: [task.projectId === null ? "ref" : "dependsOn"],
           message: "Cartões da Inbox não têm dependências; mande para um projeto antes",
         },
       ]);
@@ -139,7 +146,7 @@ export async function removeDependency(
   return withTransaction(svc, async ({ tx, record }) => {
     await lockDependencies(tx);
     const task = await resolve(tx, ref, "task");
-    const target = await resolve(tx, dependsOn, "dependsOn");
+    const target = await resolve(tx, dependsOn, "url");
     const [existing] = await tx
       .select({ source: taskDependencies.source })
       .from(taskDependencies)
@@ -174,27 +181,45 @@ export async function removeDependency(
 }
 
 /**
- * A chain of dependencies from `from` to `to` (both included), or null. Walks "depends on" edges;
- * the depth cap only guards against a cycle already in the data.
+ * A chain of dependencies from `from` to `to` (both included), or null: a breadth-first search over
+ * cards, each visited once, so a dense plan (every task of a phase waiting on all earlier ones)
+ * stays linear. The reachable edges come in one query; the walk is here.
  */
-async function pathBetween(db: DbOrTx, from: string, to: string): Promise<string[] | null> {
-  const result = await db.execute<{ path: string[] }>(sql`
-    with recursive walk(id, path) as (
-      select ${from}::uuid, array[${from}::uuid]
-      union all
-      select d.depends_on_task_id, walk.path || d.depends_on_task_id
-      from walk
-      join ${taskDependencies} d on d.task_id = walk.id
-      where not d.depends_on_task_id = any(walk.path) and cardinality(walk.path) < 1000
+export async function pathBetween(db: DbOrTx, from: string, to: string): Promise<string[] | null> {
+  if (from === to) return [from];
+  const result = await db.execute<{ task_id: string; depends_on_task_id: string }>(sql`
+    with recursive reach(id) as (
+      select ${from}::uuid
+      union
+      select d.depends_on_task_id from reach join ${taskDependencies} d on d.task_id = reach.id
     )
-    select path from walk where id = ${to}::uuid limit 1
+    select d.task_id, d.depends_on_task_id
+    from ${taskDependencies} d join reach on reach.id = d.task_id
   `);
-  const row = result.rows[0];
-  return row ? row.path : null;
+  const next = new Map<string, string[]>();
+  for (const e of result.rows) {
+    next.set(e.task_id, [...(next.get(e.task_id) ?? []), e.depends_on_task_id]);
+  }
+  const parent = new Map<string, string>([[from, from]]);
+  const queue = [from];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    for (const dep of next.get(id) ?? []) {
+      if (parent.has(dep)) continue;
+      parent.set(dep, id);
+      if (dep === to) {
+        const path = [to];
+        while (path[0] !== from) path.unshift(parent.get(path[0])!);
+        return path;
+      }
+      queue.push(dep);
+    }
+  }
+  return null;
 }
 
 /** KEY-N of each id, in the given order. */
-async function refsOf(db: DbOrTx, ids: string[]): Promise<string[]> {
+export async function refsOf(db: DbOrTx, ids: string[]): Promise<string[]> {
   const rows = await db
     .select({
       id: tasks.id,

@@ -116,7 +116,13 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
           .select({ taskId: taskDependencies.taskId, open: count() })
           .from(taskDependencies)
           .innerJoin(dep, eq(dep.id, taskDependencies.dependsOnTaskId))
-          .where(and(inArray(taskDependencies.taskId, ids), ne(dep.status, "done")))
+          .where(
+            and(
+              inArray(taskDependencies.taskId, ids),
+              ne(dep.status, "done"),
+              isNull(dep.archivedAt),
+            ),
+          )
           .groupBy(taskDependencies.taskId);
   const epicRows = await svc.db
     .select({ id: epics.id, planRef: epics.planRef, title: epics.title })

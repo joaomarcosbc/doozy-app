@@ -71,6 +71,14 @@ test("dependencies: add by hand, refuse a cycle, warn on the board; filter and l
     await expect(card(3)).toBeVisible();
     await expect(card(1)).toHaveCount(0);
     await expect(card(4)).toHaveCount(0);
+    // Opening a card and closing it keeps the filter (the board stays filtered behind it).
+    await card(2).click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${key}/tasks/2\\?fase=`));
+    await expect(card(1)).toHaveCount(0);
+    await page.getByRole("complementary").getByRole("link", { name: "Fechar" }).click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${key}\\?fase=`));
+    await expect(card(1)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Adicionar cartão/ })).toHaveCount(0);
     await page.getByRole("combobox", { name: "Fase" }).selectOption({ label: "Sem fase" });
     await expect(card(4)).toBeVisible();
     await expect(card(2)).toHaveCount(0);

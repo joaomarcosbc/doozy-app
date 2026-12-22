@@ -2,7 +2,7 @@
 
 import { Link2, X } from "lucide-react";
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { addDependencyAction, removeDependencyAction } from "@/app/(app)/task-actions";
 import { useMutation } from "@/components/tasks/use-mutation";
@@ -26,6 +26,12 @@ export function DependenciesEditor({
   const uid = useId();
   const { pending, result, run } = useMutation();
   const [adding, setAdding] = useState(false);
+  // Focus goes back to "Adicionar dependência" after adding or cancelling, not to the page.
+  const addButton = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setAdding(false);
+    requestAnimationFrame(() => addButton.current?.focus());
+  };
   const error = result.ok ? undefined : (result.fieldErrors?.dependsOn ?? result.message);
   const open = dependencies.filter((d) => d.status !== "done").length;
 
@@ -42,7 +48,7 @@ export function DependenciesEditor({
         ) : null}
       </div>
       {dependencies.length > 0 ? (
-        <ul className="grid gap-1 text-sm">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
           {dependencies.map((d) => (
             <li key={d.id} className="flex min-w-0 items-center gap-2">
               {d.projectKey && d.number !== null ? (
@@ -87,11 +93,7 @@ export function DependenciesEditor({
           onSubmit={(e) => {
             e.preventDefault();
             const value = (new FormData(e.currentTarget).get("dependsOn") as string).trim();
-            if (value)
-              run(
-                () => addDependencyAction(taskId, value),
-                () => setAdding(false),
-              );
+            if (value) run(() => addDependencyAction(taskId, value), close);
           }}
         >
           <Input
@@ -102,31 +104,38 @@ export function DependenciesEditor({
             required
             autoFocus
             aria-invalid={!!error}
+            aria-describedby={error ? `${uid}-error` : undefined}
             className="w-40 font-mono"
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
-                setAdding(false);
+                close();
               }
             }}
           />
           <Button type="submit" size="sm" disabled={pending}>
             Adicionar
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(false)}>
+          <Button type="button" variant="ghost" size="sm" onClick={close}>
             Cancelar
           </Button>
         </form>
       ) : (
         <div>
-          <Button variant="outline" size="sm" disabled={pending} onClick={() => setAdding(true)}>
+          <Button
+            ref={addButton}
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={() => setAdding(true)}
+          >
             <Link2 aria-hidden />
             Adicionar dependência
           </Button>
         </div>
       )}
       {error ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p id={`${uid}-error`} role="alert" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}

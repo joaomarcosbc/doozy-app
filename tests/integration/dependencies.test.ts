@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
-import { activity } from "@/server/db/schema";
+import { activity, planImports } from "@/server/db/schema";
 import { getBoard } from "@/server/services/board";
 import { addDependency, removeDependency } from "@/server/services/dependencies";
 import { DomainError } from "@/server/services/errors";
@@ -173,6 +173,89 @@ describe("dependencies (T2.6, RF-25)", () => {
   });
 });
 
+describe("dependencies and the plan (T2.6 review)", () => {
+  const phasePlan = (count: number) =>
+    [
+      "## FASE 0 — Densa",
+      ...Array.from({ length: count }, (_, i) => [
+        `### T0.${i + 1} — Tarefa ${i + 1}`,
+        // Each task waits on every earlier one of its own phase.
+        "**Depende de:** Fase 0",
+        "**Prompt:**",
+        "> Faça.",
+      ]).flat(),
+    ].join("\n");
+
+  it("checks a cycle fast on a dense plan phase", async () => {
+    const { key } = await cards(0);
+    await importPlan(ctx(), key, { source: "upload", markdown: phasePlan(30) });
+    const extra = await createTask(ctx(), { project: key, title: "Depois" });
+    const started = Date.now();
+    await addDependency(ctx(), extra.id, { dependsOn: `${key}-30` });
+    const error = await errorOf(addDependency(ctx(), `${key}-1`, { dependsOn: extra.id }));
+    expect(messageOf(error)).toContain("Criaria um ciclo");
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("a plan dependency that would close a cycle is left out, with a warning", async () => {
+    const { key } = await cards(0);
+    const plan = (deps: string) =>
+      [
+        "## FASE 0 — Base",
+        "### T0.1 — Um",
+        "**Prompt:**",
+        "> Um.",
+        "### T0.2 — Dois",
+        `**Depende de:** ${deps}`,
+        "**Prompt:**",
+        "> Dois.",
+      ].join("\n");
+    await importPlan(ctx(), key, { source: "upload", markdown: plan("—") });
+    await addDependency(ctx(), `${key}-1`, { dependsOn: `${key}-2` });
+    await importPlan(ctx(), key, { source: "upload", markdown: plan("T0.1") });
+    expect((await getTask(ctx(), `${key}-2`)).dependencies).toEqual([]);
+    // The manual one the plan doesn't declare survives the reimport.
+    expect((await getTask(ctx(), `${key}-1`)).dependencies).toEqual([
+      expect.objectContaining({ ref: `${key}-2`, source: "manual" }),
+    ]);
+    const [last] = await testDb.db
+      .select({ warnings: planImports.warnings })
+      .from(planImports)
+      .orderBy(planImports.createdAt);
+    const imports = await testDb.db.select({ warnings: planImports.warnings }).from(planImports);
+    const warned = imports.flatMap((i) => i.warnings).filter((w) => w.code === "dependency_cycle");
+    expect(last).toBeDefined();
+    expect(warned.some((w) => w.message.includes(`${key}-2 → ${key}-1 → ${key}-2`))).toBe(true);
+  });
+
+  it("a manual pair the plan then declares becomes the plan's", async () => {
+    const { key } = await cards(0);
+    const plan = (deps: string) =>
+      [
+        "## FASE 0 — Base",
+        "### T0.1 — Um",
+        "**Prompt:**",
+        "> Um.",
+        "### T0.2 — Dois",
+        `**Depende de:** ${deps}`,
+        "**Prompt:**",
+        "> Dois.",
+      ].join("\n");
+    await importPlan(ctx(), key, { source: "upload", markdown: plan("—") });
+    await addDependency(ctx(), `${key}-2`, { dependsOn: `${key}-1` });
+    await importPlan(ctx(), key, { source: "upload", markdown: plan("T0.1") });
+    expect((await getTask(ctx(), `${key}-2`)).dependencies).toEqual([
+      expect.objectContaining({ ref: `${key}-1`, source: "plan" }),
+    ]);
+  });
+
+  it("a card with an open dependency still moves (a warning, not a lock)", async () => {
+    const { refs } = await cards(2);
+    await addDependency(ctx(), refs[0], { dependsOn: refs[1] });
+    expect((await updateTask(ctx(), refs[0], { status: "done" })).status).toBe("done");
+  });
+});
+
 describe("dependencies over the API", () => {
   let token = "";
   beforeAll(async () => {
@@ -201,6 +284,9 @@ describe("dependencies over the API", () => {
     });
     expect(cycle.status).toBe(422);
     expect(JSON.stringify(cycle.body)).toContain("Criaria um ciclo");
+
+    const missing = await api.call("DELETE", `/tasks/${a}/dependencies/NADA-1`, { token });
+    expect(missing.status).toBe(404);
 
     const removed = await api.call("DELETE", `/tasks/${a}/dependencies/${b}`, { token });
     expect(removed.status).toBe(204);

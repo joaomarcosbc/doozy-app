@@ -65,8 +65,13 @@ export function BoardColumns({
   today: string;
 }) {
   const params = useSearchParams();
-  const phase = params.get(PHASE_PARAM);
+  const asked = params.get(PHASE_PARAM);
+  // A phase the plan no longer has (or a typo) filters nothing, like the select shows.
+  const phase =
+    asked !== null && (asked === NO_PHASE || epics.some((e) => e.planRef === asked)) ? asked : null;
   const lanes = params.get(LANES_PARAM) === "fase" && epics.length > 0;
+  // Opening a card keeps the view: the board is a layout, and the card's URL is its own.
+  const query = params.toString() ? `?${params.toString()}` : "";
 
   // Memoized: the grid takes a new `columns` as new server data and resets its lists.
   const groups = useMemo(() => {
@@ -97,6 +102,8 @@ export function BoardColumns({
         projectKey={projectKey}
         columns={groups[0].columns}
         today={today}
+        query={query}
+        filtered={phase !== null}
       />
     );
   }
@@ -113,6 +120,8 @@ export function BoardColumns({
             projectKey={projectKey}
             columns={g.columns}
             today={today}
+            query={query}
+            filtered
             lane={{ key: g.key, title: g.title ?? "" }}
           />
         </section>
@@ -132,12 +141,18 @@ function BoardGrid({
   projectKey,
   columns,
   today,
+  query,
+  filtered,
   lane,
 }: {
   projectId: string;
   projectKey: string;
   columns: Column[];
   today: string;
+  /** The board's search params, kept on card links. */
+  query: string;
+  /** Showing part of the board: new cards would land outside it, so no "Adicionar cartão". */
+  filtered: boolean;
   lane?: { key: string; title: string };
 }) {
   const router = useRouter();
@@ -354,6 +369,8 @@ function BoardGrid({
               columnIds={columnIds}
               today={today}
               inLane={!!lane}
+              filtered={filtered}
+              query={query}
             />
           ))}
         </ol>
@@ -385,6 +402,8 @@ function BoardColumn({
   columnIds,
   today,
   inLane,
+  filtered,
+  query,
 }: {
   column: Column;
   cards: TaskCardSummary[];
@@ -393,6 +412,8 @@ function BoardColumn({
   columnIds: string[];
   today: string;
   inLane: boolean;
+  filtered: boolean;
+  query: string;
 }) {
   // The column is a drop target too, so an empty one can receive a card (see `collisions`).
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
@@ -428,12 +449,18 @@ function BoardColumn({
             </li>
           ) : (
             cards.map((task) => (
-              <SortableCard key={task.id} task={task} projectKey={projectKey} today={today} />
+              <SortableCard
+                key={task.id}
+                task={task}
+                projectKey={projectKey}
+                today={today}
+                query={query}
+              />
             ))
           )}
         </ul>
       </SortableContext>
-      {inLane ? null : (
+      {filtered ? null : (
         <AddCardForm projectId={projectId} columnId={column.id} columnName={column.name} />
       )}
     </li>
@@ -444,10 +471,12 @@ function SortableCard({
   task,
   projectKey,
   today,
+  query,
 }: {
   task: TaskCardSummary;
   projectKey: string;
   today: string;
+  query: string;
 }) {
   const {
     attributes,
@@ -469,7 +498,7 @@ function SortableCard({
     >
       <Link
         ref={setActivatorNodeRef}
-        href={`/projects/${projectKey}/tasks/${task.number}`}
+        href={`/projects/${projectKey}/tasks/${task.number}${query}`}
         scroll={false}
         draggable={false}
         aria-roledescription={attributes["aria-roledescription"]}
