@@ -295,6 +295,11 @@ Rules:
   (API/MCP `get_task` too); the board card shows open ones as a warning, never a lock. The phase filter and
   lanes (`?fase=`, `?raias=fase`) are client-side in `BoardColumns`: the board is a layout, which never
   sees search params. Card links and the panel's close link carry the query, so opening a card keeps the view.
+- PRs, branches and commits (T2.8): `src/server/services/github-links.ts`, citations in
+  `src/server/github/citations.ts`. `task_links` holds the links; CI state is `commit_checks` per commit,
+  aggregated at read time for the PR's head (`linksOf`). The card shows its PR and CI; `getTask` returns
+  `links`. Failed deliveries are redelivered by the `github-redeliver` schedule (`vercel.ts`, a `path`
+  target guarded by `CRON_SECRET`, `src/server/github/redeliver.ts`).
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).

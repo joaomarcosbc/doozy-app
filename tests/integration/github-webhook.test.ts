@@ -172,8 +172,8 @@ describe("GitHub webhook deliveries", () => {
     expect(results.every((r) => r.res.status === 200)).toBe(true);
   });
 
-  it("records events without a handler yet (push, pull_request, checks, ping)", async () => {
-    for (const event of ["push", "pull_request", "check_suite", "check_run", "ping"]) {
+  it("records events without a handler (check_suite, ping) and a push to no brain", async () => {
+    for (const event of ["push", "check_suite", "ping"]) {
       const { res, json, id } = await deliver(event, {
         action: event === "push" ? undefined : "opened",
         installation: { id: 12 },

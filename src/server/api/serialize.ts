@@ -159,6 +159,17 @@ export function serializers(origin: string) {
       column: t.column,
       checklist: t.checklist.map(checklistItem),
       dependencies: t.dependencies.map(dependency),
+      links: t.links.map((l) => ({
+        id: l.id,
+        kind: l.kind,
+        repo: l.repo,
+        ref: l.ref,
+        url: l.url,
+        title: l.title,
+        state: l.state,
+        ci: l.ci,
+        updated_at: stamp(l.updatedAt),
+      })),
     }),
     comment: (c: Comment): Out<typeof S.commentResponse> => ({
       id: c.id,

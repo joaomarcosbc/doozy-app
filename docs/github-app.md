@@ -21,7 +21,7 @@ GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App*
 | Webhook secret                                         | a new random value: `openssl rand -hex 32` (keep it for step 2)                                                                                                               |
 | Repository permissions                                 | **Contents: Read-only**, **Metadata: Read-only** (mandatory), **Pull requests: Read-only**, **Checks: Read-only**, **Commit statuses: Read-only**. Everything else: No access |
 | Organization and account permissions                   | none                                                                                                                                                                          |
-| Subscribe to events                                    | **Push**, **Pull request**, **Check suite**, **Check run**                                                                                                                    |
+| Subscribe to events                                    | **Push**, **Pull request**, **Check run**, **Status** (the Checks and Commit statuses permissions must be set first, or these boxes don't show)                               |
 | Where can this GitHub App be installed?                | **Only on this account**                                                                                                                                                      |
 
 `installation` and `installation_repositories` events reach every App without subscribing.
@@ -43,6 +43,7 @@ Project `doozy-app` on Vercel → **Settings → Environment Variables**, enviro
 | `GITHUB_APP_SLUG`           | the slug                                                                             |
 | `GITHUB_APP_PRIVATE_KEY`    | the whole content of the `.pem`, line breaks included (GitHub's PKCS#1 format works) |
 | `GITHUB_APP_WEBHOOK_SECRET` | the webhook secret from step 1                                                       |
+| `CRON_SECRET`               | a new random value, at least 16 characters: `openssl rand -hex 32`                   |
 
 For the key, open the `.pem` in a text editor, copy everything (from `-----BEGIN` to the last `-----`)
 and paste it as the value.
@@ -72,14 +73,24 @@ fetches them again.
   before anything else; a missing or wrong signature gets `401` and changes nothing.
 - Each `X-GitHub-Delivery` is processed once: its row in `github_deliveries` is written in the same
   transaction as its effects, so a redelivery of a processed delivery is acknowledged and skipped, and a
-  delivery that failed leaves nothing behind. **GitHub does not retry failed deliveries**: redeliver them
-  from **Advanced → Recent Deliveries → Redeliver** (an automatic redelivery job comes before T2.8).
-  Rows are kept 30 days.
+  delivery that failed leaves nothing behind. **GitHub does not retry failed deliveries**, so the
+  `github-redeliver` schedule (`vercel.ts`, every 15 minutes) calls `POST /api/github/redeliver` with
+  `Authorization: Bearer $CRON_SECRET`. It lists the App's failed deliveries of the last 2 days, skips those
+  processed since, and redelivers the rest, giving up on a delivery after 4 failed attempts. Without
+  `CRON_SECRET` the route answers `503` and failed deliveries wait for a manual **Redeliver**. Rows are
+  kept 30 days.
 - `installation` and `installation_repositories` keep `github_installations` up to date.
 - `push` to a brain's default branch that adds or modifies a linked project's plan reimports that plan
   (T2.4). The route reads the plan at the pushed commit before the delivery's transaction; if GitHub fails,
   the delivery is not recorded and can be redelivered. A plan the import refuses (a repeated ref) is
   recorded in the project's history instead.
-- `pull_request`, `check_suite` and `check_run` are only recorded until their handlers arrive (T2.8).
+- Links (T2.8, PRD 5.12): a PR, a new branch or a commit message citing `KEY-N` (any linked repo) or a
+  plan ref like `T1.3` (only the app repo of the project with that plan) links the card. With the
+  project's automation on, an open non-draft PR moves backlog, todo and in-progress cards to review, and
+  a merge moves them to done; a PR closed without merge is only recorded. Once linked, a PR keeps its
+  cards even if an edit drops the citation.
+- CI: `check_run` and `status` are stored per commit (`commit_checks`) and aggregated when read for the
+  PR's head commit, so checks that arrive before the PR still count. `check_suite` is ignored: queued
+  suites of apps that never run would stay pending forever.
 - `/api/github/setup` and **Atualizar lista** list the installations and their repositories with the App's
   key (`@octokit/app`) and replace what is stored.

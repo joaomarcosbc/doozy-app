@@ -23,8 +23,10 @@ import {
 import {
   ACTOR_TYPES,
   BRAIN_SOURCES,
+  CI_STATES,
   DEPENDENCY_SOURCES,
   QUESTION_STATES,
+  LINK_KINDS,
   TASK_PRIORITIES,
   TASK_SOURCES,
   TASK_STATUSES,
@@ -42,6 +44,8 @@ export const taskSource = pgEnum("task_source", TASK_SOURCES);
 export const dependencySource = pgEnum("dependency_source", DEPENDENCY_SOURCES);
 export const brainSource = pgEnum("brain_source", BRAIN_SOURCES);
 export const questionState = pgEnum("question_state", QUESTION_STATES);
+export const linkKind = pgEnum("link_kind", LINK_KINDS);
+export const ciState = pgEnum("ci_state", CI_STATES);
 
 /** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
 export const inboxNumberSeq = pgSequence("inbox_number_seq");
@@ -590,4 +594,64 @@ export const decisions = pgTable(
     createdAt: timestamps.createdAt,
   },
   (t) => [index("decisions_project_position_idx").on(t.projectId, t.position)],
+);
+
+/**
+ * A card's links to GitHub (T2.8, PRD 5.12): a branch, PR or commit that cites it. `ref` is the
+ * branch name, the PR number or the commit SHA. `state`: a PR's `open`/`closed`/`merged`, a
+ * branch's `active`/`deleted`. The CI isn't stored here: it's read from `commit_checks` by
+ * `head_sha`, so checks that finish before the PR exists still count.
+ */
+export const taskLinks = pgTable(
+  "task_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    kind: linkKind("kind").notNull(),
+    /** `owner/name`, as GitHub spells it. */
+    repo: text("repo").notNull(),
+    ref: text("ref").notNull(),
+    url: text("url").notNull(),
+    title: text("title"),
+    state: text("state"),
+    /** A PR's head commit (its branch's last commit), for its CI. */
+    headSha: text("head_sha"),
+    /**
+     * A PR only: cited by its title or branch, so its merge moves the card. A mention only in the
+     * body links the card without moving it. Once true, stays true.
+     */
+    movesCard: boolean("moves_card").notNull().default(false),
+    /** When GitHub last changed what this row shows (`updated_at`); a late delivery older than it is skipped. */
+    eventAt: timestamp("event_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique("task_links_task_kind_repo_ref_unique").on(t.taskId, t.kind, t.repo, t.ref),
+    index("task_links_repo_head_idx").on(t.repo, t.headSha),
+  ],
+);
+
+/**
+ * The checks of a commit (T2.8): one row per check (`run:<app>:<name>`, the latest run of that
+ * name, so a re-run replaces a failure) or commit status (`status:<context>`), from `check_run` and `status` webhooks. A PR's CI is the aggregate of its
+ * head commit's rows (RF-29). Pruned after 30 days with the deliveries.
+ */
+export const commitChecks = pgTable(
+  "commit_checks",
+  {
+    repo: text("repo").notNull(),
+    sha: text("sha").notNull(),
+    key: text("key").notNull(),
+    name: text("name").notNull(),
+    state: ciState("state").notNull(),
+    /** The check's own time (completed, else started; a status's `updated_at`): older events are skipped. */
+    eventAt: timestamp("event_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.sha, t.key] }),
+    index("commit_checks_updated_idx").on(t.updatedAt),
+  ],
 );

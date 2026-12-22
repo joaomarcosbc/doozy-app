@@ -6,6 +6,7 @@ import { githubDeliveries, githubInstallations, type GitHubRepo } from "@/server
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { isDomainError, type DomainError } from "./errors";
+import { linkPush, onCheckRun, onPullRequest, onStatus } from "./github-links";
 import { importPlan } from "./plan-import";
 import { parseInput } from "./validation";
 
@@ -95,6 +96,9 @@ const HANDLERS: Partial<Record<string, Handler>> = {
   installation: onInstallation,
   installation_repositories: onInstallationRepositories,
   push: onPush,
+  pull_request: onPullRequest,
+  check_run: onCheckRun,
+  status: onStatus,
 };
 
 export type WebhookResult = { duplicate: boolean; handled: string };
@@ -333,13 +337,11 @@ export async function listInstalledRepos(
  * project) is recorded in the project's history and doesn't fail the delivery: redelivering it
  * would fail the same way.
  */
-async function onPush(
-  ctx: TxContext,
-  _payload: Record<string, unknown>,
-  prefetch: WebhookPrefetch,
-) {
+async function onPush(ctx: TxContext, payload: Record<string, unknown>, prefetch: WebhookPrefetch) {
+  // Branches and commits that cite cards (T2.8), then the brain's plans (T2.4).
+  const links = await linkPush(ctx, payload);
   const plans = prefetch.plans ?? [];
-  if (plans.length === 0) return "push.ignored";
+  if (plans.length === 0) return links > 0 ? `push.linked:${links}` : "push.ignored";
   let imported = 0;
   let failed = 0;
   for (const plan of plans) {
