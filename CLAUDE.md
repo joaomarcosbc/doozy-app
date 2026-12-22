@@ -318,7 +318,9 @@ Rules:
   history before the install comes from `syncRepoActivity` (`src/server/github/repo-sync.ts`): read through
   `GitHubAppClient.readRepoActivity` first, then one store transaction; runs on saving a new app repo, on the
   Setup URL and on "Sincronizar". `repo_syncs` skips a sync within 5 minutes of the last attempt (the short
-  cache). The panel (`/projects/[key]/repo`) reads only `getRepoActivity`;
+  cache; 1 minute after a failure). A repo that stops being any project's app repo loses all its rows
+  (`forgetOrphanRepos`, on link changes and every prune). `commit_checks.repo` is lowercase too; `ciOf`
+  matches any spelling. The panel (`/projects/[key]/repo`) reads only `getRepoActivity`;
   `tests/integration/repo-activity-render.test.ts` renders it with every GitHub client throwing.
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it

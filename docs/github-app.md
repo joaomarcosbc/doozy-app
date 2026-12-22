@@ -108,14 +108,19 @@ fetches them again.
   latest deployment of each environment. Kept from webhooks whether or not they cite a card: `push` to the
   default branch (`repo_commits`, 30 days), `pull_request` (`repo_pull_requests`: open, plus 7 days after
   closing), `deployment_status` (`repo_deployments`: the newest deployment per environment). Only repos
-  that are some project's app repo are kept.
+  that are some project's app repo are kept: when a repo stops being one (the link changes or is cleared,
+  and no other project uses it), its commits, PRs, deployments and sync state are deleted.
 - Repo sync: GitHub only sends what happens after installing, so the history before it is read from the API
   (`syncRepoActivity`): when a project's app repo is saved or changed, after the install's Setup URL (every
-  linked app repo), and with **Sincronizar** on the panel. It reads the last 7 days of commits, the open PRs
-  (with their head commit's checks, for the 20 newest) and the latest deployment of each environment, then
-  stores them in one transaction. A sync less than 5 minutes after the last one is skipped
-  (`repo_syncs`), so the API limit can't be reached. Each sync logs one
-  `{"where":"github/repo-sync",…}` line: **pages never call GitHub**, they read only these tables.
+  linked app repo, 3 at a time, within 30 seconds), and with **Sincronizar** on the panel. It reads the
+  commits since midnight 6 days ago (São Paulo), up to 300 open PRs (with their head commit's checks for the
+  20 newest, 4 requests at a time) and the latest deployment of each environment, within 20 seconds, then
+  stores them in one transaction. A stored open PR missing from a complete list was closed and goes; a list
+  cut at the cap closes nothing. A sync less than 5 minutes after the last one is skipped (`repo_syncs`),
+  so the API limit can't be reached; after a failed read, the wait is 1 minute. A `403` on deployments is
+  "no permission" only when it isn't a rate limit. Each sync logs one `{"where":"github/repo-sync",…}`
+  line: **pages never call GitHub**, they read only these tables.
+- `commit_checks.repo` is stored in lowercase, so a PR's CI matches whatever spelling GitHub sends.
 
 ### Checking the repo panel (T2.9)
 

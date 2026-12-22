@@ -59,15 +59,54 @@ export interface GitHubAppClient {
   readRepoActivity(
     installationId: number,
     fullName: string,
-    /** `branch` absent: the default branch. */
-    options: { branch?: string | null; since: Date },
+    /**
+     * `branch` absent: the default branch. `budgetMs`: the read's time limit (every request aborts
+     * at it; the PRs' checks stop being read at half of it).
+     */
+    options: { branch?: string | null; since: Date; budgetMs?: number },
   ): Promise<RepoActivityRead>;
 }
 
 /** How many open PRs a sync reads the checks of (two calls each). */
 const MAX_SYNCED_PULLS = 20;
+/** Pages of 100 open PRs a sync reads; more than that and the list is marked incomplete. */
+const MAX_PULL_PAGES = 3;
 /** How many environments a sync reads the latest status of (one call each). */
 const MAX_SYNCED_ENVIRONMENTS = 10;
+/** Parallel requests for checks and deployment statuses. */
+const CHECKS_CONCURRENCY = 4;
+/** A repo read's default time limit. */
+const READ_BUDGET_MS = 20_000;
+
+/** `fn` over `items`, at most `limit` at a time, results in order. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>) {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/**
+ * A 403 for a permission the App lacks, not a rate limit: GitHub answers rate limits with 403 too,
+ * with `x-ratelimit-remaining: 0`, a `retry-after`, or "rate limit" in the message.
+ */
+export function isMissingPermission(error: unknown): boolean {
+  const e = error as {
+    status?: number;
+    message?: string;
+    response?: { headers?: Record<string, string | undefined> };
+  };
+  if (e?.status !== 403) return false;
+  const headers = e.response?.headers ?? {};
+  if (headers["x-ratelimit-remaining"] === "0" || headers["retry-after"]) return false;
+  return !/rate limit/i.test(e.message ?? "");
+}
 
 export function createGitHubAppClient({
   appId,
@@ -195,9 +234,14 @@ export function createGitHubAppClient({
         throw error;
       }
     },
-    async readRepoActivity(installationId, fullName, { branch, since }) {
+    async readRepoActivity(installationId, fullName, { branch, since, budgetMs = READ_BUDGET_MS }) {
       const [owner, repo] = fullName.split("/");
       const octokit = await app.getInstallationOctokit(installationId);
+      // The time budget: every request aborts at the hard limit; the optional checks stop being
+      // read at the soft one, so a slow GitHub still leaves time for the deployments.
+      const started = Date.now();
+      const request = { signal: AbortSignal.timeout(budgetMs) };
+      const softDeadline = started + budgetMs / 2;
 
       const { data: commits } = await octokit.request("GET /repos/{owner}/{repo}/commits", {
         owner,
@@ -205,25 +249,58 @@ export function createGitHubAppClient({
         ...(branch ? { sha: branch } : {}),
         since: since.toISOString(),
         per_page: 100,
-      });
-      const { data: pulls } = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
-        owner,
-        repo,
-        state: "open",
-        sort: "updated",
-        direction: "desc",
-        per_page: 50,
+        request,
       });
 
+      // Every open PR, up to the cap; a full last page means there may be more.
+      const pulls: Array<{
+        number: number;
+        title: string;
+        html_url: string;
+        draft?: boolean;
+        head: { sha: string; ref: string };
+        user: { login: string } | null;
+        created_at: string;
+        updated_at: string;
+      }> = [];
+      let pullsComplete = false;
+      for (let page = 1; page <= MAX_PULL_PAGES; page++) {
+        const { data } = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
+          owner,
+          repo,
+          state: "open",
+          sort: "updated",
+          direction: "desc",
+          per_page: 100,
+          page,
+          request,
+        });
+        pulls.push(...data);
+        if (data.length < 100) {
+          pullsComplete = true;
+          break;
+        }
+      }
+
       const checksOf = async (sha: string): Promise<CheckSnapshot[]> => {
-        const { data: runs } = await octokit.request(
-          "GET /repos/{owner}/{repo}/commits/{ref}/check-runs",
-          { owner, repo, ref: sha, filter: "latest", per_page: 100 },
-        );
-        const { data: combined } = await octokit.request(
-          "GET /repos/{owner}/{repo}/commits/{ref}/status",
-          { owner, repo, ref: sha, per_page: 100 },
-        );
+        if (Date.now() > softDeadline) return []; // the webhooks bring the rest
+        const [{ data: runs }, { data: combined }] = await Promise.all([
+          octokit.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
+            owner,
+            repo,
+            ref: sha,
+            filter: "latest",
+            per_page: 100,
+            request,
+          }),
+          octokit.request("GET /repos/{owner}/{repo}/commits/{ref}/status", {
+            owner,
+            repo,
+            ref: sha,
+            per_page: 100,
+            request,
+          }),
+        ]);
         return [
           ...runs.check_runs.map((run) => ({
             key: `run:${run.app?.id ?? ""}:${run.name}`,
@@ -240,22 +317,23 @@ export function createGitHubAppClient({
         ];
       };
 
-      const pullSnapshots: RepoPullSnapshot[] = [];
-      for (const [i, pr] of pulls.entries()) {
-        pullSnapshots.push({
-          number: pr.number,
-          title: pr.title,
-          url: pr.html_url,
-          draft: pr.draft ?? false,
-          headSha: pr.head.sha,
-          headRef: pr.head.ref,
-          authorLogin: pr.user?.login ?? null,
-          openedAt: timestampOf(pr.created_at),
-          eventAt: timestampOf(pr.updated_at),
-          // The newest PRs only: older ones still show, with the CI their webhooks bring.
-          checks: i < MAX_SYNCED_PULLS ? await checksOf(pr.head.sha) : [],
-        });
-      }
+      // The newest PRs' checks only, a few at a time: older ones still show, with the CI their
+      // webhooks bring.
+      const checks = await mapLimit(pulls.slice(0, MAX_SYNCED_PULLS), CHECKS_CONCURRENCY, (pr) =>
+        checksOf(pr.head.sha),
+      );
+      const pullSnapshots: RepoPullSnapshot[] = pulls.map((pr, i) => ({
+        number: pr.number,
+        title: pr.title,
+        url: pr.html_url,
+        draft: pr.draft ?? false,
+        headSha: pr.head.sha,
+        headRef: pr.head.ref,
+        authorLogin: pr.user?.login ?? null,
+        openedAt: timestampOf(pr.created_at),
+        eventAt: timestampOf(pr.updated_at),
+        checks: checks[i] ?? [],
+      }));
 
       return {
         fullName,
@@ -269,6 +347,7 @@ export function createGitHubAppClient({
             timestampOf(c.commit.committer?.date) ?? timestampOf(c.commit.author?.date) ?? since,
         })),
         pulls: pullSnapshots,
+        pullsComplete,
         deployments: await readDeployments(),
       };
 
@@ -279,22 +358,28 @@ export function createGitHubAppClient({
             owner,
             repo,
             per_page: 50,
+            request,
           }));
         } catch (error) {
-          // 403: the App wasn't given the Deployments permission (docs/github-app.md).
-          if ((error as { status?: number }).status === 403) return null;
+          // A 403 that isn't a rate limit: the App wasn't given the Deployments permission
+          // (docs/github-app.md). A rate limit fails the sync like any other error.
+          if (isMissingPermission(error)) return null;
           throw error;
         }
         // Newest first: the first one of each environment is its latest.
         const latest = new Map<string, (typeof list)[number]>();
         for (const d of list) if (!latest.has(d.environment)) latest.set(d.environment, d);
-        const out: RepoDeploymentSnapshot[] = [];
-        for (const d of [...latest.values()].slice(0, MAX_SYNCED_ENVIRONMENTS)) {
-          const { data: statuses } = await octokit.request(
+        const environments = [...latest.values()].slice(0, MAX_SYNCED_ENVIRONMENTS);
+        const statuses = await mapLimit(environments, CHECKS_CONCURRENCY, async (d) => {
+          const { data } = await octokit.request(
             "GET /repos/{owner}/{repo}/deployments/{deployment_id}/statuses",
-            { owner, repo, deployment_id: Number(d.id), per_page: 1 },
+            { owner, repo, deployment_id: Number(d.id), per_page: 1, request },
           );
-          const status = statuses[0];
+          return data[0];
+        });
+        const out: RepoDeploymentSnapshot[] = [];
+        for (const [i, d] of environments.entries()) {
+          const status = statuses[i];
           const deployedAt = timestampOf(d.created_at) ?? since;
           out.push({
             deploymentId: Number(d.id),

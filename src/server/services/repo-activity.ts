@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { todayISO, zonedMidnight } from "@/lib/dates";
 import type { CiState } from "@/lib/domain";
 import type { Tx } from "@/server/db/client";
 import {
@@ -26,8 +27,9 @@ import {
 } from "@/server/db/schema";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
-import { ciOf, saveCheck, timestampOf, type CheckSnapshot } from "./github-links";
+import { ciOf, pruneStaleChecks, saveCheck, timestampOf, type CheckSnapshot } from "./github-links";
 import { getProject } from "./projects";
+import { forgetOrphanRepos } from "./repo-retention";
 
 /**
  * Repo activity (T2.9, PRD RF-30): the commits on an app repo's default branch, its open PRs with
@@ -97,8 +99,13 @@ export type RepoActivityRead = {
   /** `owner/name` as GitHub spells it. */
   fullName: string;
   commits: RepoCommitSnapshot[];
-  /** Every open PR. */
+  /** The open PRs, newest first; every one of them when `pullsComplete`. */
   pulls: RepoPullSnapshot[];
+  /**
+   * Whether `pulls` lists every open PR. When the read stopped at its cap, a stored open PR
+   * missing from it may still be open, so the sync keeps it.
+   */
+  pullsComplete: boolean;
   /** Null when the App can't read deployments (no permission): the stored ones stay. */
   deployments: RepoDeploymentSnapshot[] | null;
 };
@@ -189,8 +196,12 @@ async function saveDeployment(tx: Tx, repo: string, d: RepoDeploymentSnapshot) {
     });
 }
 
-/** Retention: commits older than 30 days, PRs closed more than 7 days ago. */
+/**
+ * Retention: commits older than 30 days, PRs closed more than 7 days ago, and everything of a repo
+ * that is no longer any project's app repo.
+ */
 async function prune(tx: Tx, repo: string) {
+  await forgetOrphanRepos(tx);
   await tx
     .delete(repoCommits)
     .where(
@@ -375,18 +386,36 @@ export async function claimRepoSync(
   });
 }
 
-/** Gives the slot back after a failed read, so João can try again at once. */
+/** After a failed read, the next sync waits this long instead of the full interval. */
+export const FAILED_SYNC_COOLDOWN_MS = 60_000;
+
+/**
+ * Shortens the slot after a failed read: João can try again in a minute, but a GitHub that keeps
+ * failing (or rate-limiting) isn't asked on every click.
+ */
 export async function releaseRepoSync(
   svc: ServiceContext,
   fullName: string,
   claim: Extract<SyncClaim, { claimed: true }>,
+  now: Date = new Date(),
 ) {
+  const attemptedAt = new Date(now.getTime() - SYNC_INTERVAL_MS + FAILED_SYNC_COOLDOWN_MS);
   await withTransaction(svc, async ({ tx }) => {
     await tx
       .update(repoSyncs)
-      .set({ attemptedAt: claim.previous ?? new Date(0) })
+      .set({ attemptedAt })
       .where(and(eq(repoSyncs.repo, repoKey(fullName)), eq(repoSyncs.attemptedAt, claim.at)));
   });
+}
+
+/**
+ * The first instant of the panel's window: midnight in João's time zone, `SHOWN_DAYS - 1` days
+ * before today (today plus the 6 days before it).
+ */
+export function commitWindowStart(now: Date = new Date()): Date {
+  const first = new Date(`${todayISO(now)}T00:00:00Z`);
+  first.setUTCDate(first.getUTCDate() - (SHOWN_DAYS - 1));
+  return zonedMidnight(first.toISOString().slice(0, 10));
 }
 
 export type RepoSyncCounts = { commits: number; pulls: number; deployments: number | null };
@@ -420,22 +449,31 @@ export async function storeRepoSnapshot(
         eventAt: pr.eventAt,
       });
       for (const check of pr.checks) {
-        await saveCheck(tx, { repo: snapshot.fullName, sha: pr.headSha, ...check });
+        // Stale checks are pruned once below, not on each of these rows.
+        await saveCheck(
+          tx,
+          { repo: snapshot.fullName, sha: pr.headSha, ...check },
+          { prune: false },
+        );
       }
     }
-    const open = snapshot.pulls.map((p) => p.number);
-    await tx
-      .delete(repoPullRequests)
-      .where(
-        and(
-          eq(repoPullRequests.repo, repo),
-          eq(repoPullRequests.state, "open"),
-          lt(repoPullRequests.updatedAt, snapshot.readAt),
-          open.length > 0 ? notInArray(repoPullRequests.number, open) : undefined,
-        ),
-      );
+    // Only a complete list proves the missing ones closed; a capped one keeps them.
+    if (snapshot.pullsComplete) {
+      const open = snapshot.pulls.map((p) => p.number);
+      await tx
+        .delete(repoPullRequests)
+        .where(
+          and(
+            eq(repoPullRequests.repo, repo),
+            eq(repoPullRequests.state, "open"),
+            lt(repoPullRequests.updatedAt, snapshot.readAt),
+            open.length > 0 ? notInArray(repoPullRequests.number, open) : undefined,
+          ),
+        );
+    }
     for (const d of snapshot.deployments ?? []) await saveDeployment(tx, repo, d);
     await prune(tx, repo);
+    await pruneStaleChecks(tx);
     await tx
       .insert(repoSyncs)
       .values({ repo, attemptedAt: snapshot.readAt, syncedAt: new Date() })
@@ -540,12 +578,7 @@ export async function getRepoActivity(
       committedAt: repoCommits.committedAt,
     })
     .from(repoCommits)
-    .where(
-      and(
-        eq(repoCommits.repo, repo),
-        gte(repoCommits.committedAt, new Date(now.getTime() - SHOWN_DAYS * 86_400_000)),
-      ),
-    )
+    .where(and(eq(repoCommits.repo, repo), gte(repoCommits.committedAt, commitWindowStart(now))))
     .orderBy(desc(repoCommits.committedAt), asc(repoCommits.sha))
     .limit(300);
   const pullRows = await svc.db

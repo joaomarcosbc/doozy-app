@@ -78,6 +78,13 @@
       "when": 1797913829035,
       "tag": "0010_repo_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797915226679,
+      "tag": "0011_commit_checks_lowercase",
+      "breakpoints": true
     }
   ]
 }

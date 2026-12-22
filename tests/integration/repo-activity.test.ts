@@ -8,6 +8,7 @@ import {
   commitChecks,
   projects,
   repoCommits,
+  repoDeployments,
   repoPullRequests,
   repoSyncs,
 } from "@/server/db/schema";
@@ -16,8 +17,12 @@ import type { GitHubAppClient } from "@/server/github/client";
 import { syncLinkedRepos, syncRepoActivity } from "@/server/github/repo-sync";
 import { handleGitHubWebhook } from "@/server/github/webhook";
 import { syncGitHubInstallations, type InstallationSnapshot } from "@/server/services/github";
+import { todayISO } from "@/lib/dates";
+import { updateProjectLink } from "@/server/services/project-link";
 import { createProject } from "@/server/services/projects";
 import {
+  commitWindowStart,
+  FAILED_SYNC_COOLDOWN_MS,
   getRepoActivity,
   SYNC_INTERVAL_MS,
   type RepoActivityRead,
@@ -338,10 +343,10 @@ describe("retention", () => {
         eventAt: new Date(Date.now() - 60 * DAY),
       },
     ]);
-    // An open PR's head checks outlive the 30 days of checks.
+    // An open PR's head checks outlive the 30 days of checks (stored with the repo in lowercase).
     await testDb.db.insert(commitChecks).values([
       {
-        repo: p.repo,
+        repo: key,
         sha: "c".repeat(40),
         key: "status:ci",
         name: "ci",
@@ -349,7 +354,7 @@ describe("retention", () => {
         updatedAt: new Date(Date.now() - 40 * DAY),
       },
       {
-        repo: p.repo,
+        repo: key,
         sha: "e".repeat(40),
         key: "status:ci",
         name: "ci",
@@ -388,7 +393,7 @@ describe("retention", () => {
     const checks = await testDb.db
       .select({ sha: commitChecks.sha })
       .from(commitChecks)
-      .where(eq(commitChecks.repo, p.repo))
+      .where(eq(commitChecks.repo, key))
       .orderBy(commitChecks.sha);
     expect(checks.map((c) => c.sha)).toEqual(["c".repeat(40), "f".repeat(40)]);
   });
@@ -437,6 +442,7 @@ const snapshotOf = (fullName: string, extra: Partial<RepoActivityRead> = {}): Re
       checks: [{ key: "run:1:ci", name: "ci", state: "pending", eventAt: new Date() }],
     },
   ],
+  pullsComplete: true,
   deployments: [
     {
       deploymentId: 99,
@@ -484,7 +490,12 @@ describe("syncRepoActivity", () => {
       fullName: p.repo,
       branch: "main",
     });
-    expect(Date.now() - calls[0].since.getTime()).toBeGreaterThanOrEqual(7 * DAY - 1000);
+    // Today and the 6 days before it, from midnight in São Paulo.
+    expect(calls[0].since).toEqual(commitWindowStart());
+    expect(todayISO(calls[0].since)).toBe(todayISO(new Date(Date.now() - 6 * DAY)));
+    expect(todayISO(new Date(calls[0].since.getTime() - 1))).toBe(
+      todayISO(new Date(Date.now() - 7 * DAY)),
+    );
 
     const data = await getRepoActivity(svc(), p.key);
     expect(data.syncedAt).toBeInstanceOf(Date);
@@ -536,15 +547,65 @@ describe("syncRepoActivity", () => {
     vi.mocked(console.info).mockRestore();
   });
 
-  it("a failed read stores nothing and gives the slot back", async () => {
+  it("a failed read stores nothing and leaves a one-minute cooldown", async () => {
     const p = await appProject();
     const { client, calls } = stub(() => {
       throw new Error("GitHub down");
     });
     await expect(syncRepoActivity(svc(), p.key, client)).rejects.toThrow("GitHub down");
+    const again = await syncRepoActivity(svc(), p.key, client);
+    expect(again.status).toBe("skipped");
+    const wait = (again as { retryAt: Date }).retryAt.getTime() - Date.now();
+    expect(wait).toBeGreaterThan(FAILED_SYNC_COOLDOWN_MS - 5_000);
+    expect(wait).toBeLessThanOrEqual(FAILED_SYNC_COOLDOWN_MS);
+    expect(calls).toHaveLength(1);
+
+    // A minute later, it asks again.
+    await testDb.db
+      .update(repoSyncs)
+      .set({ attemptedAt: new Date(Date.now() - SYNC_INTERVAL_MS - 1000) })
+      .where(eq(repoSyncs.repo, p.repo.toLowerCase()));
     await expect(syncRepoActivity(svc(), p.key, client)).rejects.toThrow("GitHub down");
     expect(calls).toHaveLength(2);
     expect((await getRepoActivity(svc(), p.key)).syncedAt).toBeNull();
+  });
+
+  it("a capped list of open PRs closes none of the stored ones", async () => {
+    const p = await appProject();
+    await testDb.db.insert(repoPullRequests).values({
+      repo: p.repo.toLowerCase(),
+      number: 3,
+      title: "aberto, além do limite da leitura",
+      url: "u",
+      state: "open",
+      updatedAt: new Date(Date.now() - 60_000),
+    });
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const { client } = stub((fullName) => snapshotOf(fullName, { pullsComplete: false }));
+    await syncRepoActivity(svc(), p.key, client);
+    expect((await getRepoActivity(svc(), p.key)).pulls.map((pr) => pr.number).sort()).toEqual([
+      3, 7,
+    ]);
+    vi.mocked(console.info).mockRestore();
+  });
+
+  it("matches a PR's CI whatever the repo's spelling", async () => {
+    const p = await appProject();
+    const sha = "c".repeat(40);
+    await deliver("pull_request", pull(p.repo.toLowerCase(), 5, { sha }));
+    // The check arrives spelled as GitHub does, the PR in lowercase, the project in yet another.
+    await deliver("status", {
+      sha,
+      state: "failure",
+      context: "ci",
+      updated_at: new Date().toISOString(),
+      repository: repository(p.repo),
+    });
+    await testDb.db
+      .update(projects)
+      .set({ appRepo: p.repo.toUpperCase() })
+      .where(eq(projects.id, p.id));
+    expect((await getRepoActivity(svc(), p.key)).pulls.map((pr) => pr.ci)).toEqual(["failure"]);
   });
 
   it("without deployment access, keeps the stored deployments", async () => {
@@ -654,5 +715,78 @@ describe("syncRepoActivity", () => {
     expect(await syncLinkedRepos(svc(), client)).toBeGreaterThanOrEqual(1);
     expect(calls.filter((c) => c.fullName === p.repo)).toHaveLength(1);
     vi.mocked(console.info).mockRestore();
+  });
+
+  it("after installing, stops starting syncs when the time budget is spent", async () => {
+    await appProject();
+    await testDb.db
+      .update(repoSyncs)
+      .set({ attemptedAt: new Date(0) })
+      .where(sql`true`);
+    const { client, calls } = stub((fullName) => snapshotOf(fullName));
+    // Less than one read's minimum time: nothing starts.
+    expect(await syncLinkedRepos(svc(), client, 1_000)).toBe(0);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a repo that stops being an app repo", () => {
+  const LINK = {
+    brainSource: null,
+    brainRepo: null,
+    planPath: null,
+    questionsPath: null,
+    decisionsPath: null,
+    brainLocalPath: null,
+    automationEnabled: true,
+  };
+
+  async function rowsOf(repo: string) {
+    const key = repo.toLowerCase();
+    const count = async (
+      table:
+        typeof repoCommits | typeof repoPullRequests | typeof repoDeployments | typeof repoSyncs,
+    ) => (await testDb.db.select().from(table).where(eq(table.repo, key))).length;
+    return [
+      await count(repoCommits),
+      await count(repoPullRequests),
+      await count(repoDeployments),
+      await count(repoSyncs),
+    ];
+  }
+
+  it("loses its commits, PRs, deployments and sync state, once no project uses it", async () => {
+    const p = await appProject();
+    const other = await appProject();
+    // A second project on the same app repo.
+    const twin = await createProject(svc(), { key: `T${p.key}`, name: "Gêmeo" });
+    await testDb.db.update(projects).set({ appRepo: p.repo }).where(eq(projects.id, twin.id));
+
+    await deliver("push", push(p.repo, [{ sha: "6".repeat(40), message: "Algo" }]));
+    await deliver("pull_request", pull(p.repo, 8));
+    await deliver("deployment_status", deploymentStatus(p.repo, { id: 30, state: "success" }));
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    await syncRepoActivity(svc(), p.key, stub((fullName) => snapshotOf(fullName)).client);
+    vi.mocked(console.info).mockRestore();
+    expect(await rowsOf(p.repo)).toEqual([2, 1, 1, 1]);
+
+    // (The sync closed PR 8: it wasn't in the complete list.) The twin still uses the repo: it all stays.
+    await updateProjectLink(svc(), p.key, { ...LINK, appRepo: null });
+    expect(await rowsOf(p.repo)).toEqual([2, 1, 1, 1]);
+
+    // Changed to another repo: the last project left, so it all goes.
+    await updateProjectLink(svc(), twin.key, { ...LINK, appRepo: other.repo });
+    expect(await rowsOf(p.repo)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("is swept by the next prune when it lost its project another way", async () => {
+    const p = await appProject();
+    const live = await appProject();
+    await deliver("push", push(p.repo, [{ sha: "7".repeat(40), message: "Algo" }]));
+    // Unlinked outside the link service (a project removed in the database).
+    await testDb.db.update(projects).set({ appRepo: null }).where(eq(projects.id, p.id));
+    expect((await rowsOf(p.repo))[0]).toBe(1);
+    await deliver("push", push(live.repo, [{ sha: "8".repeat(40), message: "Outro" }]));
+    expect(await rowsOf(p.repo)).toEqual([0, 0, 0, 0]);
   });
 });

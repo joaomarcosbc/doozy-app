@@ -457,32 +457,47 @@ export type CheckSnapshot = { key: string; name: string; state: CiState; eventAt
 
 type Check = CheckSnapshot & { repo: string; sha: string };
 
-/** Stores a check, unless what's stored is newer (a late delivery of an earlier state). */
-export async function saveCheck(tx: Tx, check: Check) {
+/**
+ * Stores a check, unless what's stored is newer (a late delivery of an earlier state). The repo is
+ * stored in lowercase, so checks match a PR whatever the spelling (GitHub names are
+ * case-insensitive). `prune: false` leaves the stale-check prune to the caller (the repo sync runs
+ * it once per sync, not per check).
+ */
+export async function saveCheck(tx: Tx, check: Check, options: { prune?: boolean } = {}) {
+  const row = { ...check, repo: check.repo.toLowerCase() };
   await tx
     .insert(commitChecks)
-    .values(check)
+    .values(row)
     .onConflictDoUpdate({
       target: [commitChecks.repo, commitChecks.sha, commitChecks.key],
-      set: { name: check.name, state: check.state, eventAt: check.eventAt, updatedAt: new Date() },
-      setWhere: check.eventAt
-        ? sql`${commitChecks.eventAt} is null or ${commitChecks.eventAt} <= ${check.eventAt.toISOString()}`
+      set: { name: row.name, state: row.state, eventAt: row.eventAt, updatedAt: new Date() },
+      setWhere: row.eventAt
+        ? sql`${commitChecks.eventAt} is null or ${commitChecks.eventAt} <= ${row.eventAt.toISOString()}`
         : undefined,
     });
-  // Old checks go, except those of an open PR's head, whose CI the card or the repo panel (T2.9)
-  // still shows.
+  if (options.prune !== false) await pruneStaleChecks(tx);
+}
+
+/**
+ * Old checks go, except those of an open PR's head, whose CI the card or the repo panel (T2.9)
+ * still shows.
+ */
+export async function pruneStaleChecks(tx: Tx) {
   await tx
     .delete(commitChecks)
     .where(
       and(
         lt(commitChecks.updatedAt, sql`now() - ${CHECKS_RETENTION}::interval`),
-        sql`not exists (select 1 from ${taskLinks} where ${taskLinks.kind} = 'pr' and ${taskLinks.state} = 'open' and ${taskLinks.repo} = ${commitChecks.repo} and ${taskLinks.headSha} = ${commitChecks.sha})`,
-        sql`not exists (select 1 from ${repoPullRequests} where ${repoPullRequests.state} = 'open' and ${repoPullRequests.repo} = lower(${commitChecks.repo}) and ${repoPullRequests.headSha} = ${commitChecks.sha})`,
+        sql`not exists (select 1 from ${taskLinks} where ${taskLinks.kind} = 'pr' and ${taskLinks.state} = 'open' and lower(${taskLinks.repo}) = ${commitChecks.repo} and ${taskLinks.headSha} = ${commitChecks.sha})`,
+        sql`not exists (select 1 from ${repoPullRequests} where ${repoPullRequests.state} = 'open' and ${repoPullRequests.repo} = ${commitChecks.repo} and ${repoPullRequests.headSha} = ${commitChecks.sha})`,
       ),
     );
 }
 
-/** Aggregate CI of commits (RF-29): any failure fails, else any pending runs, else passed. */
+/**
+ * Aggregate CI of commits (RF-29): any failure fails, else any pending runs, else passed. Matches
+ * the repo case-insensitively; the result is keyed `repo@sha` with the repo as the caller spelled it.
+ */
 export async function ciOf(
   tx: DbOrTx,
   commits: Array<{ repo: string; sha: string }>,
@@ -493,15 +508,24 @@ export async function ciOf(
     .select({ repo: commitChecks.repo, sha: commitChecks.sha, state: commitChecks.state })
     .from(commitChecks)
     .where(
-      or(...commits.map((c) => and(eq(commitChecks.repo, c.repo), eq(commitChecks.sha, c.sha)))),
+      or(
+        ...commits.map((c) =>
+          and(eq(commitChecks.repo, c.repo.toLowerCase()), eq(commitChecks.sha, c.sha)),
+        ),
+      ),
     );
   const states = new Map<string, Set<CiState>>();
   for (const r of rows) {
     const k = `${r.repo}@${r.sha}`;
     states.set(k, (states.get(k) ?? new Set()).add(r.state));
   }
-  for (const [k, s] of states) {
-    result.set(k, s.has("failure") ? "failure" : s.has("pending") ? "pending" : "success");
+  for (const c of commits) {
+    const s = states.get(`${c.repo.toLowerCase()}@${c.sha}`);
+    if (!s) continue;
+    result.set(
+      `${c.repo}@${c.sha}`,
+      s.has("failure") ? "failure" : s.has("pending") ? "pending" : "success",
+    );
   }
   return result;
 }

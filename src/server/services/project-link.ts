@@ -8,6 +8,7 @@ import { diffFields } from "./diff";
 import { notFound, validationFailed } from "./errors";
 import { listInstalledRepos } from "./github";
 import { findProject, type Project } from "./projects";
+import { forgetOrphanRepos } from "./repo-retention";
 import { parseInput } from "./validation";
 import { updateVersioned } from "./versioning";
 
@@ -68,6 +69,10 @@ export async function updateProjectLink(
         projectId: after.id,
         diff: changes,
       });
+    }
+    // The old app repo's activity goes with it, unless another project still uses it (T2.9).
+    if (before.appRepo && before.appRepo.toLowerCase() !== after.appRepo?.toLowerCase()) {
+      await forgetOrphanRepos(tx);
     }
     return after;
   });
