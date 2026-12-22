@@ -125,12 +125,13 @@ export async function importPlan(
   return withTransaction(svc, async (ctx) => {
     const found = await findProject(ctx.tx, projectRef);
     if (!found) throw notFound("project", projectRef);
+    // The dependency lock first, before any other lock or card row: `addDependency` takes it first
+    // too, and a push that imports several projects (a shared brain) holds it across them, so an
+    // import never waits on it while holding something another import needs (a deadlock).
+    await lockDependencies(ctx.tx);
     // One import per project at a time, taken before anything is read: a second import waits
     // here and then sees every card the first one created.
     await ctx.tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`plan_import:${found.id}`}))`);
-    // Then the dependency lock, before any card row: `addDependency` takes it first too, so the
-    // two never wait on each other in opposite orders (a deadlock).
-    await lockDependencies(ctx.tx);
     if (source.readAt) {
       const [last] = await ctx.tx
         .select({ readAt: planImports.readAt })

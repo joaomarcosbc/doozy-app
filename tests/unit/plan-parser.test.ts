@@ -389,6 +389,26 @@ describe("parsePlan: robustness", () => {
     expect(codes(plan)).toContain("unclosed_code_fence");
   });
 
+  it("a line starting with inline code isn't a fence; a closing fence is only the marker", () => {
+    const plan = parsePlan(
+      [
+        "## FASE 1 — A",
+        "",
+        "### T1.1 — B",
+        "```pnpm i``` antes.",
+        "",
+        "### T1.2 — C",
+        "```js",
+        "```js de novo não fecha",
+        "```",
+        "",
+        "### T1.3 — D",
+      ].join("\n"),
+    );
+    expect(plan.tasks.map((t) => t.ref)).toEqual(["T1.1", "T1.2", "T1.3"]);
+    expect(codes(plan)).not.toContain("unclosed_code_fence");
+  });
+
   it("warns about an invalid date and a self dependency", () => {
     const plan = parsePlan(
       "## FASE 1 — A\n\n### T1.1 — B — ✅ FEITA (31/02/2026)\n**Depende de:** T1.1\n",

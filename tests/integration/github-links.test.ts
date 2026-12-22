@@ -10,7 +10,7 @@ import { handleGitHubWebhook } from "@/server/github/webhook";
 import { getBoard } from "@/server/services/board";
 import { listOpenPullRequests } from "@/server/services/github-links";
 import { importPlan } from "@/server/services/plan-import";
-import { createProject } from "@/server/services/projects";
+import { archiveProject, createProject } from "@/server/services/projects";
 import { archiveTask, createTask, getTask, updateTask } from "@/server/services/tasks";
 
 import { setupTestDb } from "../helpers/db";
@@ -154,6 +154,27 @@ describe("pull_request (T2.8, RF-28)", () => {
     );
     expect(await status(`${key}-2`)).toBe("review");
     expect((await getTask(ctx(), `${key}-2`)).links[0].state).toBe("merged");
+  });
+
+  it("a push linking the PR first still moves the card when 'opened' failed", async () => {
+    const { key, app } = await linkedProject();
+    const t = (m: number) => new Date(Date.UTC(2026, 11, 22, 12, m)).toISOString();
+    // "opened" failed; a push (synchronize) arrives first, then the redelivered (older) "opened".
+    await deliver(
+      "pull_request",
+      pr(app, 19, { action: "synchronize", title: "T1.3", updatedAt: t(5) }),
+    );
+    expect(await status(`${key}-3`)).toBe("review");
+    await deliver("pull_request", pr(app, 19, { title: "T1.3", updatedAt: t(1) }));
+    expect(await status(`${key}-3`)).toBe("review");
+  });
+
+  it("an archived project's repo isn't followed", async () => {
+    const { key, app } = await linkedProject();
+    await archiveProject(ctx(), key);
+    expect((await deliver("pull_request", pr(app, 22, { title: "T1.1" }))).handled).toBe(
+      "pull_request.unlinked_repo",
+    );
   });
 
   it("an edit that starts citing a card moves it, like opening the PR for it", async () => {

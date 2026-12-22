@@ -41,7 +41,11 @@ async function linkedRepo(tx: Tx, fullName: string): Promise<LinkedRepo | null> 
     .select({ id: projects.id, appRepo: projects.appRepo })
     .from(projects)
     .where(
-      or(sql`lower(${projects.appRepo}) = ${name}`, sql`lower(${projects.brainRepo}) = ${name}`),
+      and(
+        // An archived project's repos aren't followed any more (like the brain import).
+        isNull(projects.archivedAt),
+        or(sql`lower(${projects.appRepo}) = ${name}`, sql`lower(${projects.brainRepo}) = ${name}`),
+      ),
     );
   if (rows.length === 0) return null;
   return {
@@ -283,11 +287,10 @@ export async function onPullRequest(ctx: TxContext, payload: Record<string, unkn
     if (!movesCard || !(await automationOn(ctx.tx, card))) continue;
     // Read again: an earlier card in this delivery, or another delivery, may have moved it.
     const [current] = await ctx.tx.select().from(tasks).where(eq(tasks.id, card.id));
-    // An edit that starts citing the card counts as opening the PR for it; a later push doesn't
-    // send back a card João moved out of review.
-    const opens =
-      ["opened", "reopened", "ready_for_review"].includes(action) ||
-      (created && action === "edited");
+    // The first event that links the card to an open PR counts as opening it for the card: an
+    // edit that starts citing it, or a push that arrives before a failed "opened" is redelivered
+    // (which is then stale). A later push doesn't send back a card João moved out of review.
+    const opens = ["opened", "reopened", "ready_for_review"].includes(action) || created;
     let target: TaskStatus | null = null;
     if (landed && current.status !== "done") target = "done";
     else if (state === "open" && !pr.draft && opens && OPEN_TO_REVIEW.has(current.status)) {

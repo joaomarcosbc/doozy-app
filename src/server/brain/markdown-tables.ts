@@ -29,7 +29,7 @@ export interface BrainFileWarning {
   ref?: string;
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
 const DELIMITER_CELL = /^:?-+:?$/;
 
@@ -43,12 +43,19 @@ export function readTables(markdown: string): MarkdownTable[] {
     const text = lines[i];
     const fenceMatch = FENCE.exec(text);
     if (fence) {
-      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) {
+      // A closing fence is only the marker (CommonMark).
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence[0] &&
+        fenceMatch[1].length >= fence.length &&
+        fenceMatch[2].trim() === ""
+      ) {
         fence = null;
       }
       continue;
     }
-    if (fenceMatch) {
+    // A backtick fence's info string can't hold a backtick: ```x``` is inline code, not a fence.
+    if (fenceMatch && !(fenceMatch[1][0] === "`" && fenceMatch[2].includes("`"))) {
       fence = fenceMatch[1];
       continue;
     }

@@ -343,12 +343,18 @@ export async function listInstalledRepos(
  * would fail the same way.
  */
 async function onPush(ctx: TxContext, payload: Record<string, unknown>, prefetch: WebhookPrefetch) {
-  // The default branch's commits for the repo panel (T2.9), branches and commits that cite cards
-  // (T2.8), then the brain's plans (T2.4).
+  // The brain's plans first (T2.4): the import takes its locks before any card row, and a commit
+  // that adds a task and cites it then finds the new card. Then the default branch's commits for
+  // the repo panel (T2.9) and the branches and commits that cite cards (T2.8).
+  const plans = prefetch.plans ?? [];
+  const result = plans.length > 0 ? await importPushedPlans(ctx, plans) : null;
   await recordRepoPush(ctx, payload);
   const links = await linkPush(ctx, payload);
-  const plans = prefetch.plans ?? [];
-  if (plans.length === 0) return links > 0 ? `push.linked:${links}` : "push.ignored";
+  if (result) return result;
+  return links > 0 ? `push.linked:${links}` : "push.ignored";
+}
+
+async function importPushedPlans(ctx: TxContext, plans: NonNullable<WebhookPrefetch["plans"]>) {
   let imported = 0;
   let failed = 0;
   for (const plan of plans) {
