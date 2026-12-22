@@ -1,18 +1,21 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { GitPullRequest } from "lucide-react";
 import { Suspense } from "react";
 
 import { QuestionItem } from "@/components/brain/question-item";
+import { CiBadge } from "@/components/tasks/ci-badge";
 import { ME } from "@/lib/domain";
 import { userServiceContext } from "@/server/auth/service-context";
 import { listQuestions, type QuestionItem as Question } from "@/server/services/brain-content";
+import { listOpenPullRequests } from "@/server/services/github-links";
 
 export const metadata: Metadata = { title: "Precisa de mim" };
 
 /**
  * "Precisa de mim" (RF-26, PRD 5.10): what waits on João across projects. Today, the brains' open or
- * partial questions whose `Quem` has `J`. PRs waiting for his review (T2.8) and the AI's suggestions
- * (Phase 3) get their own sections here when they exist.
+ * partial questions whose `Quem` has `J`, and the open PRs linked to cards (T2.8), whose review is
+ * his. The AI's suggestions (Phase 3) get their own section when they exist.
  */
 export default function MePage() {
   return (
@@ -24,13 +27,9 @@ export default function MePage() {
       <Suspense fallback={<p className="text-sm text-muted-foreground">Carregando…</p>}>
         <Questions />
       </Suspense>
-      {/* T2.8: PRs whose review is João's. */}
-      <section aria-labelledby="me-prs" className="grid gap-2">
-        <h2 id="me-prs" className="text-lg font-medium">
-          PRs esperando revisão
-        </h2>
-        <Empty>Ainda não: os PRs aparecem aqui quando a ligação com o GitHub chegar.</Empty>
-      </section>
+      <Suspense fallback={null}>
+        <PullRequests />
+      </Suspense>
       {/* Phase 3: the AI's suggestions waiting to be accepted or dismissed. */}
       <section aria-labelledby="me-suggestions" className="grid gap-2">
         <h2 id="me-suggestions" className="text-lg font-medium">
@@ -79,6 +78,56 @@ async function Questions() {
             </section>
           );
         })
+      )}
+    </section>
+  );
+}
+
+async function PullRequests() {
+  const svc = await userServiceContext();
+  const prs = await listOpenPullRequests(svc);
+  return (
+    <section aria-labelledby="me-prs" className="grid gap-2">
+      <h2 id="me-prs" className="text-lg font-medium">
+        PRs esperando revisão{" "}
+        <span className="text-sm text-muted-foreground tabular-nums">({prs.length})</span>
+      </h2>
+      {prs.length === 0 ? (
+        <Empty>Nenhum PR aberto ligado a um cartão.</Empty>
+      ) : (
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-2">
+          {prs.map((pr) => (
+            <li key={`${pr.repo}#${pr.number}`} className="grid gap-1 rounded-lg border p-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <GitPullRequest aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-w-0 font-medium break-words underline-offset-4 hover:underline"
+                >
+                  {pr.title ?? `#${pr.number}`}
+                </a>
+                {pr.ci ? <CiBadge ci={pr.ci} /> : null}
+              </div>
+              <p className="text-xs break-words text-muted-foreground">
+                {pr.repo} #{pr.number} ·{" "}
+                {pr.cards.map((c, i) => (
+                  <span key={c.ref}>
+                    {i > 0 ? ", " : null}
+                    <Link
+                      href={`/projects/${c.projectKey}/tasks/${c.ref.split("-").at(-1)}`}
+                      className="font-mono underline-offset-4 hover:text-foreground hover:underline"
+                      title={c.title}
+                    >
+                      {c.ref}
+                    </Link>
+                  </span>
+                ))}
+              </p>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

@@ -8,6 +8,7 @@ import { redeliverFailed, MAX_ATTEMPTS } from "@/server/github/redeliver";
 import type { HookDelivery } from "@/server/github/client";
 import { handleGitHubWebhook } from "@/server/github/webhook";
 import { getBoard } from "@/server/services/board";
+import { listOpenPullRequests } from "@/server/services/github-links";
 import { importPlan } from "@/server/services/plan-import";
 import { createProject } from "@/server/services/projects";
 import { archiveTask, createTask, getTask, updateTask } from "@/server/services/tasks";
@@ -263,6 +264,25 @@ describe("pull_request (T2.8, RF-28)", () => {
       .flatMap((c) => c.tasks)
       .find((t) => t.number === 1)!;
     expect(card.pr).toEqual({ number: "13", state: "open", ci: null });
+  });
+});
+
+describe("Precisa de mim: open PRs", () => {
+  it("lists each open PR once, with its cards, and drops it when merged", async () => {
+    const { key, app } = await linkedProject();
+    await deliver("pull_request", pr(app, 40, { title: `T1.1 e ${key}-2` }));
+    const mine = async () => (await listOpenPullRequests(ctx())).filter((p) => p.repo === app);
+    expect(await mine()).toEqual([
+      expect.objectContaining({
+        number: "40",
+        cards: [
+          expect.objectContaining({ ref: `${key}-1` }),
+          expect.objectContaining({ ref: `${key}-2` }),
+        ],
+      }),
+    ]);
+    await deliver("pull_request", pr(app, 40, { action: "closed", state: "closed", merged: true }));
+    expect(await mine()).toEqual([]);
   });
 });
 

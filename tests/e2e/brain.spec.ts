@@ -157,7 +157,7 @@ test("Precisa de mim: João's open and partial questions, by project", async ({
       `/projects/${key}/questions`,
     );
     // The slots for PRs (T2.8) and suggestions (Phase 3) are there, empty.
-    await expect(page.getByRole("region", { name: "PRs esperando revisão" })).toBeVisible();
+    await expect(page.getByRole("region", { name: /PRs esperando revisão/ })).toBeVisible();
     await expect(page.getByRole("region", { name: "Sugestões" })).toBeVisible();
   });
 });

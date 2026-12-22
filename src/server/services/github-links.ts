@@ -6,7 +6,7 @@ import type { DbOrTx, Tx } from "@/server/db/client";
 import { commitChecks, projects, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
 
-import type { TxContext } from "./context";
+import type { ServiceContext, TxContext } from "./context";
 import { findTask, updateTask, type Task } from "./tasks";
 
 /**
@@ -544,4 +544,67 @@ export async function linksOf(tx: DbOrTx, taskIds: string[]): Promise<Map<string
     out.set(r.taskId, list);
   }
   return out;
+}
+
+/** An open PR linked to cards, for "Precisa de mim" (PRD 5.10): its review is João's. */
+export type OpenPullRequest = {
+  repo: string;
+  number: string;
+  url: string;
+  title: string | null;
+  ci: CiState | null;
+  updatedAt: Date;
+  cards: Array<{ ref: string; title: string; projectKey: string }>;
+};
+
+/** Open PRs linked to cards of active projects, most recently changed first. */
+export async function listOpenPullRequests(svc: ServiceContext): Promise<OpenPullRequest[]> {
+  const rows = await svc.db
+    .select({
+      repo: taskLinks.repo,
+      ref: taskLinks.ref,
+      url: taskLinks.url,
+      title: taskLinks.title,
+      headSha: taskLinks.headSha,
+      updatedAt: taskLinks.updatedAt,
+      number: tasks.number,
+      cardTitle: tasks.title,
+      projectKey: projects.key,
+    })
+    .from(taskLinks)
+    .innerJoin(tasks, eq(tasks.id, taskLinks.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(
+      and(
+        eq(taskLinks.kind, "pr"),
+        eq(taskLinks.state, "open"),
+        isNull(tasks.archivedAt),
+        isNull(projects.archivedAt),
+      ),
+    )
+    .orderBy(desc(taskLinks.updatedAt), asc(projects.key), asc(tasks.number));
+  const ci = await ciOf(
+    svc.db,
+    rows.filter((r) => r.headSha).map((r) => ({ repo: r.repo, sha: r.headSha! })),
+  );
+  const prs = new Map<string, OpenPullRequest>();
+  for (const r of rows) {
+    const id = `${r.repo}#${r.ref}`;
+    const pr = prs.get(id) ?? {
+      repo: r.repo,
+      number: r.ref,
+      url: r.url,
+      title: r.title,
+      ci: r.headSha ? (ci.get(`${r.repo}@${r.headSha}`) ?? null) : null,
+      updatedAt: r.updatedAt,
+      cards: [],
+    };
+    pr.cards.push({
+      ref: `${r.projectKey}-${r.number}`,
+      title: r.cardTitle,
+      projectKey: r.projectKey,
+    });
+    prs.set(id, pr);
+  }
+  return [...prs.values()];
 }
