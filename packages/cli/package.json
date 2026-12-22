@@ -1,0 +1,16 @@
+{
+  "name": "@doozy/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CLI do Doozy: cartões, Hoje e sync do brain pela API",
+  "type": "module",
+  "bin": {
+    "doozy": "./src/main.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "node": ">=24"
+  }
+}

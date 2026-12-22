@@ -42,6 +42,7 @@ Node 24 (`.nvmrc`, run `nvm use`), pnpm (version pinned in `packageManager`).
 | `pnpm db:migrate`                          | Applies migrations (`src/server/db/migrate.ts`)                                                      |
 | `pnpm db:seed`                             | Replaces the example project `EX`                                                                    |
 | `pnpm db:studio`                           | Drizzle Studio                                                                                       |
+| `pnpm doozy …`                             | The `doozy` CLI from source (see CLI below)                                                          |
 
 First E2E run on a machine: `pnpm exec playwright install chromium`.
 
@@ -74,7 +75,7 @@ src/
     ai/                    Anthropic client, context, suggestions (phase 3)
   lib/                     Shared zod schemas, utilities (client-safe)
   components/              UI (shadcn/ui in components/ui)
-packages/cli/              `doozy` CLI (phase 2)
+packages/cli/              `doozy` CLI (T2.12)
 tests/                     unit/, integration/, e2e/, fixtures/ (synthetic only)
 drizzle/                   Generated SQL migrations
 ```
@@ -225,6 +226,28 @@ Rules:
   `structuredContent`); domain errors come back as `isError` results with the API's error body (input that fails the tool's own schema gets the SDK's plain-text validation error).
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
+
+## CLI
+
+- `packages/cli` (T2.12, PRD RF-34, RF-22a): the `doozy` command, a pnpm workspace package with no
+  dependencies. Node runs its TypeScript as is (type stripping): imports end in `.ts`, only erasable syntax
+  (`packages/cli/tsconfig.json`, checked by `pnpm typecheck`). It never imports from `src/`. Run it with
+  `pnpm doozy …` or `node packages/cli/src/main.ts …` (or link it: `bin` is `src/main.ts`).
+- Commands: `login [--url]` (token pasted or piped, checked on `/me`), `add "texto" [-p CHAVE]`,
+  `ls [-p CHAVE|INBOX] [-s STATUS]`, `show CHAVE-N`, `move CHAVE-N STATUS` (English or PT-BR status),
+  `today`, `sync-brain [-p CHAVE] [--dir PASTA]`. `--json` prints the API's JSON. It only calls `/api/v1`.
+- Config: `~/.config/doozy/config.json` (`{ url?, token }`), file 600 in a 700 folder, written through a
+  temp file created with that mode; a config others can read is closed again on the next run. `DOOZY_URL`
+  and `DOOZY_CONFIG` override URL and path. Default URL `https://doozy.joaomarcos.dev`; plain HTTP only for
+  localhost. Redirects are refused, so the token goes only to that origin.
+- **The token never appears in output or errors**: everything printed goes through `redact()`
+  (the saved token and anything shaped `dz_…`). There's no `--token` flag (shell history).
+- `sync-brain` reads `plan_path` under `brain_local_path` (`~` expanded; both in the API's project) and
+  posts `brain-sync`; without `-p`, every upload-sourced project whose local folder holds the current one.
+  It sends `commit_sha` only when the files match the brain's `HEAD`. Questions and decisions files are sent
+  only when the project has their path and the OpenAPI document lists the field in `brain-sync`'s body.
+- Tests: `tests/unit/cli.test.ts`; `tests/integration/cli.test.ts` runs the commands through
+  `apiClient(...).fetch()` (the real handler, no server); `tests/e2e/cli.spec.ts` runs the process.
 
 ## GitHub App
 
