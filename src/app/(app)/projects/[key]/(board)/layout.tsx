@@ -70,7 +70,9 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           Nenhum cartão ainda. Use “Adicionar cartão” em qualquer coluna.
         </p>
       ) : null}
-      <div className="-mx-6 flex min-h-0 flex-1 gap-3 overflow-x-auto px-6 pb-4">
+      {/* `relative`: absolute descendants (sr-only labels) stay inside the scroller instead of
+          widening the page, which made phones zoom the whole app out. */}
+      <div className="relative -mx-6 flex min-h-0 flex-1 gap-3 overflow-x-auto px-6 pb-4">
         <BoardColumns
           projectId={project.id}
           projectKey={project.key}

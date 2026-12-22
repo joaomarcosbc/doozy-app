@@ -103,4 +103,17 @@ test.describe("on a 375 px phone", () => {
     await expect(panel.getByRole("heading", { name: title })).toBeInViewport();
     await noSideScroll(page);
   });
+
+  test("a project's board scrolls sideways inside itself, not the whole page", async ({ page }) => {
+    const key = uniqueKey();
+    await page.goto("/projects/new");
+    await page.getByRole("textbox", { name: "Nome" }).fill(`Quadro ${key}`);
+    await page.getByRole("textbox", { name: "Chave" }).fill(key);
+    await page.getByRole("button", { name: "Criar projeto" }).tap();
+    await expect(page).toHaveURL(`/projects/${key}`, { timeout: 30_000 });
+    await expect(page.getByTestId("column").first()).toBeVisible();
+    // Five columns and the "add column" form are far wider than the phone; only the board scrolls.
+    await noSideScroll(page);
+    expect(await page.evaluate(() => window.innerWidth)).toBe(375);
+  });
 });
