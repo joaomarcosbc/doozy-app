@@ -6,4 +6,10 @@ export const config: VercelConfig = {
   framework: "nextjs",
   installCommand: "pnpm install --frozen-lockfile",
   buildCommand: "pnpm db:migrate:deploy && pnpm build",
+  // GitHub doesn't retry failed webhook deliveries; this asks it to (T2.8). A `path` target with
+  // CRON_SECRET: a private `function` target needs the build output path of a Next.js route, which
+  // we can't confirm without building on Vercel. Every 15 minutes works on every plan.
+  schedules: {
+    "github-redeliver": { schedule: "*/15 * * * *", path: "/api/github/redeliver" },
+  },
 };

@@ -1,8 +1,20 @@
-import { Ban, CalendarDays, CheckSquare, GitCompareArrows, Link2 } from "lucide-react";
+import {
+  Ban,
+  CalendarDays,
+  CheckSquare,
+  GitCompareArrows,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  Link2,
+} from "lucide-react";
+
+import { CiBadge } from "@/components/tasks/ci-badge";
 
 import { daysBetween, formatDate } from "@/lib/dates";
 import type { TaskPriority } from "@/lib/domain";
 import { PRIORITY_LABELS } from "@/lib/labels";
+import { PR_STATE_LABELS } from "@/lib/github";
 import { DIVERGENCE_LABELS, planDivergence } from "@/lib/plan";
 import type { TaskCardSummary } from "@/server/services/board";
 
@@ -69,6 +81,7 @@ export function TaskCard({
       task.dueDate ||
       task.checklist.total > 0 ||
       task.openDependencies > 0 ||
+      task.pr ||
       divergence ||
       task.planRemoved ? (
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -79,6 +92,23 @@ export function TaskCard({
             </span>
           ) : null}
           {task.planRemoved ? <span className="italic">Removida do plano</span> : null}
+          {task.pr ? (
+            <span className="inline-flex items-center gap-1">
+              {task.pr.state === "merged" ? (
+                <GitMerge aria-hidden className="size-3.5 text-violet-600 dark:text-violet-300" />
+              ) : task.pr.state === "closed" ? (
+                <GitPullRequestClosed aria-hidden className="size-3.5" />
+              ) : (
+                <GitPullRequest
+                  aria-hidden
+                  className="size-3.5 text-emerald-600 dark:text-emerald-300"
+                />
+              )}
+              <span className="sr-only">PR {PR_STATE_LABELS[task.pr.state ?? "open"] ?? ""}</span>#
+              {task.pr.number}
+              {task.pr.ci ? <CiBadge ci={task.pr.ci} compact /> : null}
+            </span>
+          ) : null}
           {task.openDependencies > 0 ? (
             <span className="inline-flex items-center gap-1 font-medium text-orange-700 dark:text-orange-300">
               <Link2 aria-hidden className="size-3.5" />

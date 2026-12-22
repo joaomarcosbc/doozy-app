@@ -15,6 +15,12 @@ export const TASK_SOURCES = ["manual", "plan"] as const;
 export const DEPENDENCY_SOURCES = ["plan", "manual"] as const;
 export type DependencySource = (typeof DEPENDENCY_SOURCES)[number];
 export const BRAIN_SOURCES = ["github", "upload"] as const;
+/** What a card is linked to on GitHub (PRD 5.12, T2.8). */
+export const LINK_KINDS = ["branch", "pr", "commit"] as const;
+export type LinkKind = (typeof LINK_KINDS)[number];
+/** Aggregated CI of a commit (RF-29): passou, falhou, rodando. */
+export const CI_STATES = ["pending", "success", "failure"] as const;
+export type CiState = (typeof CI_STATES)[number];
 export type BrainSource = (typeof BRAIN_SOURCES)[number];
 
 /** Where the brain pattern keeps its files (PRD 5.8); the project form starts with these. */

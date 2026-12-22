@@ -26,6 +26,15 @@ export function githubAppCredentials(): GitHubAppCredentials | null {
   };
 }
 
+/**
+ * The secret Vercel sends to scheduled jobs (`Authorization: Bearer …`). Without it the redelivery
+ * job answers 503: it never runs unauthenticated.
+ */
+export function cronSecret(): string | null {
+  const secret = process.env.CRON_SECRET;
+  return secret && secret.length >= 16 ? secret : null;
+}
+
 /** Where João installs the App or changes its repositories. */
 export function githubInstallUrl(slug: string): string {
   return `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`;

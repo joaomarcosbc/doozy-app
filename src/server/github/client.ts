@@ -7,8 +7,23 @@ import type { InstallationSnapshot } from "@/server/services/github";
 
 import { githubAppCredentials, type GitHubAppCredentials } from "./config";
 
+/** One attempt at delivering a webhook (`GET /app/hook/deliveries`). */
+export type HookDelivery = {
+  /** The attempt's id, for redelivering it. */
+  id: number;
+  /** `X-GitHub-Delivery`: the same for a delivery and its redeliveries. */
+  guid: string;
+  deliveredAt: Date;
+  statusCode: number;
+  event: string;
+};
+
 /** The GitHub API calls the App makes. An interface so tests can stub it. */
 export interface GitHubAppClient {
+  /** The App's failed webhook deliveries since `since`, newest first. */
+  listFailedDeliveries(since: Date): Promise<HookDelivery[]>;
+  /** Asks GitHub to deliver an attempt again (`POST …/attempts`). */
+  redeliver(attemptId: number): Promise<void>;
   /** Every installation of the App, with the repositories each can read. */
   listInstallations(): Promise<InstallationSnapshot[]>;
   /**
@@ -34,6 +49,41 @@ export function createGitHubAppClient({
   // The webhook secret is unused here (the route verifies signatures), but the constructor wants one.
   const app = new App({ appId, privateKey, webhooks: { secret: "unused" } });
   return {
+    async listFailedDeliveries(since) {
+      const found: HookDelivery[] = [];
+      let cursor: string | undefined;
+      // Pages come newest first; stop at the first one older than `since`.
+      for (let page = 0; page < 20; page++) {
+        const { data, headers } = await app.octokit.request("GET /app/hook/deliveries", {
+          per_page: 100,
+          status: "failure",
+          ...(cursor ? { cursor } : {}),
+        });
+        let older = false;
+        for (const d of data) {
+          const deliveredAt = new Date(d.delivered_at);
+          if (deliveredAt < since) {
+            older = true;
+            break;
+          }
+          found.push({
+            id: Number(d.id),
+            guid: d.guid,
+            deliveredAt,
+            statusCode: d.status_code,
+            event: d.event,
+          });
+        }
+        cursor = /[?&]cursor=([^&>]+)[^>]*>;\s*rel="next"/.exec(headers.link ?? "")?.[1];
+        if (older || !cursor || data.length === 0) break;
+      }
+      return found;
+    },
+    async redeliver(attemptId) {
+      await app.octokit.request("POST /app/hook/deliveries/{delivery_id}/attempts", {
+        delivery_id: attemptId,
+      });
+    },
     async listInstallations() {
       const snapshots: InstallationSnapshot[] = [];
       for await (const { installation } of app.eachInstallation.iterator()) {

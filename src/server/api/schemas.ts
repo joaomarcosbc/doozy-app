@@ -191,6 +191,27 @@ export const dependencyResponse = z
   .strict()
   .meta({ id: "Dependency" });
 
+export const taskLinkResponse = z
+  .object({
+    id,
+    kind: z.enum(["branch", "pr", "commit"]),
+    repo: z.string().meta({ description: "owner/name" }),
+    ref: z.string().meta({ description: "Branch name, PR number or commit SHA" }),
+    url: z.url(),
+    title: z.string().nullable(),
+    state: z
+      .string()
+      .nullable()
+      .meta({ description: "PR: open, closed or merged; branch: active or deleted" }),
+    ci: z
+      .enum(["pending", "success", "failure"])
+      .nullable()
+      .meta({ description: "PRs: aggregate CI of the head commit; null before any check" }),
+    updated_at: stamp,
+  })
+  .strict()
+  .meta({ id: "TaskLink" });
+
 export const taskDetailResponse = z
   .object({
     ...taskFields,
@@ -200,6 +221,9 @@ export const taskDetailResponse = z
       .meta({ description: "The plan task it comes from (T2.4), e.g. T2.6; null if manual" }),
     column: z.object({ id, name: z.string() }).strict().nullable(),
     checklist: z.array(checklistItemResponse),
+    links: z.array(taskLinkResponse).meta({
+      description: "Branches, PRs and commits that cite the card (PRs first)",
+    }),
     dependencies: z.array(dependencyResponse).meta({
       description:
         "Cards it waits on (blocked by). An open one is a warning; the card still moves.",

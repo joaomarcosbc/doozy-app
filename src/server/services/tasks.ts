@@ -35,6 +35,7 @@ import {
 
 import { firstColumnOf } from "./columns";
 import { dependenciesOf, type Dependency } from "./dependencies";
+import { linksOf, type TaskLink } from "./github-links";
 import { withTransaction, type ServiceContext } from "./context";
 import { clipText, diffFields } from "./diff";
 import { conflict, notFound, validationFailed } from "./errors";
@@ -286,6 +287,8 @@ export type TaskDetail = Task & {
   checklist: ChecklistItem[];
   /** The cards it waits on (RF-25), from the plan and by hand. */
   dependencies: Dependency[];
+  /** Branches, PRs and commits that cite it (T2.8), PRs first, with each PR's CI. */
+  links: TaskLink[];
 };
 
 /** A card with everything the detail panel and the API show. */
@@ -320,9 +323,11 @@ export async function getTask(svc: ServiceContext, ref: string): Promise<TaskDet
     .where(eq(checklistItems.taskId, task.id))
     .orderBy(asc(checklistItems.position));
   const dependencies = await dependenciesOf(svc.db, task.id);
+  const links = (await linksOf(svc.db, [task.id])).get(task.id) ?? [];
   return {
     ...task,
     dependencies,
+    links,
     ref: formatTaskRef(task, projectRow?.key),
     project: projectRow ?? null,
     column: columnRow ?? null,

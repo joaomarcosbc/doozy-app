@@ -1,6 +1,6 @@
 import { aliasedTable, and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
-import type { TaskPriority, TaskStatus } from "@/lib/domain";
+import type { CiState, TaskPriority, TaskStatus } from "@/lib/domain";
 import {
   checklistItems,
   epics,
@@ -13,6 +13,7 @@ import {
 import type { Database } from "@/server/db/client";
 
 import type { ServiceContext } from "./context";
+import { linksOf, type TaskLink } from "./github-links";
 import { getProject, type Column, type Project } from "./projects";
 
 export type TaskCardSummary = {
@@ -32,6 +33,8 @@ export type TaskCardSummary = {
   epicId: string | null;
   /** Dependencies not done yet (RF-25): a warning on the card, never a lock. */
   openDependencies: number;
+  /** Its most recent PR (T2.8): the board's icon. */
+  pr: { number: string; state: string | null; ci: CiState | null } | null;
   labels: Array<{ id: string; name: string; color: string | null }>;
   checklist: { done: number; total: number };
 };
@@ -131,6 +134,7 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
     .orderBy(asc(epics.position));
 
   const openByTask = new Map(openRows.map((r) => [r.taskId, r.open]));
+  const links = await linksOf(svc.db, ids);
   const labelsByTask = new Map<string, TaskCardSummary["labels"]>();
   for (const { taskId, ...label } of labelRows) {
     const list = labelsByTask.get(taskId) ?? [];
@@ -147,6 +151,7 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
       number: number!,
       planRemoved: planRemovedAt !== null,
       openDependencies: openByTask.get(row.id) ?? 0,
+      pr: prOf(links.get(row.id)),
       labels: labelsByTask.get(row.id) ?? [],
       checklist: { done: checklist?.done ?? 0, total: checklist?.total ?? 0 },
     });
@@ -157,4 +162,11 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
     columns: columns.map((c) => ({ ...c, tasks: tasksByColumn.get(c.id) ?? [] })),
     epics: epicRows,
   };
+}
+
+/** The newest PR among a card's links, open ones first. */
+function prOf(links: TaskLink[] | undefined): TaskCardSummary["pr"] {
+  const prs = (links ?? []).filter((l) => l.kind === "pr");
+  const pr = prs.find((l) => l.state === "open") ?? prs[0];
+  return pr ? { number: pr.ref, state: pr.state, ci: pr.ci } : null;
 }
