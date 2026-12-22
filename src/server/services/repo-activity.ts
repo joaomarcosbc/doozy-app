@@ -122,7 +122,7 @@ async function isAppRepo(tx: Tx, fullName: string): Promise<boolean> {
   const [row] = await tx
     .select({ id: projects.id })
     .from(projects)
-    .where(sql`lower(${projects.appRepo}) = ${repoKey(fullName)}`)
+    .where(and(sql`lower(${projects.appRepo}) = ${repoKey(fullName)}`, isNull(projects.archivedAt)))
     .limit(1);
   return row !== undefined;
 }

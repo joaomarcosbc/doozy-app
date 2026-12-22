@@ -135,7 +135,19 @@ const TASK_HEADING = new RegExp(`^(${REF})\\s*(.*)$`, "i");
 const LOOKS_LIKE_TASK = /^[TS]\d/i;
 const PHASE_HEADING = /^fase\s+(\d+)(?!\d)\s*(.*)$/i;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * A code fence opener (CommonMark): a backtick fence's info string can't hold a backtick, so a
+ * line that starts with inline code (```pnpm i``` antes) is text, not a fence that would swallow
+ * the rest of the plan.
+ */
+function opensFence(text: string): RegExpExecArray | null {
+  const open = FENCE.exec(text);
+  if (!open) return null;
+  if (open[1].startsWith("`") && open[2].includes("`")) return null;
+  return open;
+}
 // Tested on `trimEnd()`ed lines (`isRule`), so it needs no trailing `\s*`.
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}$/;
 const QUOTE = /^ {0,3}> ?/;
@@ -217,7 +229,7 @@ const isPendency = (s: string) => PENDENCY.test(s.trim());
 
 /** A line that starts a block of its own, so it ends the paragraph before it. */
 function isBlockStart(s: string): boolean {
-  return labelOf(s) !== null || isPendency(s) || isQuote(s) || FENCE.test(s);
+  return labelOf(s) !== null || isPendency(s) || isQuote(s) || opensFence(s) !== null;
 }
 
 /**
@@ -229,8 +241,9 @@ function continuesLabel(s: string): boolean {
 }
 
 function closesFence(text: string, marker: string): boolean {
+  // A closing fence is only the marker (CommonMark): ```` ```js ```` inside a block doesn't close it.
   const m = FENCE.exec(text);
-  return !!m && m[1][0] === marker[0] && m[1].length >= marker.length;
+  return !!m && m[1][0] === marker[0] && m[1].length >= marker.length && m[2].trim() === "";
 }
 
 function toIsoDate(text: string): { date: string | null; invalid: boolean } {
@@ -292,7 +305,7 @@ export function parsePlan(markdown: string): ParsedPlan {
       sink?.push(line);
       continue;
     }
-    const open = FENCE.exec(line.text);
+    const open = opensFence(line.text);
     if (open) fence = { marker: open[1], line: line.no };
 
     const heading = open ? null : HEADING.exec(line.text);
@@ -470,8 +483,8 @@ function readParagraph(body: Line[], start: number): number {
   let i = start;
   while (i < body.length) {
     const { text } = body[i];
-    if (isBlank(text) || (i > start && isBlockStart(text) && !FENCE.test(text))) break;
-    const fence = FENCE.exec(text);
+    const fence = opensFence(text);
+    if (isBlank(text) || (i > start && isBlockStart(text) && !fence)) break;
     i++;
     if (fence) {
       while (i < body.length && !closesFence(body[i].text, fence[1])) i++;
