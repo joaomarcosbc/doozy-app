@@ -363,6 +363,19 @@ export async function updateTask(
       ]);
     }
 
+    // The brain owns a plan card's title (ADR-0003): reimporting would silently undo an edit made
+    // here. A card gone from the plan is no longer kept in sync, so it can be renamed.
+    if (
+      patch.title !== undefined &&
+      patch.title !== found.title &&
+      found.source === "plan" &&
+      found.planRemovedAt === null
+    ) {
+      throw validationFailed([
+        { path: ["title"], message: "O título vem do plano. Edite no brain e reimporte" },
+      ]);
+    }
+
     const values: Partial<typeof tasks.$inferInsert> = {
       title: patch.title,
       descriptionMd: patch.descriptionMd,

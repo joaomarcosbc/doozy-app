@@ -3,9 +3,11 @@ import { Suspense } from "react";
 
 import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
+import { buildAgentPrompt } from "@/lib/agent-prompt";
 import { todayISO } from "@/lib/dates";
 import { userServiceContext } from "@/server/auth/service-context";
 import { DomainError } from "@/server/services/errors";
+import { getTaskPlanContext } from "@/server/services/task-plan";
 import { getTask, listLabels } from "@/server/services/tasks";
 
 /** The card's detail panel over the board (RF-08). Shareable URL: /projects/KEY/tasks/N. */
@@ -32,10 +34,14 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
     redirect(`/projects/${task.project.key}/tasks/${task.number}`);
   }
   const today = todayISO();
-  const [labels, extras] = await Promise.all([
+  const [labels, extras, plan] = await Promise.all([
     task.project ? listLabels(svc, task.project.id) : [],
     loadCardExtras(svc, task.id, today),
+    getTaskPlanContext(svc, task),
   ]);
+  const agentPrompt = task.project
+    ? buildAgentPrompt({ ...task, project: task.project, brain: plan.brain })
+    : undefined;
   // Keyed by card, not version: a conflict re-read keeps the panel and its warning, while
   // uncontrolled fields re-key on the values they show.
   return (
@@ -46,6 +52,8 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
       today={today}
       comments={extras.comments}
       history={extras.history}
+      plan={plan}
+      agentPrompt={agentPrompt}
     />
   );
 }

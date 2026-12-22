@@ -78,3 +78,51 @@ test("an uploaded plan becomes cards; done in the plan later shows a divergence 
     ).toBeVisible();
   });
 });
+
+test("a plan card shows the plan read-only and copies the agent prompt", async ({
+  page,
+  context,
+  playwright,
+  baseURL,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await withToken(async (token) => {
+    const api = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: { authorization: `Bearer ${token}` },
+    });
+    const key = uniqueKey();
+    await api.post("/api/v1/projects", { data: { key, name: `Prompt ${key}` } });
+    const plan = PLAN(false).replace(
+      "- [ ] Feita.\n",
+      "- [ ] Feita.\n\n**Como ficou:**\n- Nota do plano.\n\n> ⚠️ **PENDÊNCIA:** falta decidir P9.\n",
+    );
+    await api.post(`/api/v1/projects/${key}/brain-sync`, { data: { plan } });
+
+    await page.goto(`/projects/${key}/tasks/2`);
+    const panel = page.getByRole("complementary");
+    const section = panel.getByRole("region", { name: /Do plano/ });
+    await expect(section.getByText("FASE 0 — Base")).toBeVisible();
+    await expect(section.getByText("Faça a segunda.")).toBeVisible();
+    await expect(section.getByRole("list", { name: "Critérios de aceite do plano" })).toHaveText(
+      /Feita\./,
+    );
+    await expect(section.getByText(/falta decidir P9/)).toBeVisible();
+    await expect(section.getByText("Nota do plano.")).toBeVisible();
+    await expect(section.getByText("Editar no brain")).toBeVisible();
+    const dep = section.getByRole("link", { name: /T0\.1 — Primeira tarefa/ });
+    await expect(dep).toHaveAttribute("href", `/projects/${key}/tasks/1`);
+
+    // The brain owns the plan text: no way to edit the title or the plan content here.
+    await expect(panel.getByRole("button", { name: "Editar título" })).toHaveCount(0);
+    await expect(section.getByRole("textbox")).toHaveCount(0);
+    await expect(section.getByRole("button")).toHaveCount(0);
+
+    await panel.getByRole("button", { name: "Copiar prompt para agente" }).click();
+    await expect(panel.getByRole("button", { name: "Prompt copiado" })).toBeVisible();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain(`Trabalhe na tarefa T0.2 — Segunda tarefa do projeto Prompt ${key}`);
+    expect(copied).toContain("Critérios de aceite:\n- [ ] Feita.");
+    expect(copied).toContain(`claim_task("${key}-2")`);
+  });
+});
