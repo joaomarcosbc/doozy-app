@@ -9,6 +9,7 @@ import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
 import type { Dependency } from "@/server/services/dependencies";
+import type { TaskLink } from "@/server/services/github-links";
 import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
 import type { SearchResult } from "@/server/services/search";
 import type { TaskListItem } from "@/server/services/task-list";
@@ -109,6 +110,18 @@ export function serializers(origin: string) {
     updated_at: stamp(i.updatedAt),
   });
 
+  const taskLink = (l: TaskLink): Out<typeof S.taskLinkResponse> => ({
+    id: l.id,
+    kind: l.kind,
+    repo: l.repo,
+    ref: l.ref,
+    url: l.url,
+    title: l.title,
+    state: l.state,
+    ci: l.ci,
+    updated_at: stamp(l.updatedAt),
+  });
+
   return {
     url,
     column,
@@ -157,20 +170,12 @@ export function serializers(origin: string) {
       ...task({ ...t, labels: t.labels.map((l) => l.name) }),
       plan_ref: t.planRef,
       column: t.column,
+      assignee: t.assignee,
       checklist: t.checklist.map(checklistItem),
       dependencies: t.dependencies.map(dependency),
-      links: t.links.map((l) => ({
-        id: l.id,
-        kind: l.kind,
-        repo: l.repo,
-        ref: l.ref,
-        url: l.url,
-        title: l.title,
-        state: l.state,
-        ci: l.ci,
-        updated_at: stamp(l.updatedAt),
-      })),
+      links: t.links.map(taskLink),
     }),
+    taskLink,
     comment: (c: Comment): Out<typeof S.commentResponse> => ({
       id: c.id,
       task_id: c.taskId,

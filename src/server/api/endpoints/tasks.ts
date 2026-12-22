@@ -12,6 +12,9 @@ import {
   updateTaskInput,
 } from "@/lib/schemas/task";
 import { listTaskActivity } from "@/server/services/activity";
+import { claimTask } from "@/server/services/agent-work";
+import { linkPullRequest, linkPullRequestInput } from "@/server/services/github-links";
+import { getTaskPrompt } from "@/server/services/task-plan";
 import { addComment, deleteComment, listComments, updateComment } from "@/server/services/comments";
 import type { ServiceContext } from "@/server/services/context";
 import { addDependency, dependencyInput, removeDependency } from "@/server/services/dependencies";
@@ -48,6 +51,7 @@ export const addItemBody = snakeInput(addChecklistItemInput);
 export const updateItemBody = snakeInput(updateChecklistItemInput);
 const reorderItemsBody = snakeInput(reorderChecklistInput);
 const dependencyBody = snakeInput(dependencyInput);
+export const linkBody = snakeInput(linkPullRequestInput);
 
 export const moveBody = z
   .object({
@@ -270,6 +274,53 @@ export const taskEndpoints = [
         expectedVersion,
       });
       return out.taskDetail(await detail(svc, after.id));
+    },
+  }),
+  endpoint({
+    method: "POST",
+    path: "/tasks/{ref}/claim",
+    operationId: "claimTask",
+    tag: "Agents",
+    summary: "Take a card to work on it",
+    description:
+      "The card goes to in progress with the caller as its assignee, and the caller comments that it took it. `conflict` when it is done, archived or blocked, or when someone else claimed it and it had activity in the last 24 h (`details.free_after` says when it frees up). João's session may take a card at any time. Claiming a card you already have in progress changes nothing (`claimed: false`).",
+    scope: "write",
+    response: S.claimResponse,
+    run: async ({ svc, params, out }) => {
+      const r = await claimTask(svc, params.ref);
+      return { task: out.taskDetail(r.task), claimed: r.claimed, taken_from: r.takenFrom };
+    },
+  }),
+  endpoint({
+    method: "GET",
+    path: "/tasks/{ref}/prompt",
+    operationId: "getTaskPrompt",
+    tag: "Agents",
+    summary: "The card's prompt for an agent",
+    description:
+      "PRD 5.13: the same text as the card's \"Copiar prompt para agente\": the plan's prompt (or the description), acceptance criteria and checklist, pendencies with their questions' state, and what to call and cite. Project cards only.",
+    scope: "read",
+    response: S.taskPromptResponse,
+    run: async ({ svc, params }) => {
+      const { task, prompt } = await getTaskPrompt(svc, params.ref);
+      return { ref: task.ref, plan_ref: task.planRef, prompt };
+    },
+  }),
+  endpoint({
+    method: "POST",
+    path: "/tasks/{ref}/pull-requests",
+    operationId: "linkPullRequest",
+    tag: "Agents",
+    summary: "Link a pull request to the card",
+    description:
+      "For a PR whose title and branch don't cite the card. `url`: https://github.com/owner/repo/pull/N. Doozy doesn't call GitHub: the link's `state` stays null until GitHub sends an event for the PR (then the merge moves the card, as for a PR that cites it). Linking it again changes nothing.",
+    scope: "write",
+    body: linkBody.wire,
+    response: S.linkPullRequestResponse,
+    run: async ({ svc, params, body, out }) => {
+      const { link, created } = await linkPullRequest(svc, params.ref, linkBody.toService(body));
+      const task = await detail(svc, params.ref);
+      return { task: out.taskDetail(task), link: out.taskLink(link), created };
     },
   }),
   endpoint({

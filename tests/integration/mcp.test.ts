@@ -17,13 +17,23 @@ const JOAO: Actor = { type: "user", id: "u-joao", name: "João" };
 const READ_TOOLS = [
   "get_project",
   "get_task",
+  "get_task_prompt",
   "get_today",
   "list_projects",
   "list_questions",
   "list_tasks",
+  "next_task",
   "search",
 ];
-const WRITE_TOOLS = ["add_comment", "create_task", "move_task", "update_checklist", "update_task"];
+const WRITE_TOOLS = [
+  "add_comment",
+  "claim_task",
+  "create_task",
+  "link_pull_request",
+  "move_task",
+  "update_checklist",
+  "update_task",
+];
 
 let WRITE = "";
 let READ = "";

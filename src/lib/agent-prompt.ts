@@ -58,9 +58,10 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
     blocks.push(["Pendências:", ...lines].join("\n"));
   }
 
+  // T2.8: only a PR's title and branch move the card (a mention in the body links it, no more).
   const cite = input.planRef ?? input.ref;
   blocks.push(
-    `Ao começar, chame claim_task("${input.ref}") no MCP do Doozy. Cite ${cite} no nome da branch e no PR.`,
+    `Ao começar, chame claim_task("${input.ref}") no MCP do Doozy. Cite ${cite} no nome da branch e no título do PR: é assim que o PR se liga ao cartão (senão, chame link_pull_request).`,
   );
   return blocks.join("\n\n");
 }

@@ -224,6 +224,15 @@ Rules:
 - Tools (`tools.ts`) take the API's snake_case input schemas and call the API endpoints' `run` through the
   registry, so their JSON is the API's. Each answers a short text summary plus the JSON (also as
   `structuredContent`); domain errors come back as `isError` results with the API's error body (input that fails the tool's own schema gets the SDK's plain-text validation error).
+- Agent tools (T2.10, `src/server/services/agent-work.ts`): `claim_task` (`POST /tasks/{ref}/claim`) locks the
+  card, moves it to `in_progress`, sets `assignee_type`/`assignee_id` to the caller and comments, signed by it.
+  Someone else's claim holds until the card has 24 h without activity (`CLAIM_IDLE_MS`; any history entry
+  counts); then `conflict`. João's session may always take a card. `next_task` (`GET /projects/{key}/next-task`)
+  orders by epic position, plan task number (`T2.10` → 10), card number, and skips blocked, in review, taken
+  (an active claim, or `in_progress` with no assignee), waiting on a dependency, or with an open pendency: one
+  citing no `P<n>`, or citing a question that isn't `answered` (or wasn't imported). `get_task_prompt` is
+  `agentPromptFor` (`task-plan.ts`), the card page's prompt. `link_pull_request` writes a `task_links` row
+  (`moves_card` true, `state` null until a webhook) without calling GitHub.
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
 

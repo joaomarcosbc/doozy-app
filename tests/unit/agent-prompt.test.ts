@@ -37,7 +37,7 @@ Critérios de aceite:
 Pendências:
 - quem pode apagar um canteiro? Ver P3. (P3: aberta)
 
-Ao começar, chame claim_task("HORTA-7") no MCP do Doozy. Cite T0.2 no nome da branch e no PR.`);
+Ao começar, chame claim_task("HORTA-7") no MCP do Doozy. Cite T0.2 no nome da branch e no título do PR: é assim que o PR se liga ao cartão (senão, chame link_pull_request).`);
   });
 
   it("uses the description when the plan has no prompt, and drops empty blocks", () => {
@@ -65,7 +65,8 @@ Ao começar, chame claim_task("HORTA-7") no MCP do Doozy. Cite T0.2 no nome da b
     expect(text.split("\n")[0]).toBe(
       "Trabalhe na tarefa Trocar a bomba do projeto Horta (HORTA-7 no Doozy).",
     );
-    expect(text).toMatch(/Cite HORTA-7 no nome da branch e no PR\.$/);
+    expect(text).toMatch(/Cite HORTA-7 no nome da branch e no título do PR: /);
+    expect(text).not.toContain("Cite null");
   });
 
   it("points at the brain repo, or the brain in general, without a local path", () => {

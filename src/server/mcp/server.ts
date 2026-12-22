@@ -14,7 +14,7 @@ import { TOOLS, type Tool, type ToolContext } from "./tools";
 
 export const MCP_SERVER_INFO = { name: "doozy", version: "1.0.0" };
 
-const INSTRUCTIONS = `Doozy is João's task tracker. Projects have a short uppercase key (e.g. DOOZY) and a board of columns; each column maps to a fixed status: backlog, todo, in_progress (shown as "Fazendo"), review, done. Cards are cited as KEY-N (e.g. DOOZY-12); cards without a project live in the Inbox as INBOX-N. "Blocked" is a flag with a reason, not a status. Everything you change is recorded in the card's history under this token's name. Start with get_today or list_projects when you need context.`;
+const INSTRUCTIONS = `Doozy is João's task tracker. Projects have a short uppercase key (e.g. DOOZY) and a board of columns; each column maps to a fixed status: backlog, todo, in_progress (shown as "Fazendo"), review, done. Cards are cited as KEY-N (e.g. DOOZY-12); cards without a project live in the Inbox as INBOX-N. "Blocked" is a flag with a reason, not a status. Everything you change is recorded in the card's history under this token's name. Start with get_today or list_projects when you need context. To work on a project's plan: next_task picks the card, claim_task takes it (before you start), get_task_prompt gives the instructions; cite the card's plan ref (e.g. T2.10) or KEY-N in the branch name and PR title, or link the PR with link_pull_request.`;
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
