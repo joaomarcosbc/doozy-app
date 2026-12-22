@@ -465,6 +465,47 @@ describe("push to a brain (T2.4)", () => {
     expect(imported).toMatchObject({ source: "github", commitSha: SHA, actorType: "github" });
   });
 
+  it("a push touching only the questions or decisions reimports with them (T2.7)", async () => {
+    const p = await brainProject("PUSHQ", "produto/Q.md", "joaomarcosbc/caqui-brain");
+    await testDb.db
+      .update(projects)
+      .set({ questionsPath: "operacao/perguntas.md", decisionsPath: "decisoes.md" })
+      .where(eq(projects.id, p.id));
+    const repository = { full_name: "joaomarcosbc/caqui-brain", default_branch: "main" };
+    const files = {
+      "produto/Q.md": PLAN("Caqui"),
+      "operacao/perguntas.md":
+        "| # | Pergunta | Quem | Resposta |\n|---|---|---|---|\n| P1 | Colher? | J | |\n",
+      "decisoes.md":
+        "| Data | Decisão | ADR |\n|---|---|---|\n| 01/12/2026 | Colher em dezembro | — |\n",
+    };
+    for (const [i, path] of ["operacao/perguntas.md", "decisoes.md"].entries()) {
+      const calls: string[] = [];
+      const { json } = await deliver(
+        "push",
+        push({
+          repository,
+          commits: [{ added: [], modified: [path] }],
+          after: `${i + 1}`.repeat(40),
+        }),
+        { client: github(files, calls) },
+      );
+      expect(json.handled).toBe("push.plans_imported:1");
+      expect(calls.map((c) => c.split(":").at(-1))).toEqual([
+        "produto/Q.md@aaaaaaa",
+        "operacao/perguntas.md@aaaaaaa",
+        "decisoes.md@aaaaaaa",
+      ]);
+    }
+    const [last] = await testDb.db
+      .select()
+      .from(planImports)
+      .where(eq(planImports.projectId, p.id))
+      .orderBy(sql`${planImports.createdAt} desc`)
+      .limit(1);
+    expect(last).toMatchObject({ questionCount: 1, decisionCount: 1, actorType: "github" });
+  });
+
   it("ignores other branches, pushes that don't touch the plan, and branch deletions", async () => {
     await brainProject("PUSHB", "produto/Outro.md", "joaomarcosbc/pomar-brain");
     const calls: string[] = [];

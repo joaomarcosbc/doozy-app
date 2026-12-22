@@ -2,7 +2,9 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { BrainSource } from "@/lib/domain";
+import { parseDecisions } from "@/server/brain/decisions-parser";
 import { parsePlan, type ParsedPlan, type PlanTask } from "@/server/brain/plan-parser";
+import { parseQuestions } from "@/server/brain/questions-parser";
 import type { Tx } from "@/server/db/client";
 import {
   epics,
@@ -13,6 +15,12 @@ import {
   type PlanImportWarning,
 } from "@/server/db/schema";
 
+import {
+  replaceDecisions,
+  replaceQuestions,
+  type DecisionsSummary,
+  type QuestionsSummary,
+} from "./brain-content";
 import { firstColumnOf } from "./columns";
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { conflict, notFound, validationFailed } from "./errors";
@@ -32,6 +40,15 @@ export const PLAN_MAX_CHARS = 2_000_000;
 /** Same limit as a card title typed in the app. */
 const TITLE_MAX = 200;
 
+/** A questions or decisions file read with the plan (T2.7). */
+const brainFileInput = z
+  .object({
+    markdown: z.string().max(PLAN_MAX_CHARS),
+    /** Its path in the brain, for the record. */
+    path: z.string().max(300).nullable().optional(),
+  })
+  .strict();
+
 export const planSourceInput = z
   .object({
     markdown: z.string().max(PLAN_MAX_CHARS),
@@ -45,6 +62,12 @@ export const planSourceInput = z
     planPath: z.string().max(300).nullable().optional(),
     /** When a GitHub plan was read; see `plan_imports.read_at`. */
     readAt: z.date().nullable().optional(),
+    /**
+     * The brain's questions (PRD 5.10) and decisions (5.11), read at the same commit as the plan.
+     * Absent: that part isn't imported and the project's current copy stays as it is.
+     */
+    questions: brainFileInput.nullable().optional(),
+    decisions: brainFileInput.nullable().optional(),
   })
   .strict();
 export type PlanSourceInput = z.input<typeof planSourceInput>;
@@ -147,7 +170,7 @@ async function applyPlan(
   cards: Task[],
   plan: ParsedPlan,
   origin: BrainSource,
-  source: { commitSha?: string | null; planPath?: string | null; readAt?: Date | null },
+  source: z.output<typeof planSourceInput>,
 ): Promise<PlanImport> {
   const { tx, record } = ctx;
   const epicIds = await syncEpics(tx, project.id, plan);
@@ -270,6 +293,21 @@ async function applyPlan(
     })),
     ...cycleWarnings,
   ];
+
+  // The brain's questions and decisions, in the same transaction: the import applies whole.
+  let questionsSummary: QuestionsSummary | null = null;
+  if (source.questions) {
+    const parsed = parseQuestions(source.questions.markdown);
+    questionsSummary = await replaceQuestions(tx, project.id, parsed.questions);
+    warnings.push(...parsed.warnings.map((w) => ({ ...w, file: "questions" as const })));
+  }
+  let decisionsSummary: DecisionsSummary | null = null;
+  if (source.decisions) {
+    const parsed = parseDecisions(source.decisions.markdown);
+    decisionsSummary = await replaceDecisions(tx, project.id, parsed.decisions);
+    warnings.push(...parsed.warnings.map((w) => ({ ...w, file: "decisions" as const })));
+  }
+
   const [row] = await tx
     .insert(planImports)
     .values({
@@ -279,6 +317,10 @@ async function applyPlan(
       planPath: source.planPath ?? null,
       readAt: source.readAt ?? null,
       ...counts,
+      questionsPath: source.questions ? (source.questions.path ?? null) : null,
+      questionCount: questionsSummary?.total ?? null,
+      decisionsPath: source.decisions ? (source.decisions.path ?? null) : null,
+      decisionCount: decisionsSummary?.total ?? null,
       warnings,
       actorType: ctx.actor.type,
       actorId: ctx.actor.id,
@@ -294,6 +336,8 @@ async function applyPlan(
       ...counts,
       warnings: warnings.length,
       source: origin,
+      ...(questionsSummary ? { questions: questionsSummary } : {}),
+      ...(decisionsSummary ? { decisions: decisionsSummary } : {}),
       ...(source.commitSha ? { commit: source.commitSha.slice(0, 7) } : {}),
     },
   });

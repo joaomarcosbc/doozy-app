@@ -24,6 +24,16 @@ export const DEFAULT_BRAIN_PATHS = {
   decisionsPath: "decisoes.md",
 } as const;
 
+/** A brain question's state (PRD 5.10): no answer, an answer starting with `**Parcial`, or answered. */
+export const QUESTION_STATES = ["open", "partial", "answered"] as const;
+export type QuestionState = (typeof QUESTION_STATES)[number];
+
+/**
+ * João in a question's `Quem` column (PRD 5.10): "Precisa de mim" lists the open or partial
+ * questions whose `Quem` has this word.
+ */
+export const ME = "J";
+
 /** Project key: 2–6 uppercase letters (RF-01). Mirrored by a CHECK constraint in the DB. */
 export const PROJECT_KEY_PATTERN = /^[A-Z]{2,6}$/;
 

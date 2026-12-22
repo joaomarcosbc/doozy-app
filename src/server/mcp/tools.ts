@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TASK_STATUSES } from "@/lib/domain";
 import type { Endpoint } from "@/server/api/endpoint";
 import { ENDPOINTS } from "@/server/api/endpoints";
-import { searchQuery } from "@/server/api/endpoints/misc";
+import { questionsQuery, searchQuery } from "@/server/api/endpoints/misc";
 import {
   addItemBody,
   commentBody,
@@ -439,4 +439,35 @@ export const TOOLS: Tool[] = [
       };
     },
   }),
+  tool({
+    name: "list_questions",
+    title: "List the brains' open questions",
+    description:
+      'Questions from each project\'s brain (its questions file, imported with the plan), in project then file order. By default only the unanswered ones (open, or partially answered). waiting_on: "J" gives João\'s queue ("Precisa de mim"); project narrows to one project; state: open, partial, answered, unanswered (default) or all. Read-only: questions are answered in the brain, not here. Plan pendencies cite them as P<n>.',
+    scope: "read",
+    input: questionsQuery,
+    run: async (ctx, input) => {
+      const { data } = await call<{ data: Out<typeof S.questionResponse>[] }>(
+        "listQuestions",
+        ctx,
+        { query: input },
+      );
+      const lines = data.map((q) => {
+        const cited = q.cited_by.length
+          ? ` — cited by ${q.cited_by.map((c) => c.ref).join(", ")}`
+          : "";
+        return `${q.project.key} ${q.ref} [${q.state}${q.who ? `, ${q.who}` : ""}] ${oneLineText(q.question_md)}${cited}`;
+      });
+      return { text: listText(data.length, "question", lines), data: { data } };
+    },
+  }),
 ];
+
+/** Markdown on one line, without emphasis markers, for a list item. */
+function oneLineText(md: string, max = 160): string {
+  const text = md
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}

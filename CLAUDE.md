@@ -273,6 +273,15 @@ Rules:
   A manual card titled `T2.4 — …` is adopted instead of duplicated. Divergence (`src/lib/plan.ts`) is
   computed from `plan_done` and the status, never stored and never applied on its own.
   Never call the GitHub API while rendering a page (T2.9).
+- Questions and decisions (T2.7): pure parsers `parseQuestions` / `parseDecisions` (`src/server/brain/`,
+  over `markdown-tables.ts`) find columns by header, never position. They ride the same `importPlan`
+  (`questions` / `decisions` inputs; `brain-sync` body fields of the same names): a file that's sent
+  replaces the project's `questions` / `decisions` rows in the import's transaction, a file not sent
+  (no path, missing on GitHub, not uploaded) leaves them as they were. A push touching any of the three
+  paths rereads all three at the tip. "Precisa de mim" (`/me`) = `listQuestions({ waitingOn: ME })`:
+  open or partial, `'J' = ANY(waiting_on)` (words of `Quem`, uppercased). `GET /api/v1/questions` and
+  the MCP `list_questions` share that service. Real-brain tests (`brain-files.real.test.ts`) assert
+  only structure and counts.
 - Plan card (T2.5): the panel shows the plan fields read-only (`PlanContent`), with phase, dependencies and
   brain from `getTaskPlanContext` (`src/server/services/task-plan.ts`). `updateTask` refuses a new title
   on a card still in the plan (the brain owns it). "Copiar prompt para agente" is `buildAgentPrompt`

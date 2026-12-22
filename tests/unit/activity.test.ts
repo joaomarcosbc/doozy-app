@@ -64,6 +64,20 @@ describe("describeActivity", () => {
     ).toBe("importou o plano: 3 criadas, 1 atualizada, 0 removidas");
     expect(
       describeActivity({
+        action: "plan.imported",
+        diff: {
+          created: 0,
+          updated: 0,
+          removed: 0,
+          questions: { total: 24, open: 4, partial: 1, answered: 19 },
+          decisions: { total: 1, added: 0 },
+        },
+      }).summary,
+    ).toBe(
+      "importou o plano: 0 criadas, 0 atualizadas, 0 removidas; 24 perguntas (5 sem resposta), 1 decisão",
+    );
+    expect(
+      describeActivity({
         action: "task.plan_updated",
         diff: {
           title: { from: "T1.1 — A", to: "T1.1 — B" },

@@ -1,12 +1,14 @@
 "use client";
 
 import { Check, Circle, ExternalLink, TriangleAlert } from "lucide-react";
+import Link from "next/link";
 import { useId } from "react";
 
 import { MarkdownView } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { formatDate } from "@/lib/dates";
-import { brainFileUrl, planDivergence } from "@/lib/plan";
+import { QUESTION_STATE_LABELS } from "@/lib/labels";
+import { brainFileUrl, planDivergence, questionHref, questionRefs } from "@/lib/plan";
 import type { TaskPlanContext } from "@/server/services/task-plan";
 import type { TaskDetail } from "@/server/services/tasks";
 
@@ -33,6 +35,7 @@ export function PlanContent({
   });
   const criteria = task.planCriteria ?? [];
   const pendencies = task.planPendencies ?? [];
+  const questions = new Map(plan.questions.map((q) => [q.ref, q]));
 
   return (
     <section
@@ -111,7 +114,14 @@ export function PlanContent({
                   aria-hidden
                   className="mt-0.5 size-4 shrink-0 text-orange-600 dark:text-orange-300"
                 />
-                <MarkdownView className="min-w-0 flex-1">{p}</MarkdownView>
+                <div className="grid min-w-0 flex-1 gap-1.5">
+                  <MarkdownView className="min-w-0">{p}</MarkdownView>
+                  <PendencyQuestions
+                    refs={questionRefs(p)}
+                    questions={questions}
+                    projectKey={task.project?.key ?? null}
+                  />
+                </div>
               </li>
             ))}
           </ul>
@@ -124,6 +134,45 @@ export function PlanContent({
         </PlanBlock>
       ) : null}
     </section>
+  );
+}
+
+const STATE_STYLES = {
+  open: "border-orange-500/50 text-orange-800 dark:text-orange-200",
+  partial: "border-amber-500/50 text-amber-800 dark:text-amber-200",
+  answered: "border-emerald-500/50 text-emerald-800 dark:text-emerald-200",
+} as const;
+
+/** The state of each brain question a pendency cites (PRD 5.10), linking to it. */
+function PendencyQuestions({
+  refs,
+  questions,
+  projectKey,
+}: {
+  refs: string[];
+  questions: Map<string, TaskPlanContext["questions"][number]>;
+  projectKey: string | null;
+}) {
+  const known = refs.filter((r) => questions.has(r));
+  if (known.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label="Perguntas citadas">
+      {known.map((ref) => {
+        const q = questions.get(ref)!;
+        const label = `${ref}: ${QUESTION_STATE_LABELS[q.state].toLowerCase()}`;
+        return (
+          <li key={ref}>
+            <Badge variant="outline" className={STATE_STYLES[q.state]} title={q.questionMd}>
+              {projectKey ? (
+                <Link href={questionHref(projectKey, ref, q.state)}>{label}</Link>
+              ) : (
+                label
+              )}
+            </Badge>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

@@ -607,6 +607,53 @@ describe("brain-sync", () => {
     expect((await post("/projects/NOPE/brain-sync", { plan: PLAN })).status).toBe(404);
   });
 
+  it("takes the questions and decisions too, listed by GET /questions (T2.7)", async () => {
+    await project("BSQ");
+    const questions = [
+      "## Antes",
+      "",
+      "| # | Pergunta | Quem | Resposta |",
+      "|---|---|---|---|",
+      "| P1 | Qual **cor**? | J/M | |",
+      "| P2 | Qual tamanho? | M | |",
+      "| P3 | Onde? | J | **Parcial:** no fundo |",
+      "| P4 | Quando? | J | Amanhã |",
+    ].join("\n");
+    const decisions =
+      "| Data | Decisão | ADR |\n|---|---|---|\n| 02/12/2026 | Azul | [ADR-1](adr/1.md) |";
+    const plan = PLAN.replace("- [ ] Feita.", "- [ ] Feita.\n\n> ⚠️ **PENDÊNCIA:** P1.");
+    const res = await post("/projects/BSQ/brain-sync", { plan, questions, decisions });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ question_count: 4, decision_count: 1 });
+
+    const mine = await api.get("/questions?project=BSQ&waiting_on=J", READ);
+    expect(mine.status).toBe(200);
+    expect(mine.body.data.map((q: { ref: string; state: string }) => [q.ref, q.state])).toEqual([
+      ["P1", "open"],
+      ["P3", "partial"],
+    ]);
+    expect(mine.body.data[0]).toMatchObject({
+      project: { key: "BSQ" },
+      group: "Antes",
+      question_md: "Qual **cor**?",
+      who: "J/M",
+      waiting_on: ["J", "M"],
+      answer_md: null,
+      url: "http://doozy.test/projects/BSQ/questions#P1",
+      cited_by: [{ ref: "BSQ-1", url: "http://doozy.test/projects/BSQ/tasks/1" }],
+    });
+    const all = await api.get("/questions?project=BSQ&state=all", READ);
+    expect(all.body.data).toHaveLength(4);
+    expect(all.body.data[3].url).toBe("http://doozy.test/projects/BSQ/questions?state=all#P4");
+    expect((await api.get("/questions?state=nope", READ)).status).toBe(422);
+    expect((await api.get("/questions?project=NOPE", READ)).status).toBe(404);
+
+    // A later upload with only the plan keeps them.
+    const again = await post("/projects/BSQ/brain-sync", { plan });
+    expect(again.body).toMatchObject({ question_count: null, decision_count: null });
+    expect((await api.get("/questions?project=BSQ", READ)).body.data).toHaveLength(3);
+  });
+
   it("refuses an upload for a project whose brain is on GitHub", async () => {
     const p = await project("BSG");
     await testDb.db.execute(

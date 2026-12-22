@@ -129,6 +129,23 @@ function changesOf(diff: Record<string, unknown> | null, skip: string[] = [], to
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+/** "; 24 perguntas (5 sem resposta), 70 decisões": what an import read besides the plan (T2.7). */
+function brainFilesSummary(d: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const q = d.questions as Record<string, unknown> | undefined;
+  if (q && typeof q === "object") {
+    const waiting = num(q.open) + num(q.partial);
+    parts.push(
+      `${num(q.total)} ${num(q.total) === 1 ? "pergunta" : "perguntas"} (${waiting} sem resposta)`,
+    );
+  }
+  const dec = d.decisions as Record<string, unknown> | undefined;
+  if (dec && typeof dec === "object") {
+    parts.push(`${num(dec.total)} ${num(dec.total) === 1 ? "decisão" : "decisões"}`);
+  }
+  return parts.length ? `; ${parts.join(", ")}` : "";
+}
+
 /**
  * An activity entry in PT-BR (RF-15): what happened, and before → after per field, e.g.
  * "prioridade: Média → Alta"; "movido de Fazendo para Revisão".
@@ -209,7 +226,7 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       };
     case "plan.imported":
       return {
-        summary: `importou o plano: ${importCounts({ created: num(d.created), updated: num(d.updated), removed: num(d.removed) })}`,
+        summary: `importou o plano: ${importCounts({ created: num(d.created), updated: num(d.updated), removed: num(d.removed) })}${brainFilesSummary(d)}`,
         changes: [],
       };
     case "plan.import_failed":

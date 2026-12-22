@@ -16,6 +16,8 @@ type Reader = Pick<GitHubAppClient, "headCommit" | "readFile">;
 /**
  * "Importar plano" / "Reimportar" for a GitHub brain (T2.4): reads the plan at the tip of the
  * brain's default branch, then imports it. GitHub is read before the import's transaction opens.
+ * The questions and decisions (T2.7) come along, read at the same commit, when their paths are set;
+ * a path that isn't set, or a file that isn't there, leaves that part as it was.
  */
 export async function importPlanFromGitHub(
   svc: ServiceContext,
@@ -44,13 +46,31 @@ export async function importPlanFromGitHub(
       "Plan file not found",
     );
   }
+  const read = (path: string) => client.readFile(repo.installationId, repo.fullName, path, sha);
   return importPlan(svc, project.id, {
     markdown,
     source: "github",
     commitSha: sha,
     planPath: project.planPath,
     readAt,
+    ...(await readBrainFiles(project, read)),
   });
+}
+
+/** The questions and decisions files of a project, when set and present. */
+async function readBrainFiles(
+  project: { questionsPath: string | null; decisionsPath: string | null },
+  read: (path: string) => Promise<string | null>,
+): Promise<Pick<PushedPlan, "questions" | "decisions">> {
+  const file = async (path: string | null) => {
+    if (!path) return null;
+    const markdown = await read(path);
+    return markdown === null ? null : { markdown, path };
+  };
+  return {
+    questions: await file(project.questionsPath),
+    decisions: await file(project.decisionsPath),
+  };
 }
 
 const pushPayload = z.object({
@@ -71,8 +91,8 @@ const pushPayload = z.object({
 });
 
 /**
- * For a `push` to a brain's default branch that touches a project's plan, reads that plan, one entry
- * per project (several may share the brain). The webhook handler then imports them inside the
+ * For a `push` to a brain's default branch that touches a project's plan, questions or decisions,
+ * reads all three (T2.7), one entry per project (several may share the brain). The webhook handler then imports them inside the
  * delivery's transaction. A failure here throws: the delivery isn't recorded and can be redelivered.
  *
  * The plan is read at the branch's tip, not at the pushed commit, with the time of the read: a slow
@@ -93,8 +113,11 @@ export async function readPushedPlans(
 
   const everything = push.forced === true || push.commits.length === 0;
   const touched = new Set(push.commits.flatMap((c) => [...c.added, ...c.modified]));
+  const touches = (path: string | null) => path !== null && touched.has(path);
   const projects = (await listProjectsByBrainRepo(svc, push.repository.full_name)).filter(
-    (p) => p.planPath && (everything || touched.has(p.planPath)),
+    (p) =>
+      p.planPath &&
+      (everything || touches(p.planPath) || touches(p.questionsPath) || touches(p.decisionsPath)),
   );
   if (projects.length === 0) return [];
   if (!client) throw new Error("A brain push arrived but the GitHub App is not configured");
@@ -105,7 +128,8 @@ export async function readPushedPlans(
   const sha = await client.headCommit(installationId, repo, push.repository.default_branch);
   const plans: PushedPlan[] = [];
   for (const project of projects) {
-    const markdown = await client.readFile(installationId, repo, project.planPath!, sha);
+    const read = (path: string) => client.readFile(installationId, repo, path, sha);
+    const markdown = await read(project.planPath!);
     if (markdown === null) continue; // gone at the tip (renamed away)
     plans.push({
       projectId: project.id,
@@ -113,6 +137,7 @@ export async function readPushedPlans(
       commitSha: sha,
       planPath: project.planPath!,
       readAt,
+      ...(await readBrainFiles(project, read)),
     });
   }
   return plans;
