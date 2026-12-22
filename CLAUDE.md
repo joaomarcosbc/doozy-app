@@ -312,6 +312,14 @@ Rules:
   aggregated at read time for the PR's head (`linksOf`). The card shows its PR and CI; `getTask` returns
   `links`. Failed deliveries are redelivered by the `github-redeliver` schedule (`vercel.ts`, a `path`
   target guarded by `CRON_SECRET`, `src/server/github/redeliver.ts`).
+- Repo activity (T2.9): `src/server/services/repo-activity.ts` keeps an app repo's default-branch commits
+  (30 days), PRs (open, plus 7 days after closing) and the newest deployment per environment, from `push`,
+  `pull_request` and `deployment_status`, whether or not they cite a card; `repo` is lowercase there. The
+  history before the install comes from `syncRepoActivity` (`src/server/github/repo-sync.ts`): read through
+  `GitHubAppClient.readRepoActivity` first, then one store transaction; runs on saving a new app repo, on the
+  Setup URL and on "Sincronizar". `repo_syncs` skips a sync within 5 minutes of the last attempt (the short
+  cache). The panel (`/projects/[key]/repo`) reads only `getRepoActivity`;
+  `tests/integration/repo-activity-render.test.ts` renders it with every GitHub client throwing.
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).

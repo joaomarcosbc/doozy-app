@@ -10,6 +10,7 @@ import type { ProjectLinkInput } from "@/lib/schemas/project";
 import { userServiceContext } from "@/server/auth/service-context";
 import { saveProjectLink } from "@/server/github/brain-files";
 import { importPlanFromGitHub } from "@/server/github/brain-import";
+import { syncRepoActivity } from "@/server/github/repo-sync";
 import { DomainError } from "@/server/services/errors";
 import { toFormState } from "@/server/http/form-errors";
 import {
@@ -114,7 +115,7 @@ export async function updateProjectLinkAction(
   } catch (error) {
     return { ...toFormState(error), values };
   }
-  const { project, check } = saved;
+  const { project, check, repoSync } = saved;
   // `at` makes every save a new URL, so the form remounts and drops a previous error.
   const query = new URLSearchParams({ saved: "link", at: Date.now().toString(36) });
   if (check.status === "checked") query.set("checked", "1");
@@ -122,6 +123,10 @@ export async function updateProjectLinkAction(
     query.set("missing", check.missing.join(","));
   }
   if (check.status === "unavailable") query.set("unchecked", check.reason);
+  // The new app repo's activity (T2.9): `synced`, `skipped`, `failed` or why it couldn't.
+  if (repoSync) {
+    query.set("repo_sync", repoSync.status === "unavailable" ? repoSync.reason : repoSync.status);
+  }
   revalidatePath(`/projects/${project.key}`, "layout");
   redirect(`/projects/${project.key}/settings?${query}`);
 }
@@ -152,6 +157,44 @@ const IMPORT_REFUSALS: Record<string, string> = {
   project_archived: "O projeto está arquivado. Desarquive para importar.",
   stale_plan: "Uma importação mais recente acabou de terminar. Nada mudou.",
 };
+
+const REPO_SYNC_REFUSALS: Record<string, string> = {
+  no_app_repo: "Este projeto não tem repo do app. Vincule um nas configurações.",
+  not_configured: "A GitHub App não está configurada neste servidor.",
+  no_access: "A GitHub App não tem acesso ao repo do app. Confira a instalação em GitHub.",
+};
+
+/** "Sincronizar" on the repo panel (T2.9): reads the app repo's activity on GitHub. */
+export async function syncRepoActivityAction(ref: unknown): Promise<FormState> {
+  const svc = await userServiceContext();
+  const id = z.uuid().parse(ref);
+  let message: string;
+  try {
+    const result = await syncRepoActivity(svc, id);
+    if (result.status === "unavailable") {
+      return { ok: false, message: REPO_SYNC_REFUSALS[result.reason] };
+    }
+    if (result.status === "skipped") {
+      const minutes = Math.max(1, Math.ceil((result.retryAt.getTime() - Date.now()) / 60_000));
+      return {
+        ok: true,
+        message: `Sincronizado há pouco. Os webhooks mantêm o painel em dia; dá para sincronizar de novo em ${minutes} min.`,
+      };
+    }
+    message =
+      `Sincronizado: ${result.commits} ${result.commits === 1 ? "commit" : "commits"}, ` +
+      `${result.pulls} ${result.pulls === 1 ? "PR aberto" : "PRs abertos"}` +
+      (result.deployments === null
+        ? ". Sem acesso aos deploys: dê à GitHub App a permissão Deployments."
+        : `, ${result.deployments} ${result.deployments === 1 ? "ambiente" : "ambientes"} de deploy.`);
+  } catch (error) {
+    if (error instanceof DomainError) return { ...toFormState(error), ok: false };
+    console.error("repo activity sync failed", error);
+    return { ok: false, message: "Não deu para ler o repo no GitHub. Tente de novo." };
+  }
+  revalidatePath("/(app)/projects/[key]/repo", "page");
+  return { ok: true, message };
+}
 
 /** "Importar plano" / "Reimportar" (T2.4): reads the plan on GitHub and imports it. */
 export async function importPlanAction(ref: unknown): Promise<FormState> {

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import type { CiState, LinkKind, TaskStatus } from "@/lib/domain";
 import type { DbOrTx, Tx } from "@/server/db/client";
-import { commitChecks, projects, taskLinks, tasks } from "@/server/db/schema";
+import { commitChecks, projects, repoPullRequests, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
@@ -27,7 +27,7 @@ const repository = z.object({
 });
 
 /** A GitHub timestamp, or null when absent or unreadable. */
-const timestampOf = (value: string | null | undefined) => {
+export const timestampOf = (value: string | null | undefined) => {
   const t = value ? new Date(value) : null;
   return t && !Number.isNaN(t.getTime()) ? t : null;
 };
@@ -400,6 +400,17 @@ const statusEvent = z.object({
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
 
+/** A check run's state: anything not completed runs; a completed one passes or fails. */
+export function checkRunState(status: string, conclusion: string | null | undefined): CiState {
+  if (status !== "completed") return "pending";
+  return PASSING.has(conclusion ?? "") ? "success" : "failure";
+}
+
+/** A commit status's state (`error` fails too). */
+export function commitStatusState(state: string): CiState {
+  return state === "success" ? "success" : state === "pending" ? "pending" : "failure";
+}
+
 /**
  * `check_run` (RF-29): the state of the commit's latest run of this check. Keyed by app and name,
  * as GitHub's "latest" filter does, so a re-run that passes replaces the failed run. `check_suite` events aren't used: GitHub
@@ -411,12 +422,7 @@ export async function onCheckRun(ctx: TxContext, payload: Record<string, unknown
   if (!parsed.success) return "check_run.ignored";
   const { check_run: run, repository: repo } = parsed.data;
   if (!(await linkedRepo(ctx.tx, repo.full_name))) return "check_run.unlinked_repo";
-  const state: CiState =
-    run.status !== "completed"
-      ? "pending"
-      : PASSING.has(run.conclusion ?? "")
-        ? "success"
-        : "failure";
+  const state = checkRunState(run.status, run.conclusion);
   await saveCheck(ctx.tx, {
     repo: repo.full_name,
     sha: run.head_sha,
@@ -434,7 +440,7 @@ export async function onStatus(ctx: TxContext, payload: Record<string, unknown>)
   if (!parsed.success) return "status.ignored";
   const { sha, state: raw, context, updated_at, repository: repo } = parsed.data;
   if (!(await linkedRepo(ctx.tx, repo.full_name))) return "status.unlinked_repo";
-  const state: CiState = raw === "success" ? "success" : raw === "pending" ? "pending" : "failure";
+  const state = commitStatusState(raw);
   await saveCheck(ctx.tx, {
     repo: repo.full_name,
     sha,
@@ -446,17 +452,13 @@ export async function onStatus(ctx: TxContext, payload: Record<string, unknown>)
   return `status.${state}`;
 }
 
-type Check = {
-  repo: string;
-  sha: string;
-  key: string;
-  name: string;
-  state: CiState;
-  eventAt: Date | null;
-};
+/** A check of a commit, as a webhook or the API reports it. */
+export type CheckSnapshot = { key: string; name: string; state: CiState; eventAt: Date | null };
+
+type Check = CheckSnapshot & { repo: string; sha: string };
 
 /** Stores a check, unless what's stored is newer (a late delivery of an earlier state). */
-async function saveCheck(tx: Tx, check: Check) {
+export async function saveCheck(tx: Tx, check: Check) {
   await tx
     .insert(commitChecks)
     .values(check)
@@ -467,13 +469,15 @@ async function saveCheck(tx: Tx, check: Check) {
         ? sql`${commitChecks.eventAt} is null or ${commitChecks.eventAt} <= ${check.eventAt.toISOString()}`
         : undefined,
     });
-  // Old checks go, except those of an open PR's head, whose CI the card still shows.
+  // Old checks go, except those of an open PR's head, whose CI the card or the repo panel (T2.9)
+  // still shows.
   await tx
     .delete(commitChecks)
     .where(
       and(
         lt(commitChecks.updatedAt, sql`now() - ${CHECKS_RETENTION}::interval`),
         sql`not exists (select 1 from ${taskLinks} where ${taskLinks.kind} = 'pr' and ${taskLinks.state} = 'open' and ${taskLinks.repo} = ${commitChecks.repo} and ${taskLinks.headSha} = ${commitChecks.sha})`,
+        sql`not exists (select 1 from ${repoPullRequests} where ${repoPullRequests.state} = 'open' and ${repoPullRequests.repo} = lower(${commitChecks.repo}) and ${repoPullRequests.headSha} = ${commitChecks.sha})`,
       ),
     );
 }

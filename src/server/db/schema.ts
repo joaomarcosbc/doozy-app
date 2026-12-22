@@ -655,3 +655,94 @@ export const commitChecks = pgTable(
     index("commit_checks_updated_idx").on(t.updatedAt),
   ],
 );
+
+// Repo activity (T2.9, RF-30): what a project's app repo did lately, whether or not it cites a
+// card. Filled by webhooks and by the sync (`syncRepoActivity`); pages read only these tables.
+// `repo` is `owner/name` in lowercase (GitHub names are case-insensitive), so every source agrees
+// on the key.
+
+/** Commits on an app repo's default branch (`push`, sync). Pruned after 30 days. */
+export const repoCommits = pgTable(
+  "repo_commits",
+  {
+    repo: text("repo").notNull(),
+    sha: text("sha").notNull(),
+    /** The message's first line, cut at 200 characters. */
+    message: text("message").notNull(),
+    authorName: text("author_name"),
+    authorLogin: text("author_login"),
+    url: text("url").notNull(),
+    committedAt: timestamp("committed_at", { withTimezone: true }).notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.sha] }),
+    index("repo_commits_repo_committed_idx").on(t.repo, t.committedAt),
+  ],
+);
+
+/**
+ * An app repo's PRs (`pull_request`, sync): the open ones, plus those closed in the last 7 days.
+ * The CI is read from `commit_checks` by `head_sha`, as for a card's PR.
+ */
+export const repoPullRequests = pgTable(
+  "repo_pull_requests",
+  {
+    repo: text("repo").notNull(),
+    number: integer("number").notNull(),
+    title: text("title").notNull(),
+    url: text("url").notNull(),
+    /** `open`, `closed` or `merged`. */
+    state: text("state").notNull(),
+    draft: boolean("draft").notNull().default(false),
+    headSha: text("head_sha"),
+    headRef: text("head_ref"),
+    authorLogin: text("author_login"),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    /** GitHub's `updated_at`: a late delivery older than it changes nothing. */
+    eventAt: timestamp("event_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.number] }),
+    index("repo_pull_requests_repo_state_idx").on(t.repo, t.state),
+    check("repo_pull_requests_state", sql`${t.state} in ('open', 'closed', 'merged')`),
+  ],
+);
+
+/**
+ * The latest deployment of each environment of an app repo, with its latest status
+ * (`deployment_status`, sync).
+ */
+export const repoDeployments = pgTable(
+  "repo_deployments",
+  {
+    repo: text("repo").notNull(),
+    environment: text("environment").notNull(),
+    deploymentId: bigint("deployment_id", { mode: "number" }).notNull(),
+    sha: text("sha").notNull(),
+    ref: text("ref"),
+    /** The status: `success`, `failure`, `error`, `in_progress`, `queued`, `pending`, `inactive`. */
+    state: text("state").notNull(),
+    description: text("description"),
+    /** Where the deployment is (`environment_url`), else the status's `target_url`. */
+    url: text("url"),
+    logUrl: text("log_url"),
+    deployedAt: timestamp("deployed_at", { withTimezone: true }).notNull(),
+    /** The status's time: an older status of the same deployment changes nothing. */
+    statusAt: timestamp("status_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.repo, t.environment] })],
+);
+
+/**
+ * The last sync of an app repo through the GitHub API. `attempted_at` is the short cache: a sync
+ * less than a few minutes after the last attempt is skipped, so the API limit can't be reached.
+ */
+export const repoSyncs = pgTable("repo_syncs", {
+  repo: text("repo").primaryKey(),
+  attemptedAt: timestamp("attempted_at", { withTimezone: true }).notNull(),
+  syncedAt: timestamp("synced_at", { withTimezone: true }),
+});

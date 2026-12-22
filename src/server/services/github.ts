@@ -8,6 +8,7 @@ import { withTransaction, type ServiceContext, type TxContext } from "./context"
 import { isDomainError, type DomainError } from "./errors";
 import { linkPush, onCheckRun, onPullRequest, onStatus } from "./github-links";
 import { importPlan } from "./plan-import";
+import { onDeploymentStatus, recordRepoPullRequest, recordRepoPush } from "./repo-activity";
 import { parseInput } from "./validation";
 
 /**
@@ -96,9 +97,13 @@ const HANDLERS: Partial<Record<string, Handler>> = {
   installation: onInstallation,
   installation_repositories: onInstallationRepositories,
   push: onPush,
-  pull_request: onPullRequest,
+  pull_request: async (ctx, payload) => {
+    await recordRepoPullRequest(ctx, payload); // the repo panel's copy (T2.9)
+    return onPullRequest(ctx, payload);
+  },
   check_run: onCheckRun,
   status: onStatus,
+  deployment_status: onDeploymentStatus,
 };
 
 export type WebhookResult = { duplicate: boolean; handled: string };
@@ -338,7 +343,9 @@ export async function listInstalledRepos(
  * would fail the same way.
  */
 async function onPush(ctx: TxContext, payload: Record<string, unknown>, prefetch: WebhookPrefetch) {
-  // Branches and commits that cite cards (T2.8), then the brain's plans (T2.4).
+  // The default branch's commits for the repo panel (T2.9), branches and commits that cite cards
+  // (T2.8), then the brain's plans (T2.4).
+  await recordRepoPush(ctx, payload);
   const links = await linkPush(ctx, payload);
   const plans = prefetch.plans ?? [];
   if (plans.length === 0) return links > 0 ? `push.linked:${links}` : "push.ignored";

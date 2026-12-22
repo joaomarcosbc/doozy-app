@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/server/auth";
 import { userActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
+import { syncLinkedRepos } from "@/server/github/repo-sync";
 import { syncFromGitHub } from "@/server/github/sync";
 
 /**
@@ -16,7 +17,11 @@ export async function GET(req: Request) {
   if (!user) redirect("/login");
   if (!new URL(req.url).searchParams.has("setup_action")) redirect("/settings/github");
   try {
-    await syncFromGitHub({ db: getDb(), actor: userActor(user) });
+    const svc = { db: getDb(), actor: userActor(user) };
+    await syncFromGitHub(svc);
+    // Then the linked app repos' activity (T2.9), now that the App can read them. Each sync is
+    // rate-limited, so a reload of this URL doesn't ask GitHub again.
+    await syncLinkedRepos(svc);
   } catch (error) {
     console.error(
       JSON.stringify({ level: "error", where: "github/setup", message: String(error) }),

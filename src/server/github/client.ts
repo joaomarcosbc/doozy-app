@@ -4,6 +4,17 @@ import { App } from "@octokit/app";
 
 import type { GitHubRepo } from "@/server/db/schema";
 import type { InstallationSnapshot } from "@/server/services/github";
+import {
+  checkRunState,
+  commitStatusState,
+  timestampOf,
+  type CheckSnapshot,
+} from "@/server/services/github-links";
+import type {
+  RepoActivityRead,
+  RepoDeploymentSnapshot,
+  RepoPullSnapshot,
+} from "@/server/services/repo-activity";
 
 import { githubAppCredentials, type GitHubAppCredentials } from "./config";
 
@@ -40,7 +51,23 @@ export interface GitHubAppClient {
     path: string,
     ref: string,
   ): Promise<string | null>;
+  /**
+   * An app repo's recent activity (T2.9): commits on `branch` since `since`, the open PRs with their
+   * head commit's checks, and the latest deployment of each environment. `deployments` is null
+   * when the App can't read them (no Deployments permission).
+   */
+  readRepoActivity(
+    installationId: number,
+    fullName: string,
+    /** `branch` absent: the default branch. */
+    options: { branch?: string | null; since: Date },
+  ): Promise<RepoActivityRead>;
 }
+
+/** How many open PRs a sync reads the checks of (two calls each). */
+const MAX_SYNCED_PULLS = 20;
+/** How many environments a sync reads the latest status of (one call each). */
+const MAX_SYNCED_ENVIRONMENTS = 10;
 
 export function createGitHubAppClient({
   appId,
@@ -166,6 +193,124 @@ export function createGitHubAppClient({
       } catch (error) {
         if ((error as { status?: number }).status === 404) return null;
         throw error;
+      }
+    },
+    async readRepoActivity(installationId, fullName, { branch, since }) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+
+      const { data: commits } = await octokit.request("GET /repos/{owner}/{repo}/commits", {
+        owner,
+        repo,
+        ...(branch ? { sha: branch } : {}),
+        since: since.toISOString(),
+        per_page: 100,
+      });
+      const { data: pulls } = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
+        owner,
+        repo,
+        state: "open",
+        sort: "updated",
+        direction: "desc",
+        per_page: 50,
+      });
+
+      const checksOf = async (sha: string): Promise<CheckSnapshot[]> => {
+        const { data: runs } = await octokit.request(
+          "GET /repos/{owner}/{repo}/commits/{ref}/check-runs",
+          { owner, repo, ref: sha, filter: "latest", per_page: 100 },
+        );
+        const { data: combined } = await octokit.request(
+          "GET /repos/{owner}/{repo}/commits/{ref}/status",
+          { owner, repo, ref: sha, per_page: 100 },
+        );
+        return [
+          ...runs.check_runs.map((run) => ({
+            key: `run:${run.app?.id ?? ""}:${run.name}`,
+            name: run.name,
+            state: checkRunState(run.status, run.conclusion),
+            eventAt: timestampOf(run.completed_at) ?? timestampOf(run.started_at),
+          })),
+          ...combined.statuses.map((s) => ({
+            key: `status:${s.context}`,
+            name: s.context,
+            state: commitStatusState(s.state),
+            eventAt: timestampOf(s.updated_at),
+          })),
+        ];
+      };
+
+      const pullSnapshots: RepoPullSnapshot[] = [];
+      for (const [i, pr] of pulls.entries()) {
+        pullSnapshots.push({
+          number: pr.number,
+          title: pr.title,
+          url: pr.html_url,
+          draft: pr.draft ?? false,
+          headSha: pr.head.sha,
+          headRef: pr.head.ref,
+          authorLogin: pr.user?.login ?? null,
+          openedAt: timestampOf(pr.created_at),
+          eventAt: timestampOf(pr.updated_at),
+          // The newest PRs only: older ones still show, with the CI their webhooks bring.
+          checks: i < MAX_SYNCED_PULLS ? await checksOf(pr.head.sha) : [],
+        });
+      }
+
+      return {
+        fullName,
+        commits: commits.map((c) => ({
+          sha: c.sha,
+          message: c.commit.message,
+          authorName: c.commit.author?.name ?? null,
+          authorLogin: c.author && "login" in c.author ? c.author.login : null,
+          url: c.html_url,
+          committedAt:
+            timestampOf(c.commit.committer?.date) ?? timestampOf(c.commit.author?.date) ?? since,
+        })),
+        pulls: pullSnapshots,
+        deployments: await readDeployments(),
+      };
+
+      async function readDeployments(): Promise<RepoDeploymentSnapshot[] | null> {
+        let list;
+        try {
+          ({ data: list } = await octokit.request("GET /repos/{owner}/{repo}/deployments", {
+            owner,
+            repo,
+            per_page: 50,
+          }));
+        } catch (error) {
+          // 403: the App wasn't given the Deployments permission (docs/github-app.md).
+          if ((error as { status?: number }).status === 403) return null;
+          throw error;
+        }
+        // Newest first: the first one of each environment is its latest.
+        const latest = new Map<string, (typeof list)[number]>();
+        for (const d of list) if (!latest.has(d.environment)) latest.set(d.environment, d);
+        const out: RepoDeploymentSnapshot[] = [];
+        for (const d of [...latest.values()].slice(0, MAX_SYNCED_ENVIRONMENTS)) {
+          const { data: statuses } = await octokit.request(
+            "GET /repos/{owner}/{repo}/deployments/{deployment_id}/statuses",
+            { owner, repo, deployment_id: Number(d.id), per_page: 1 },
+          );
+          const status = statuses[0];
+          const deployedAt = timestampOf(d.created_at) ?? since;
+          out.push({
+            deploymentId: Number(d.id),
+            environment: d.environment,
+            sha: d.sha,
+            ref: d.ref,
+            deployedAt,
+            // A deployment without statuses is waiting: GitHub shows it as pending.
+            state: status?.state ?? "pending",
+            description: status?.description || null,
+            url: status?.environment_url || status?.target_url || null,
+            logUrl: status?.log_url || null,
+            statusAt: timestampOf(status?.created_at) ?? deployedAt,
+          });
+        }
+        return out;
       }
     },
   };

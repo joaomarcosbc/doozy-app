@@ -67,8 +67,16 @@ async function failure(promise: Promise<unknown>): Promise<DomainError> {
   throw new Error("expected a domain error");
 }
 
+/** No app repo in these tests: the repo sync (T2.9) is never asked. */
+const unexpected = async (): Promise<never> => {
+  throw new Error("unexpected repo activity read");
+};
+
 /** A fake GitHub: the files that exist, per `repo:path`; anything else is missing. */
-function files(existing: string[], calls: string[] = []): Pick<GitHubAppClient, "filesExist"> {
+function files(
+  existing: string[],
+  calls: string[] = [],
+): Pick<GitHubAppClient, "filesExist" | "readRepoActivity"> {
   return {
     async filesExist(installationId, fullName, paths) {
       return paths.map((path) => {
@@ -76,6 +84,7 @@ function files(existing: string[], calls: string[] = []): Pick<GitHubAppClient, 
         return existing.includes(`${fullName}:${path}`);
       });
     },
+    readRepoActivity: unexpected,
   };
 }
 
@@ -280,6 +289,7 @@ describe("checkBrainFiles", () => {
       filesExist: async () => {
         throw new Error("GitHub down");
       },
+      readRepoActivity: unexpected,
     };
     const error = console.error;
     console.error = () => {};
