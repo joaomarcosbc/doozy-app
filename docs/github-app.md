@@ -75,7 +75,11 @@ fetches them again.
   delivery that failed leaves nothing behind. **GitHub does not retry failed deliveries**: redeliver them
   from **Advanced → Recent Deliveries → Redeliver** (an automatic redelivery job comes before T2.8).
   Rows are kept 30 days.
-- `installation` and `installation_repositories` keep `github_installations` up to date. `push`,
-  `pull_request`, `check_suite` and `check_run` are only recorded until their handlers arrive (T2.4, T2.8).
+- `installation` and `installation_repositories` keep `github_installations` up to date.
+- `push` to a brain's default branch that adds or modifies a linked project's plan reimports that plan
+  (T2.4). The route reads the plan at the pushed commit before the delivery's transaction; if GitHub fails,
+  the delivery is not recorded and can be redelivered. A plan the import refuses (a repeated ref) is
+  recorded in the project's history instead.
+- `pull_request`, `check_suite` and `check_run` are only recorded until their handlers arrive (T2.8).
 - `/api/github/setup` and **Atualizar lista** list the installations and their repositories with the App's
   key (`@octokit/app`) and replace what is stored.

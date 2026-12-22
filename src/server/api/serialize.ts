@@ -2,6 +2,7 @@ import type { z } from "zod";
 
 import type { Actor } from "@/server/auth/actor";
 import type { ActivityItem } from "@/server/services/activity";
+import type { PlanImport } from "@/server/services/plan-import";
 import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
@@ -146,6 +147,20 @@ export function serializers(origin: string) {
       version: c.version,
       created_at: stamp(c.createdAt),
       edited_at: iso(c.editedAt),
+    }),
+    planImport: (i: PlanImport): Out<typeof S.planImportResponse> => ({
+      id: i.id,
+      project_id: i.projectId,
+      source: i.source,
+      commit_sha: i.commitSha,
+      plan_path: i.planPath,
+      created: i.created,
+      updated: i.updated,
+      removed: i.removed,
+      unchanged: i.unchanged,
+      warnings: i.warnings,
+      actor: { type: i.actorType, id: i.actorId, name: i.actorName },
+      created_at: stamp(i.createdAt),
     }),
     activity: (a: ActivityItem): Out<typeof S.activityResponse> => ({
       id: a.id,

@@ -5,6 +5,8 @@ import type { Tx } from "@/server/db/client";
 import { githubDeliveries, githubInstallations, type GitHubRepo } from "@/server/db/schema";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
+import { isDomainError, type DomainError } from "./errors";
+import { importPlan } from "./plan-import";
 import { parseInput } from "./validation";
 
 /**
@@ -67,12 +69,29 @@ const installationRepositoriesEvent = z.object({
   repositories_removed: z.array(repoPayload).default([]),
 });
 
-type Handler = (ctx: TxContext, payload: Record<string, unknown>) => Promise<string>;
+/** A brain's plan read from GitHub for a `push`, before the delivery's transaction (T2.4). */
+export type PushedPlan = {
+  projectId: string;
+  markdown: string;
+  commitSha: string;
+  planPath: string;
+  readAt: Date;
+};
+
+/** What the route read from GitHub before the transaction: handlers never call GitHub. */
+export type WebhookPrefetch = { plans?: PushedPlan[] };
+
+type Handler = (
+  ctx: TxContext,
+  payload: Record<string, unknown>,
+  prefetch: WebhookPrefetch,
+) => Promise<string>;
 
 /** What each event does. Events missing here are recorded and acknowledged. */
 const HANDLERS: Partial<Record<string, Handler>> = {
   installation: onInstallation,
   installation_repositories: onInstallationRepositories,
+  push: onPush,
 };
 
 export type WebhookResult = { duplicate: boolean; handled: string };
@@ -87,6 +106,7 @@ export type WebhookResult = { duplicate: boolean; handled: string };
 export async function receiveGitHubWebhook(
   svc: ServiceContext,
   input: WebhookInput,
+  prefetch: WebhookPrefetch = {},
 ): Promise<WebhookResult> {
   const { deliveryId, event, payload } = parseInput(webhookInput, input);
   return withTransaction(svc, async (ctx) => {
@@ -109,7 +129,7 @@ export async function receiveGitHubWebhook(
       .where(lt(githubDeliveries.receivedAt, sql`now() - ${DELIVERY_RETENTION}::interval`));
 
     const handler = HANDLERS[event];
-    const handled = handler ? await handler(ctx, payload) : "recorded";
+    const handled = handler ? await handler(ctx, payload, prefetch) : "recorded";
     return { duplicate: false, handled };
   });
 }
@@ -302,4 +322,68 @@ export async function listInstalledRepos(
     }
   }
   return repos;
+}
+
+/**
+ * A push to a brain's default branch that touched a plan (T2.4): reimports each project's plan,
+ * read by the route at the pushed commit. A plan the import refuses (repeated refs, archived
+ * project) is recorded in the project's history and doesn't fail the delivery: redelivering it
+ * would fail the same way.
+ */
+async function onPush(
+  ctx: TxContext,
+  _payload: Record<string, unknown>,
+  prefetch: WebhookPrefetch,
+) {
+  const plans = prefetch.plans ?? [];
+  if (plans.length === 0) return "push.ignored";
+  let imported = 0;
+  let failed = 0;
+  for (const plan of plans) {
+    try {
+      await importPlan(ctx.svc, plan.projectId, {
+        markdown: plan.markdown,
+        source: "github",
+        commitSha: plan.commitSha,
+        planPath: plan.planPath,
+        readAt: plan.readAt,
+      });
+      imported++;
+    } catch (error) {
+      if (!isDomainError(error)) throw error;
+      // Another delivery already imported a newer read: nothing to do.
+      if (error.details.reason === "stale_plan") continue;
+      failed++;
+      await ctx.record({
+        action: "plan.import_failed",
+        entityType: "project",
+        entityId: plan.projectId,
+        projectId: plan.projectId,
+        diff: { commit: plan.commitSha.slice(0, 7), reason: failureReason(error) },
+      });
+    }
+  }
+  return failed > 0
+    ? `push.plans_imported:${imported},failed:${failed}`
+    : `push.plans_imported:${imported}`;
+}
+
+/** Why an import was refused, in PT-BR for the history. */
+function failureReason(error: DomainError): string {
+  const issues = (error.details.issues ?? []) as Array<{ message: string }>;
+  if (error.code === "validation_failed" && issues.length > 0) {
+    return issues.map((i) => i.message).join(" ");
+  }
+  if (error.details.reason === "project_archived") return "o projeto está arquivado.";
+  if (error.code === "not_found") return "o projeto não existe mais.";
+  return "a importação foi recusada.";
+}
+
+/** Whether a delivery was already processed (a cheap check before reading GitHub for it). */
+export async function isDeliveryProcessed(svc: ServiceContext, deliveryId: string) {
+  const [row] = await svc.db
+    .select({ id: githubDeliveries.deliveryId })
+    .from(githubDeliveries)
+    .where(eq(githubDeliveries.deliveryId, deliveryId));
+  return row !== undefined;
 }

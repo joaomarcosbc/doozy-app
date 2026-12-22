@@ -16,6 +16,15 @@ export interface GitHubAppClient {
    * or a folder). Other failures (credentials, rate limit, GitHub down) throw.
    */
   filesExist(installationId: number, fullName: string, paths: string[]): Promise<boolean[]>;
+  /** The commit SHA at the tip of `branch`. */
+  headCommit(installationId: number, fullName: string, branch: string): Promise<string>;
+  /** A file's text at `ref` (a SHA or branch); `null` when it's missing or not a file. */
+  readFile(
+    installationId: number,
+    fullName: string,
+    path: string,
+    ref: string,
+  ): Promise<string | null>;
 }
 
 export function createGitHubAppClient({
@@ -77,7 +86,46 @@ export function createGitHubAppClient({
         }),
       );
     },
+    async headCommit(installationId, fullName, branch) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      const { data } = await octokit.request("GET /repos/{owner}/{repo}/commits/{ref}", {
+        owner,
+        repo,
+        ref: branch,
+        headers: { accept: "application/vnd.github.sha" },
+      });
+      // With the `sha` media type the body is the bare SHA.
+      const sha = asText(data)?.trim() ?? "";
+      if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error(`Unexpected commit SHA for ${fullName}`);
+      return sha;
+    },
+    async readFile(installationId, fullName, path, ref) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      try {
+        const { data } = await octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
+          owner,
+          repo,
+          path,
+          ref,
+          headers: { accept: "application/vnd.github.raw+json" },
+        });
+        // The raw media type answers a file's bytes; a folder still comes back as a JSON list.
+        return asText(data);
+      } catch (error) {
+        if ((error as { status?: number }).status === 404) return null;
+        throw error;
+      }
+    },
   };
+}
+
+/** Octokit hands non-JSON bodies back as text, or as bytes when there's no charset. */
+function asText(data: unknown): string | null {
+  if (typeof data === "string") return data;
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(data);
+  return null;
 }
 
 /** The App's client from the server's env, or `null` when the App isn't configured. */

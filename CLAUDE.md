@@ -242,6 +242,13 @@ Rules:
   installations); an already-saved one stays valid. After saving, `checkBrainFiles`
   (`src/server/github/brain-files.ts`) looks for the files on the default branch: missing ones are warnings
   (`?missing=` on the settings page), never a refusal. Several projects may share one brain.
+- Plan import (T2.4): `importPlan` (`src/server/services/plan-import.ts`) is the one import, for every
+  trigger: the settings button and a brain `push` (`importPlanFromGitHub` / `readPushedPlans` in
+  `src/server/github/brain-import.ts`, which read GitHub first), and `POST /api/v1/projects/{key}/brain-sync`
+  (upload). One transaction; locks the project's cards (by id), then the project. Reimport rewrites only
+  the plan fields (`PLAN_FIELDS`), never status, column, rank, priority, labels, comments or checklist.
+  A manual card titled `T2.4 — …` is adopted instead of duplicated. Divergence (`src/lib/plan.ts`) is
+  computed from `plan_done` and the status, never stored and never applied on its own.
   Never call the GitHub API while rendering a page (T2.9).
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it

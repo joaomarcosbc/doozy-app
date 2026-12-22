@@ -3,6 +3,8 @@ import { z } from "zod";
 import { createColumnInput, reorderColumnsInput, updateColumnInput } from "@/lib/schemas/column";
 import { createProjectInput, updateProjectInput } from "@/lib/schemas/project";
 import { listProjectActivity } from "@/server/services/activity";
+import { conflict } from "@/server/services/errors";
+import { importPlan, PLAN_MAX_CHARS } from "@/server/services/plan-import";
 import { getBoard } from "@/server/services/board";
 import {
   createColumn,
@@ -31,6 +33,20 @@ const updateColumnBody = snakeInput(updateColumnInput);
 const reorderColumnsBody = snakeInput(reorderColumnsInput);
 
 const tag = "Projects";
+
+const brainSyncBody = z
+  .object({
+    plan: z.string().max(PLAN_MAX_CHARS).meta({
+      description: "The plan file's Markdown (the brain's `produto/Plano-Implementacao.md`)",
+    }),
+    commit_sha: z
+      .string()
+      .regex(/^[0-9a-f]{7,64}$/i)
+      .nullable()
+      .optional()
+      .meta({ description: "The brain commit the files come from, if known" }),
+  })
+  .strict();
 
 const CURRENT_PROJECT: Endpoint["current"] = async ({ svc, params, out }) =>
   out.project(await getProject(svc, params.key));
@@ -119,6 +135,35 @@ export const projectEndpoints = [
       },
     }),
   ),
+  endpoint({
+    method: "POST",
+    path: "/projects/{key}/brain-sync",
+    operationId: "syncBrain",
+    tag,
+    summary: "Import the plan from uploaded files",
+    description:
+      "For brains without a GitHub remote (RF-22a): send the plan's content and it goes through the same import as a GitHub brain. Refused (409) when the project's brain is on GitHub. Atomic: the whole plan applies or nothing changes. Reimporting keeps each card's status, column, order, labels, comments and checklist.",
+    scope: "write",
+    body: brainSyncBody,
+    response: S.planImportResponse,
+    run: async ({ svc, params, body, out }) => {
+      const project = await getProject(svc, params.key);
+      // A GitHub brain's plan comes from GitHub; an upload would be overwritten by the next push.
+      if (project.brainSource === "github") {
+        throw conflict("The project's brain is on GitHub; its plan is imported from there", {
+          reason: "brain_on_github",
+        });
+      }
+      return out.planImport(
+        await importPlan(svc, project.id, {
+          markdown: body.plan,
+          source: "upload",
+          commitSha: body.commit_sha ?? null,
+          planPath: project.planPath,
+        }),
+      );
+    },
+  }),
   endpoint({
     method: "GET",
     path: "/projects/{key}/board",

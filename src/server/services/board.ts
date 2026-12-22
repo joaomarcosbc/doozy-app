@@ -17,6 +17,10 @@ export type TaskCardSummary = {
   dueDate: string | null;
   blocked: boolean;
   version: number;
+  /** From the plan (T2.4): null for cards not imported from one. */
+  planRef: string | null;
+  planDone: boolean | null;
+  planRemoved: boolean;
   labels: Array<{ id: string; name: string; color: string | null }>;
   checklist: { done: number; total: number };
 };
@@ -51,6 +55,9 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
       dueDate: tasks.dueDate,
       blocked: tasks.blocked,
       version: tasks.version,
+      planRef: tasks.planRef,
+      planDone: tasks.planDone,
+      planRemovedAt: tasks.planRemovedAt,
     })
     .from(tasks)
     .where(and(eq(tasks.projectId, project.id), isNull(tasks.archivedAt)))
@@ -93,12 +100,13 @@ async function readBoard(svc: ServiceContext, projectRef: string): Promise<Board
   }
   const checklistByTask = new Map(checklistRows.map((c) => [c.taskId, c]));
   const tasksByColumn = new Map<string, TaskCardSummary[]>();
-  for (const { columnId, number, ...row } of rows) {
+  for (const { columnId, number, planRemovedAt, ...row } of rows) {
     const checklist = checklistByTask.get(row.id);
     const list = tasksByColumn.get(columnId!) ?? [];
     list.push({
       ...row,
       number: number!,
+      planRemoved: planRemovedAt !== null,
       labels: labelsByTask.get(row.id) ?? [],
       checklist: { done: checklist?.done ?? 0, total: checklist?.total ?? 0 },
     });

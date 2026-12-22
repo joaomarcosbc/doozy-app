@@ -54,4 +54,30 @@ describe("describeActivity", () => {
       ]),
     );
   });
+
+  it("plan imports read as counts; plan updates name the text fields that changed", () => {
+    expect(
+      describeActivity({
+        action: "plan.imported",
+        diff: { created: 3, updated: 1, removed: 0, unchanged: 2 },
+      }).summary,
+    ).toBe("importou o plano: 3 criadas, 1 atualizada, 0 removidas");
+    expect(
+      describeActivity({
+        action: "task.plan_updated",
+        diff: {
+          title: { from: "T1.1 — A", to: "T1.1 — B" },
+          planPrompt: "changed",
+          planCriteria: "changed",
+          planDone: { from: false, to: true },
+        },
+      }),
+    ).toEqual({
+      summary: "atualizou pelo plano: prompt, critérios",
+      changes: [
+        { field: "título", from: "T1.1 — A", to: "T1.1 — B" },
+        { field: "feita no plano", from: "não", to: "sim" },
+      ],
+    });
+  });
 });

@@ -3,11 +3,19 @@ import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
-import { activity, githubDeliveries, githubInstallations } from "@/server/db/schema";
+import {
+  activity,
+  githubDeliveries,
+  githubInstallations,
+  planImports,
+  projects,
+  tasks,
+} from "@/server/db/schema";
 import type { GitHubAppClient } from "@/server/github/client";
 import { syncFromGitHub } from "@/server/github/sync";
 import { handleGitHubWebhook } from "@/server/github/webhook";
 import { listGitHubInstallations } from "@/server/services/github";
+import { createProject } from "@/server/services/projects";
 
 import { setupTestDb } from "../helpers/db";
 
@@ -19,7 +27,12 @@ let deliveries = 0;
 async function deliver(
   event: string,
   payload: unknown,
-  opts: { id?: string; secret?: string | null; signature?: string | null } = {},
+  opts: {
+    id?: string;
+    secret?: string | null;
+    signature?: string | null;
+    client?: Pick<GitHubAppClient, "headCommit" | "readFile"> | null;
+  } = {},
 ) {
   const body = JSON.stringify(payload);
   const id = opts.id ?? `delivery-${++deliveries}`;
@@ -33,7 +46,7 @@ async function deliver(
   if (signature !== null) headers.set("x-hub-signature-256", signature);
   const res = await handleGitHubWebhook(
     new Request("http://localhost/api/github/webhook", { method: "POST", headers, body }),
-    { db: () => testDb.db, secret: () => SECRET },
+    { db: () => testDb.db, secret: () => SECRET, client: () => opts.client ?? null },
   );
   return { res, id, json: (await res.json()) as Record<string, unknown> };
 }
@@ -166,7 +179,11 @@ describe("GitHub webhook deliveries", () => {
         installation: { id: 12 },
       });
       expect(res.status).toBe(200);
-      expect(json).toEqual({ duplicate: false, handled: "recorded" });
+      // A push that isn't to a linked brain is recorded and ignored.
+      expect(json).toEqual({
+        duplicate: false,
+        handled: event === "push" ? "push.ignored" : "recorded",
+      });
       const [row] = await testDb.db
         .select()
         .from(githubDeliveries)
@@ -378,5 +395,153 @@ describe("sync from the GitHub API", () => {
     expect(await syncFromGitHub({ db: testDb.db, actor: JOAO }, null)).toEqual({
       status: "not_configured",
     });
+  });
+});
+
+describe("push to a brain (T2.4)", () => {
+  const SHA = "a".repeat(40);
+  const PLAN = (title: string) =>
+    [
+      "## FASE 0 — Base",
+      "",
+      `### T0.1 — ${title}`,
+      "**Prompt:**",
+      "> Faça.",
+      "",
+      "**Critérios de aceite:**",
+      "- [ ] Pronto.",
+      "",
+    ].join("\n");
+
+  async function brainProject(
+    key: string,
+    planPath = "produto/Plano.md",
+    brainRepo = "joaomarcosbc/horta-brain",
+  ) {
+    const p = await createProject({ db: testDb.db, actor: JOAO }, { key, name: key });
+    await testDb.db
+      .update(projects)
+      .set({ brainSource: "github", brainRepo, planPath })
+      .where(eq(projects.id, p.id));
+    return p;
+  }
+
+  const push = (extra: Record<string, unknown> = {}) => ({
+    ref: "refs/heads/main",
+    before: "b".repeat(40),
+    after: SHA,
+    repository: { full_name: "JoaoMarcosBC/horta-brain", default_branch: "main" },
+    installation: { id: 77 },
+    commits: [{ added: [], modified: ["produto/Plano.md"], removed: [] }],
+    ...extra,
+  });
+
+  function github(files: Record<string, string>, calls: string[] = []) {
+    return {
+      headCommit: async () => SHA,
+      readFile: async (installationId: number, repo: string, path: string, ref: string) => {
+        calls.push(`${installationId}:${repo}:${path}@${ref.slice(0, 7)}`);
+        return files[path] ?? null;
+      },
+    };
+  }
+
+  it("a push touching the plan on the default branch reimports it, as the github actor", async () => {
+    const p = await brainProject("PUSHA");
+    const calls: string[] = [];
+    const { res, json } = await deliver("push", push(), {
+      client: github({ "produto/Plano.md": PLAN("Primeira") }, calls),
+    });
+    expect(res.status).toBe(200);
+    expect(json).toEqual({ duplicate: false, handled: "push.plans_imported:1" });
+    expect(calls).toEqual(["77:JoaoMarcosBC/horta-brain:produto/Plano.md@aaaaaaa"]);
+
+    const [card] = await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id));
+    expect(card).toMatchObject({ title: "T0.1 — Primeira", planRef: "T0.1" });
+    const [imported] = await testDb.db
+      .select()
+      .from(planImports)
+      .where(eq(planImports.projectId, p.id));
+    expect(imported).toMatchObject({ source: "github", commitSha: SHA, actorType: "github" });
+  });
+
+  it("ignores other branches, pushes that don't touch the plan, and branch deletions", async () => {
+    await brainProject("PUSHB", "produto/Outro.md", "joaomarcosbc/pomar-brain");
+    const calls: string[] = [];
+    const client = github({}, calls);
+    const repository = { full_name: "joaomarcosbc/pomar-brain", default_branch: "main" };
+    const outro = [{ added: [], modified: ["produto/Outro.md"] }];
+    for (const payload of [
+      push({ repository, commits: outro, ref: "refs/heads/feature" }),
+      push({ repository }), // touches produto/Plano.md, not this project's plan
+      push({ repository, commits: outro, deleted: true, after: "0".repeat(40) }),
+    ]) {
+      const { json } = await deliver("push", payload, { client });
+      expect(json.handled).toBe("push.ignored");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("GitHub failing leaves nothing recorded, so a redelivery imports it", async () => {
+    const p = await brainProject("PUSHC", "produto/C.md");
+    const payload = push({ commits: [{ added: ["produto/C.md"], modified: [] }] });
+    const broken = {
+      headCommit: async () => SHA,
+      readFile: async () => {
+        throw new Error("GitHub down");
+      },
+    };
+    const error = console.error;
+    console.error = () => {};
+    try {
+      const failed = await deliver("push", payload, { id: "push-retry", client: broken });
+      expect(failed.res.status).toBe(500);
+    } finally {
+      console.error = error;
+    }
+    const again = await deliver("push", payload, {
+      id: "push-retry",
+      client: github({ "produto/C.md": PLAN("Depois") }),
+    });
+    expect(again.json).toEqual({ duplicate: false, handled: "push.plans_imported:1" });
+    expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toHaveLength(1);
+  });
+
+  it("a force-push without commits rereads the plan; a redelivery doesn't call GitHub", async () => {
+    const p = await brainProject("PUSHE", "produto/E.md", "joaomarcosbc/forca-brain");
+    const calls: string[] = [];
+    const client = github({ "produto/E.md": PLAN("Forçada") }, calls);
+    const payload = push({
+      repository: { full_name: "joaomarcosbc/forca-brain", default_branch: "main" },
+      forced: true,
+      commits: [],
+    });
+    const first = await deliver("push", payload, { id: "forced-1", client });
+    expect(first.json).toEqual({ duplicate: false, handled: "push.plans_imported:1" });
+    expect(calls).toHaveLength(1);
+    const again = await deliver("push", payload, { id: "forced-1", client });
+    expect(again.json).toEqual({ duplicate: true, handled: "duplicate" });
+    expect(calls).toHaveLength(1);
+    expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toHaveLength(1);
+  });
+
+  it("a plan the import refuses is recorded in the project's history; the delivery succeeds", async () => {
+    const p = await brainProject("PUSHD", "produto/D.md");
+    const twice = `${PLAN("Uma")}\n### T0.1 — Outra\n`;
+    const { json } = await deliver(
+      "push",
+      push({ commits: [{ added: [], modified: ["produto/D.md"] }] }),
+      { client: github({ "produto/D.md": twice }) },
+    );
+    expect(json.handled).toBe("push.plans_imported:0,failed:1");
+    const [failure] = await testDb.db
+      .select()
+      .from(activity)
+      .where(eq(activity.projectId, p.id))
+      .orderBy(sql`${activity.createdAt} desc`)
+      .limit(1);
+    expect(failure).toMatchObject({ action: "plan.import_failed", actorType: "github" });
+    expect((failure.diff as { reason: string }).reason).toMatch(/T0\.1/);
+    expect(await testDb.db.select().from(tasks).where(eq(tasks.projectId, p.id))).toEqual([]);
   });
 });
