@@ -59,3 +59,18 @@ const DATE_TIME = new Intl.DateTimeFormat("pt-BR", {
 export function formatDateTime(at: Date | string): string {
   return DATE_TIME.format(typeof at === "string" ? new Date(at) : at);
 }
+
+/**
+ * A duration in PT-BR, the two largest units: "45 min", "2 h 15 min", "3 d 4 h", "< 1 min"
+ * (agent sessions, T3.6).
+ */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 60_000) return "< 1 min";
+  const minutes = Math.floor(ms / 60_000);
+  const days = Math.floor(minutes / 1_440);
+  const hours = Math.floor((minutes % 1_440) / 60);
+  const mins = minutes % 60;
+  if (days > 0) return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
+  if (hours > 0) return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+  return `${mins} min`;
+}

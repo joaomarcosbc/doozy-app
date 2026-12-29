@@ -36,7 +36,9 @@ with AI off (or archived) uses as its app or brain repo. This matters because a 
 decodes those entities in its output before validating it.
 
 Manual cards, descriptions, comments and checklists never go in the context. The card actions (below) add
-only the cards João (or an agent) asked about. A project that is off is never part of a request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
+only the cards João (or an agent) asked about, and the criteria review the reviewed card's checklist and the
+PR's diff (below). A project that is off is never part of a request: `tests/integration/ai.test.ts` inspects
+the request body to prove it. If no project in the request
 is on, nothing is sent and no run is recorded.
 
 ### Known limits
@@ -143,6 +145,60 @@ suggestions. Each needs the project's AI on and the project active, and runs und
   schema differs per action; if the API counts it in the prefix, a different action misses the cache, and
   only the same action reads it. A context under the model's minimum cacheable size isn't cached.
 
+## Criteria review (T3.6)
+
+When a pull request linked to a card becomes ready for review (`opened` not as a draft, or
+`ready_for_review`), the webhook queues a `pr_reviews` row (`pending`) in the delivery's transaction. The
+handler never calls GitHub or the model: the review runs after the answer (`after()`), and the `pr-reviews`
+schedule (every 15 minutes, `POST /api/reviews/run`, `CRON_SECRET`) picks up what's pending or stuck.
+**Revisar critérios** on the card's panel, `POST /api/v1/tasks/{ref}/review` and MCP `review_pull_request`
+(write token) review on demand, synchronously.
+
+Only reviewed when all hold: the project has AI on and isn't archived, the PR is in the project's own app
+repo (not a repo an AI-off project uses), it moves the card (cited by title or branch, or linked by hand),
+and the card has criteria. **Fork PRs**: the app repo is public, so anyone can open a fork PR citing a
+card. Its diff would go to the model next to the card's plan, so a fork PR is queued only when its author
+is the repo's owner, a member or a collaborator (`author_association`). Anyone else's is reviewed only when
+João asks, and is never commented on the PR. One review per (card, PR, head commit): a redelivery or a second "ready" adds
+nothing; a new push marked ready again is a new review. A head that moved before the review ran is
+`skipped` (`head_moved`). GitHub failures go back to `pending` (3 tries); model errors are `failed`.
+
+What goes, besides the usual context of that one card (`onlyCards`: no questions, decisions or repo
+activity): the card's plan ref, title, plan prompt (cut at 4,000 characters), its criteria (the plan's
+acceptance criteria **and the checklist items**, since `add_criteria` suggestions land in the checklist),
+and the PR's diff. The diff (`src/server/review/diff.ts`) lists every file with its status and +/− counts;
+patches have numbered new-file lines. It stops at 60 files, 60,000 characters and 12,000 per file;
+lockfiles and `drizzle/meta` snapshots go without their patch. When cut, the model is told and the comment
+says so.
+
+The answer (`src/server/review/output.ts`) is one verdict per criterion: `met`, `not_met` or
+`unverifiable`, with a reason and evidence (file and line). It's checked before anything is written: one
+verdict per criterion, numbered once each, or the review is `failed` with an `error` run (`criteria_count`,
+`criteria_numbers`) and no comment. Evidence naming a file or line that isn't in the diff as sent is dropped
+(the comment says how many), and a `met` left with no evidence becomes `unverifiable`. The model's text goes
+out neutralized: no `@mentions`, `#N` or `owner/repo#N` references, links or images.
+
+The result is a comment on the card by the `system` actor **Revisor de critérios** (✅/❌/❔, evidence
+linked at the head commit), the JSON in `pr_reviews.result`, and the history entries `task.reviewed` or
+`task.review_failed`. No suggestions are created: the comment is the result, and João decides. On the PR,
+only when the project's **Comentar a revisão no PR** is on (off by default, João only) and the App has
+**Pull requests: Read and write** (`docs/github-app.md`). The PR comment is posted once, after the card's
+comment and the row are saved, and never retried. If it doesn't go (no permission, repo out of reach,
+GitHub failing), a short line on the card says why.
+
+### Manual test on a real PR
+
+Tests use `fakeAiClient` and a GitHub stub. Once, with the real key, locally against the local database:
+
+1. `.env.local` with `ANTHROPIC_API_KEY` and the GitHub App's variables (`docs/github-app.md`).
+2. In a local project whose app repo is this repo (`joaomarcosbc/doozy-app`), turn on AI and import a plan
+   with a task that has acceptance criteria.
+3. Link an open PR of this repo to the card (MCP `link_pull_request`, or a title citing the card).
+4. On the card, **Revisar critérios**. Check: one verdict per criterion, evidence links that open the right
+   lines at the head commit, an `ok` run with purpose `review` at `/settings/ai`, and nothing on the PR.
+5. Optionally, grant **Pull requests: Read and write**, turn on **Comentar a revisão no PR**, push a commit,
+   review again: the comment is also on the PR. Take the permission back afterwards.
+
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
@@ -153,6 +209,10 @@ suggestions. Each needs the project's AI on and the project active, and runs und
   would need a migration). The kind (`add_criteria`) tells them apart.
 - T3.5: the card actions send the asked card's own text (for a manual card, its description and checklist),
   which the T3.1 context never sends. Without it there is nothing to write criteria for.
+- Criteria review (T3.6): fork PRs from outside the repo are reviewed only on demand and never commented on
+  the PR; evidence outside the diff is dropped rather than failing the review; checklist items count as criteria; the review creates no suggestions; only PRs
+  that move the card are reviewed; a head that moved before the review is skipped, not reviewed at the new
+  head.
 
 ## Manual test with the real key (pendency P5)
 

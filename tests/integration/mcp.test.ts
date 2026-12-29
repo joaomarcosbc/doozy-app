@@ -32,6 +32,7 @@ const WRITE_TOOLS = [
   "create_task",
   "link_pull_request",
   "move_task",
+  "review_pull_request",
   "suggest_criteria",
   "suggest_next_task",
   "suggest_split",

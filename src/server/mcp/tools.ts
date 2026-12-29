@@ -10,11 +10,13 @@ import {
   createTaskBody,
   linkBody,
   moveBody,
+  reviewBody,
   tasksQuery,
   updateItemBody,
   updateTaskBody,
 } from "@/server/api/endpoints/tasks";
 import type { Serializers } from "@/server/api/serialize";
+import type { ReviewDeps } from "@/server/github/pr-review";
 import type * as S from "@/server/api/schemas";
 import type { AiRuntime } from "@/server/services/ai";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
@@ -24,7 +26,12 @@ type Out<T extends z.ZodType> = z.output<T>;
 type TaskOut = Out<typeof S.taskResponse>;
 type TaskDetailOut = Out<typeof S.taskDetailResponse>;
 
-export type ToolContext = { svc: ServiceContext; out: Serializers; ai: () => AiRuntime };
+export type ToolContext = {
+  svc: ServiceContext;
+  out: Serializers;
+  ai: () => AiRuntime;
+  reviewer: () => ReviewDeps;
+};
 
 /** What a tool answers: a short text for the model plus the API's JSON. */
 export type ToolAnswer = { text: string; data: Record<string, unknown> };
@@ -91,6 +98,7 @@ async function call<T = unknown>(
     body: body as never,
     expectedVersion: input.expectedVersion,
     ai: ctx.ai,
+    reviewer: ctx.reviewer,
   })) as T;
 }
 
@@ -563,6 +571,36 @@ export const TOOLS: Tool[] = [
     },
   }),
   ...aiTools(),
+  tool({
+    name: "review_pull_request",
+    title: "Review a card's PR against its acceptance criteria",
+    description:
+      "The criteria reviewer (AI, T3.6): reads the card's linked PR diff (pr: its number, when the card has several; default its most recent) and judges each acceptance criterion as met, not_met or unverifiable, with evidence (file:line). The result is commented on the card (and on the PR if the project's option is on). Takes up to a few minutes. One review per PR head commit: asking again without a new push returns the same review (reused: true) without calling the AI. Refused (conflict) when the project's AI option is off, the card has no criteria or no linked PR, or the PR isn't in the project's app repo.",
+    scope: "write",
+    input: z.object({ ref, ...reviewBody.shape }).strict(),
+    run: async (ctx, input) => {
+      const { ref: target, ...body } = input;
+      const r = await call<Out<typeof S.reviewPullRequestResponse>>("reviewPullRequest", ctx, {
+        params: { ref: target },
+        body: defined(body),
+      });
+      const v = r.review;
+      const count = (verdict: string) => v.criteria.filter((c) => c.verdict === verdict).length;
+      const lines =
+        v.status === "done"
+          ? [
+              `${v.task}: ${v.repo}#${v.pr_number} at ${v.head_sha.slice(0, 7)}${r.reused ? " (reviewed before)" : ""}: ${count("met")} met, ${count("not_met")} not met, ${count("unverifiable")} unverifiable.`,
+              ...v.criteria.map(
+                (c) =>
+                  `${c.criterion}. [${c.verdict}] ${oneLineText(c.text, 120)}${c.evidence[0] ? ` (${c.evidence[0].file}${c.evidence[0].line ? `:${c.evidence[0].line}` : ""})` : ""}`,
+              ),
+            ]
+          : [
+              `${v.task}: review of ${v.repo}#${v.pr_number} is ${v.status}${v.error ? ` (${v.error})` : ""}.`,
+            ];
+      return { text: lines.join("\n"), data: r };
+    },
+  }),
 ];
 
 /**

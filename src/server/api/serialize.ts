@@ -8,6 +8,7 @@ import type { PlanImport } from "@/server/services/plan-import";
 import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
+import type { PrReview } from "@/server/services/pr-reviews";
 import type { Dependency } from "@/server/services/dependencies";
 import type { TaskLink } from "@/server/services/github-links";
 import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
@@ -203,6 +204,24 @@ export function serializers(origin: string) {
       decision_count: i.decisionCount,
       actor: { type: i.actorType, id: i.actorId, name: i.actorName },
       created_at: stamp(i.createdAt),
+    }),
+    prReview: (r: PrReview, taskRef: string): Out<typeof S.prReviewResponse> => ({
+      id: r.id,
+      task: taskRef,
+      repo: r.repo,
+      pr_number: r.prNumber,
+      head_sha: r.headSha,
+      status: r.status,
+      trigger: r.trigger === "webhook" ? "webhook" : "manual",
+      error: r.error,
+      summary: r.result?.summary ?? null,
+      truncated: r.result?.truncated ?? null,
+      criteria: r.result?.criteria ?? [],
+      comment_id: r.commentId,
+      pr_comment: r.prComment,
+      pr_comment_url: r.prCommentUrl,
+      created_at: stamp(r.createdAt),
+      finished_at: iso(r.finishedAt),
     }),
     suggestion: (s: SuggestionItem): Out<typeof S.suggestionResponse> => ({
       id: s.id,

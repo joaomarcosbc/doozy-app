@@ -15,6 +15,7 @@ import { AiActionButton } from "@/components/ai/ai-action-button";
 import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { CopyPromptButton } from "@/components/tasks/copy-prompt-button";
+import { CriteriaReview, type ReviewSummary } from "@/components/tasks/criteria-review";
 import { DependenciesEditor } from "@/components/tasks/dependencies-editor";
 import { GitHubLinks } from "@/components/tasks/github-links";
 import { Comments } from "@/components/tasks/comments";
@@ -56,7 +57,13 @@ export function TaskPanel({
   plan,
   agentPrompt,
   ai,
+  review,
+  agentSessions,
 }: {
+  /** The criteria reviewer (T3.6): project cards only. */
+  review?: { blocker: string | null; reviews: ReviewSummary[] };
+  /** Agents' sessions on this card (T3.6, RF-49), rendered on the server; null when none. */
+  agentSessions?: React.ReactNode;
   task: TaskDetail;
   /** The AI actions (T3.5): why each is off (PT-BR), or null when it can run. Project cards. */
   ai?: { split: string | null; criteria: string | null };
@@ -284,6 +291,10 @@ export function TaskPanel({
 
         <GitHubLinks links={task.links} />
 
+        {review ? (
+          <CriteriaReview taskId={task.id} blocker={review.blocker} reviews={review.reviews} />
+        ) : null}
+
         {task.project ? (
           <DependenciesEditor taskId={task.id} dependencies={task.dependencies} />
         ) : null}
@@ -298,6 +309,15 @@ export function TaskPanel({
         <ChecklistEditor taskId={task.id} items={task.checklist} />
 
         <Comments taskId={task.id} comments={comments} />
+
+        {agentSessions ? (
+          <section aria-labelledby={`${uid}-sessions`} className="grid gap-3">
+            <h3 id={`${uid}-sessions`} className="text-sm font-medium">
+              Sessões de agente
+            </h3>
+            {agentSessions}
+          </section>
+        ) : null}
 
         <section aria-labelledby={`${uid}-history`} className="grid gap-3">
           <h3 id={`${uid}-history`} className="text-sm font-medium">

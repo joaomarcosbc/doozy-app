@@ -1,4 +1,5 @@
 import {
+  Bot,
   GitCommitHorizontal,
   HeartPulse,
   History,
@@ -92,6 +93,13 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           >
             <HeartPulse aria-hidden />
             Saúde
+          </Link>
+          <Link
+            href={`/projects/${project.key}/sessions`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Bot aria-hidden />
+            Sessões
           </Link>
           <Link
             href={`/projects/${project.key}/suggestions`}

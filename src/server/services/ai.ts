@@ -54,6 +54,11 @@ export type RunAiInput<S extends z.ZodType> = {
   schema: S;
   context?: AiContextOptions;
   maxTokens?: number;
+  /**
+   * Rules the output must also follow (zod can't say them): a reason makes it an `error` run with
+   * that reason, never a result.
+   */
+  check?: (output: z.output<S>) => string | null;
   /** Claude Opus 5.5 defaults to `medium`; set here so the request says it. */
   effort?: Effort;
   now?: Date;
@@ -212,6 +217,8 @@ export async function runAi<S extends z.ZodType>(
   }
   const parsed = input.schema.safeParse(unescapeAiOutput(json));
   if (!parsed.success) throw await fail("invalid_output");
+  const problem = input.check?.(parsed.data);
+  if (problem) throw await fail(problem);
 
   const run = await recordAiRun(svc, { ...counted, status: "ok" });
   return { output: parsed.data, run, context };

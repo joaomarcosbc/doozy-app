@@ -5,6 +5,7 @@ import type { CiState, LinkKind, TaskStatus } from "@/lib/domain";
 import type { DbOrTx, Tx } from "@/server/db/client";
 import { commitChecks, projects, repoPullRequests, taskLinks, tasks } from "@/server/db/schema";
 import { findCitations, type Citations } from "@/server/github/citations";
+import { isTrustedPullRequest, pullRequestAuthor } from "@/server/github/trust";
 
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { conflict, validationFailed } from "./errors";
@@ -209,7 +210,7 @@ const pullRequestEvent = z.object({
     merged: z.boolean().nullable().optional(),
     draft: z.boolean().optional(),
     updated_at: z.string().nullable().optional(),
-    head: z.object({ ref: z.string(), sha: z.string() }),
+    ...pullRequestAuthor,
     base: z.object({ ref: z.string() }).optional(),
   }),
   repository,
@@ -231,7 +232,9 @@ const PR_ACTIONS = new Set([
  * cites move: an open PR (not a draft) takes them from backlog, todo or in progress to review; a
  * merge into the default branch, to done. A card only mentioned in the body is linked, not moved
  * (PR bodies mention neighbouring tasks). A PR closed without merging moves nothing; the history
- * says so. A late delivery (older than the stored state) changes nothing.
+ * says so. A late delivery (older than the stored state) changes nothing. A fork PR from someone
+ * who isn't the repo's owner, a member or a collaborator (the repo is public) is linked with
+ * `moves_card` false: it moves no card, unless the card's PR was linked by hand.
  */
 export async function onPullRequest(ctx: TxContext, payload: Record<string, unknown>) {
   const parsed = pullRequestEvent.safeParse(payload);
@@ -241,6 +244,11 @@ export async function onPullRequest(ctx: TxContext, payload: Record<string, unkn
   if (!linked) return "pull_request.unlinked_repo";
 
   const ref = String(number);
+  const trusted = isTrustedPullRequest({
+    baseRepo: repo.full_name,
+    headRepo: pr.head.repo?.full_name,
+    authorAssociation: pr.author_association,
+  });
   const primary = await citedCards(ctx.tx, linked, findCitations(pr.title, pr.head.ref));
   const mentioned = await citedCards(ctx.tx, linked, findCitations(pr.body));
   const primaryIds = new Set(primary.map((t) => t.id));
@@ -270,7 +278,7 @@ export async function onPullRequest(ctx: TxContext, payload: Record<string, unkn
       title: pr.title,
       state,
       headSha: pr.head.sha,
-      movesCard: primaryIds.has(card.id),
+      movesCard: trusted && primaryIds.has(card.id),
       eventAt: timestampOf(pr.updated_at),
     });
     if (stale) continue;

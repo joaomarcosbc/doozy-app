@@ -80,7 +80,9 @@ test("MCP through the real server: create, move, and the token in the card's his
       await expect(panel.getByRole("definition").filter({ hasText: "e2e-mcp" })).toContainText(
         "(agente)",
       );
-      await expect(panel.getByText("Peguei este cartão")).toBeVisible();
+      await expect(
+        panel.getByRole("list", { name: "Comentários" }).getByText("Peguei este cartão"),
+      ).toBeVisible();
     },
     { name: "e2e-mcp" },
   );

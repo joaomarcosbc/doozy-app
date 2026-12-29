@@ -313,7 +313,8 @@ Rules:
 - PRs, branches and commits (T2.8): `src/server/services/github-links.ts`, citations in
   `src/server/github/citations.ts`. `task_links` holds the links; CI state is `commit_checks` per commit,
   aggregated at read time for the PR's head (`linksOf`). The card shows its PR and CI; `getTask` returns
-  `links`. Failed deliveries are redelivered by the `github-redeliver` schedule (`vercel.ts`, a `path`
+  `links`. A stranger's fork PR (the repo is public; `isTrustedPullRequest`) is linked with `moves_card` false
+  and moves nothing. Failed deliveries are redelivered by the `github-redeliver` schedule (`vercel.ts`, a `path`
   target guarded by `CRON_SECRET`, `src/server/github/redeliver.ts`).
 - Repo activity (T2.9): `src/server/services/repo-activity.ts` keeps an app repo's default-branch commits
   (30 days), PRs (open, plus 7 days after closing) and the newest deployment per environment, from `push`,
@@ -402,6 +403,24 @@ Rules:
   A finding that goes away leaves its suggestion as it was. Inputs are tied to their repo (`files_repo`,
   `branches_repo`); a link change clears the old ones and the project's run, and `forgetOrphanRepos`
   clears files of a repo that is no longer any project's brain.
+- Criteria review (T3.6, RF-48, `docs/ai.md`): `src/server/services/pr-reviews.ts` (queue, claim, finish) and
+  `src/server/github/pr-review.ts` (`processPrReview`, `requestPrReview`, deps `{ ai, github }` injected).
+  The `pull_request` handler only queues a `pr_reviews` row (`ready_for_review`, or `opened` not draft; one
+  per card, PR and head sha); the work runs in `after()` and the `pr-reviews` schedule
+  (`/api/reviews/run`). Only AI-on projects, their own app repo, PR links with `moves_card`, cards with
+  criteria (plan criteria + checklist), and PRs `isTrustedPullRequest` accepts (`src/server/github/trust.ts`:
+  head repo = base repo, or author OWNER/MEMBER/COLLABORATOR; a stranger's fork PR is reviewed only on
+  demand). The diff (`src/server/review/diff.ts`) is limited and numbered; the output (`review/output.ts`)
+  must have one verdict per criterion (`runAi`'s `check`), else `failed` with no comment; evidence outside the
+  diff is dropped, a bare `met` becomes `unverifiable`, the model's text is neutralized (`quiet`). The result
+  is a card comment by `REVIEWER_ACTOR` (`system`, "Revisor de critérios"); on the PR only with
+  `projects.review_comment_on_pr` (user-only), Pull requests write (scoped token) and a trusted PR, posted
+  once after the review is saved (`prComment` `posting` → `recordPrComment`), never retried. On demand: panel button, `POST /tasks/{ref}/review`, MCP
+  `review_pull_request` (write).
+- Agent sessions (RF-49): `listAgentSessions` (`agent-sessions.ts`) builds them from the database only:
+  a session starts at an agent's `task.claimed` and holds its comments, the PR links made while it ran,
+  merge/close, done reviews and the card's completion. Screens: `/projects/[key]/sessions` (`?agente=`)
+  and the card panel's "Sessões de agente".
 
 ## PWA
 

@@ -6,7 +6,11 @@ import { z } from "zod";
 
 import { formValues, type FormState } from "@/lib/form-state";
 import type { UpdateChecklistItemInput, UpdateTaskInput } from "@/lib/schemas/task";
+import { REVIEW_REASON_MESSAGES, reviewReasonMessage } from "@/lib/review";
 import { userServiceContext } from "@/server/auth/service-context";
+import { requestPrReview } from "@/server/github/pr-review";
+import { reviewDepsFromEnv } from "@/server/review/runtime";
+import { DomainError } from "@/server/services/errors";
 import { addDependency, removeDependency } from "@/server/services/dependencies";
 import { toFormState } from "@/server/http/form-errors";
 import {
@@ -222,4 +226,36 @@ export async function removeDependencyAction(
 ): Promise<FormState> {
   const svc = await userServiceContext();
   return run(() => removeDependency(svc, id.parse(taskId), { dependsOn: id.parse(dependsOnId) }));
+}
+
+/**
+ * "Revisar critérios" (T3.6, RF-48): reviews the card's PR now (or answers the review of its
+ * current head). Waits for the model: up to a few minutes.
+ */
+export async function reviewCriteriaAction(taskId: string, pr?: number): Promise<FormState> {
+  const svc = await userServiceContext();
+  try {
+    const { review, reused } = await requestPrReview(
+      svc,
+      id.parse(taskId),
+      { pr: pr === undefined ? undefined : z.int().positive().parse(pr) },
+      reviewDepsFromEnv(),
+    );
+    revalidatePath("/", "layout");
+    if (review.status === "done") {
+      return {
+        ok: true,
+        message: reused
+          ? "Este commit do PR já foi revisado: o resultado está nos comentários."
+          : "Revisão feita: o resultado está nos comentários.",
+      };
+    }
+    return { message: reviewReasonMessage(review.error) || "A revisão não terminou." };
+  } catch (error) {
+    const reason = error instanceof DomainError ? error.details.reason : undefined;
+    if (typeof reason === "string" && REVIEW_REASON_MESSAGES[reason]) {
+      return { message: REVIEW_REASON_MESSAGES[reason] };
+    }
+    return toFormState(error);
+  }
 }

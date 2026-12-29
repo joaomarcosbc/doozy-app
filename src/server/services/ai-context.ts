@@ -33,6 +33,11 @@ export type AiContext = {
 export type AiContextOptions = {
   /** Include each plan card's prompt (long). Default: no. */
   prompts?: boolean;
+  /**
+   * Only these cards of the plan, and nothing else (no questions, decisions or repo activity): a
+   * feature about one card (the criteria reviewer, T3.6) sends its own data in the prompt.
+   */
+  onlyCards?: string[];
 };
 
 /** Long brain text is cut here, per field. */
@@ -65,7 +70,7 @@ export async function aiEnabledProjects(db: DbOrTx, projectIds: string[]) {
  * Repos (lowercase) that are the app or brain repo of a project the AI may not see: AI off or
  * archived. Nothing from them goes, even when an allowed project shares or cites them.
  */
-async function closedRepos(db: DbOrTx): Promise<Set<string>> {
+export async function closedRepos(db: DbOrTx): Promise<Set<string>> {
   const rows = await db
     .select({ appRepo: projects.appRepo, brainRepo: projects.brainRepo })
     .from(projects)
@@ -131,26 +136,32 @@ async function projectSection(
         eq(tasks.source, "plan"),
         isNull(tasks.archivedAt),
         isNull(tasks.planRemovedAt),
+        options.onlyCards ? inArray(tasks.id, options.onlyCards) : undefined,
       ),
     )
     .orderBy(asc(epics.position), asc(tasks.number));
+  const extras = !options.onlyCards;
   const links = await linksOf(
     db,
     cards.map((c) => c.id),
   );
-  const questionRows = await db
-    .select()
-    .from(questions)
-    .where(eq(questions.projectId, project.id))
-    .orderBy(asc(questions.position));
-  const decisionRows = await db
-    .select()
-    .from(decisions)
-    .where(eq(decisions.projectId, project.id))
-    .orderBy(asc(decisions.position))
-    .limit(DECISION_LIMIT);
+  const questionRows = extras
+    ? await db
+        .select()
+        .from(questions)
+        .where(eq(questions.projectId, project.id))
+        .orderBy(asc(questions.position))
+    : [];
+  const decisionRows = extras
+    ? await db
+        .select()
+        .from(decisions)
+        .where(eq(decisions.projectId, project.id))
+        .orderBy(asc(decisions.position))
+        .limit(DECISION_LIMIT)
+    : [];
   const repo =
-    project.appRepo && own.has(project.appRepo.toLowerCase())
+    extras && project.appRepo && own.has(project.appRepo.toLowerCase())
       ? await getRepoActivity(svc, project.id)
       : null;
 

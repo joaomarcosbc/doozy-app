@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { SessionTimeline } from "@/components/sessions/session-timeline";
 import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
 import { AI_ACTION_BLOCK_MESSAGES, type AiActionBlock } from "@/lib/ai-actions";
@@ -8,9 +9,14 @@ import { todayISO } from "@/lib/dates";
 import { aiStatus } from "@/server/ai";
 import { cardAiActionsBlock } from "@/server/services/ai-actions";
 import { userServiceContext } from "@/server/auth/service-context";
+import { listAgentSessions } from "@/server/services/agent-sessions";
 import { DomainError } from "@/server/services/errors";
+import { getReviewPanel } from "@/server/services/pr-reviews";
 import { agentPromptFor, getTaskPlanContext } from "@/server/services/task-plan";
 import { getTask, listLabels } from "@/server/services/tasks";
+
+/** "Revisar critérios" waits for the model (T3.6): the panel's Server Actions get this long. */
+export const maxDuration = 300;
 
 /** The card's detail panel over the board (RF-08). Shareable URL: /projects/KEY/tasks/N. */
 export default function TaskPage({ params }: PageProps<"/projects/[key]/tasks/[n]">) {
@@ -36,11 +42,13 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
     redirect(`/projects/${task.project.key}/tasks/${task.number}`);
   }
   const today = todayISO();
-  const [labels, extras, plan, aiBlocks] = await Promise.all([
+  const [labels, extras, plan, aiBlocks, reviewPanel, sessions] = await Promise.all([
     task.project ? listLabels(svc, task.project.id) : [],
     loadCardExtras(svc, task.id, today),
     getTaskPlanContext(svc, task),
     cardAiActionsBlock(svc, aiStatus(), task),
+    getReviewPanel(svc, task.id),
+    listAgentSessions(svc, { task: task.id }),
   ]);
   const message = (block: AiActionBlock | null) => (block ? AI_ACTION_BLOCK_MESSAGES[block] : null);
   const agentPrompt = task.project
@@ -59,6 +67,30 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
       plan={plan}
       agentPrompt={agentPrompt}
       ai={{ split: message(aiBlocks.split), criteria: message(aiBlocks.criteria) }}
+      review={{
+        blocker: reviewPanel.blocker,
+        reviews: reviewPanel.reviews.map((r) => ({
+          id: r.id,
+          repo: r.repo,
+          prNumber: r.prNumber,
+          headSha: r.headSha,
+          status: r.status,
+          error: r.error,
+          verdicts: r.result?.criteria.map((c) => c.verdict) ?? [],
+          at: r.finishedAt ?? r.createdAt,
+        })),
+      }}
+      agentSessions={
+        sessions.sessions.length > 0 ? (
+          <ul className="grid grid-cols-[minmax(0,1fr)] gap-3">
+            {sessions.sessions.map((s) => (
+              <li key={s.agent.id}>
+                <SessionTimeline session={s} />
+              </li>
+            ))}
+          </ul>
+        ) : null
+      }
     />
   );
 }
