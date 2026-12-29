@@ -1038,6 +1038,8 @@ export const digests = pgTable(
     error: text("error"),
     emailStatus: digestEmailStatus("email_status"),
     emailedAt: timestamp("emailed_at", { withTimezone: true }),
+    /** When a run claimed the e-mail (`pending`); a claim older than 10 min belongs to a dead run. */
+    emailClaimedAt: timestamp("email_claimed_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [

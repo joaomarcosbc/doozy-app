@@ -10,8 +10,11 @@ import type { DigestEmail } from "@/lib/digest";
 export type DigestMailer = {
   /** False: nothing is sent and the digest says `not_configured`. */
   configured: boolean;
-  /** Sends to João. Throws when the provider refuses; the digest then says `failed`. */
-  send(message: DigestEmail): Promise<void>;
+  /**
+   * Sends to João. Throws when the provider refuses; the digest then says `failed`. Given up on
+   * after `DIGEST_SEND_TIMEOUT_MS` (also `failed`); an adapter should pass `signal` to its request.
+   */
+  send(message: DigestEmail, options?: { signal?: AbortSignal }): Promise<void>;
 };
 
 export const notConfiguredMailer: DigestMailer = {

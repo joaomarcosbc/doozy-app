@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { previousWeek, renderDigestEmail, type DigestEmail } from "@/lib/digest";
@@ -20,7 +20,9 @@ import { notConfiguredMailer, type DigestMailer } from "@/server/email/mailer";
 import { digestJobResponse } from "@/server/jobs/digests";
 import type { AiRuntime } from "@/server/services/ai";
 import {
+  deliverDigests,
   DIGEST_CLAIM_TTL_MS,
+  DIGEST_EMAIL_CLAIM_TTL_MS,
   generateDigestNow,
   latestDigest,
   listDigests,
@@ -700,7 +702,7 @@ describe("e-mail", () => {
     expect(fake.requests).toHaveLength(2);
   });
 
-  it("on demand never e-mails; generating again after the e-mail doesn't send it again", async () => {
+  it("once the e-mail claimed or sent a digest, generating it again is refused and nothing is re-sent", async () => {
     const p = await project("REENVIO", true);
     await onlyThese(p.id);
     const { mailer, sent } = recording();
@@ -708,16 +710,81 @@ describe("e-mail", () => {
     await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, { now: NOW, baseUrl: BASE });
     expect(sent).toHaveLength(1);
 
-    const again = await generateDigestNow(
-      svc(),
-      runtime(fakeAiClient(output({ summary: "Segunda REENVIO." }))),
-      { project: p.key },
-      { now: NOW },
-    );
-    expect(again.content?.summary).toBe("Segunda REENVIO.");
-    expect(again.emailStatus).toBe("sent");
+    const second = fakeAiClient(output({ summary: "Segunda REENVIO." }));
+    await expect(
+      generateDigestNow(svc(), runtime(second), { project: p.key }, { now: NOW }),
+    ).rejects.toMatchObject({ code: "conflict", details: { reason: "digest_emailed" } });
+    // Claimed but not sent yet (`pending`): refused too.
+    await testDb.db
+      .update(digests)
+      .set({ emailStatus: "pending", emailClaimedAt: new Date() })
+      .where(isNull(digests.projectId));
+    await expect(
+      generateDigestNow(svc(), runtime(second), { project: null }, { now: NOW }),
+    ).rejects.toMatchObject({ details: { reason: "digest_emailed" } });
+    expect(second.requests).toHaveLength(0);
+    const [mine] = await listDigests(svc(), { project: p.key, week: WEEK.start });
+    expect(mine.content?.summary).toBe("Primeira REENVIO.");
     await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, { now: NOW, baseUrl: BASE });
     expect(sent).toHaveLength(1);
+  });
+
+  it("a claim left pending by a run that died is claimed again after 10 minutes", async () => {
+    const p = await project("PENDENTE", true);
+    await onlyThese(p.id);
+    const fake = fakeAiClient(output());
+    await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
+    await generateDigestNow(svc(), runtime(fake), { project: null }, { now: NOW });
+    const claimedAt = new Date(Date.now() - DIGEST_EMAIL_CLAIM_TTL_MS + 60_000);
+    await testDb.db
+      .update(digests)
+      .set({ emailStatus: "pending", emailClaimedAt: claimedAt })
+      .where(eq(digests.periodStart, WEEK.start));
+
+    const { mailer, sent } = recording();
+    // Nine minutes after the claim: the other run may still be sending.
+    const early = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    expect(early.emailed).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    await testDb.db
+      .update(digests)
+      .set({ emailClaimedAt: new Date(Date.now() - DIGEST_EMAIL_CLAIM_TTL_MS - 1_000) })
+      .where(eq(digests.periodStart, WEEK.start));
+    const late = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    expect(late.emailed).toBe(2);
+    expect(sent).toHaveLength(1);
+    const rows = await testDb.db.select().from(digests).where(eq(digests.periodStart, WEEK.start));
+    expect(rows.map((r) => r.emailStatus)).toEqual(["sent", "sent"]);
+  });
+
+  it("a send that hangs is given up on as failed", async () => {
+    const p = await project("TRAVADO", true);
+    await onlyThese(p.id);
+    const fake = fakeAiClient(output());
+    await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
+    await generateDigestNow(svc(), runtime(fake), { project: null }, { now: NOW });
+    let aborted = false;
+    const hanging: DigestMailer = {
+      configured: true,
+      send: (_message, options) =>
+        new Promise(() => {
+          options?.signal?.addEventListener("abort", () => (aborted = true));
+        }),
+    };
+    const views = await deliverDigests(svc(SYSTEM_ACTOR), hanging, WEEK.start, BASE, {
+      sendTimeoutMs: 50,
+    });
+    expect(views.map((v) => v.emailStatus)).toEqual(["failed", "failed"]);
+    expect(aborted).toBe(true);
+    const rows = await testDb.db.select().from(digests).where(eq(digests.periodStart, WEEK.start));
+    expect(rows.map((r) => r.emailStatus)).toEqual(["failed", "failed"]);
   });
 
   it("the weekly e-mail carries the content the rows have when it goes", async () => {

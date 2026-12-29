@@ -62,17 +62,30 @@ function callError(error: unknown): AiCallError {
   return new AiCallError("api_error", error instanceof Error ? error.message : String(error));
 }
 
-export function anthropicClient(apiKey: string): AiClient {
+/**
+ * The SDK's per-request options with only the keys that are set: an explicit `undefined` would
+ * replace the client's default (the SDK then refuses a non-integer `timeout`).
+ */
+export function requestOptions(options: AiCallOptions = {}): Anthropic.RequestOptions {
+  const out: Anthropic.RequestOptions = {};
+  if (options.timeoutMs !== undefined) out.timeout = Math.max(1, Math.floor(options.timeoutMs));
+  if (options.maxRetries !== undefined) out.maxRetries = options.maxRetries;
+  if (options.signal !== undefined) out.signal = options.signal;
+  return out;
+}
+
+/** `fetch` is for tests only (a stub instead of the network). */
+export function anthropicClient(apiKey: string, config: { fetch?: typeof fetch } = {}): AiClient {
   // The SDK retries what can help (429, 5xx, connection) twice on its own.
-  const client = new Anthropic({ apiKey, maxRetries: 2 });
+  const client = new Anthropic({
+    apiKey,
+    maxRetries: 2,
+    ...(config.fetch ? { fetch: config.fetch } : {}),
+  });
   return {
-    async createMessage(request, options = {}) {
+    async createMessage(request, options) {
       try {
-        return await client.messages.create(request, {
-          timeout: options.timeoutMs,
-          maxRetries: options.maxRetries,
-          signal: options.signal,
-        });
+        return await client.messages.create(request, requestOptions(options));
       } catch (error) {
         throw callError(error);
       }

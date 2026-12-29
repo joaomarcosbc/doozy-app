@@ -431,8 +431,9 @@ Rules:
   Monday 08–10h, in sequence with a 150 s budget, resumable (`running` rows older than 10 min are taken
   over); once the week is complete it e-mails it once through `DigestMailer` (`src/server/email/mailer.ts`,
   only the "not configured" one for now): `deliverDigests` claims the rows first (`email_status` null →
-  `pending`, none `running`), so overlapping runs send once. "Gerar agora" never e-mails, and a digest made
-  again after the e-mail keeps its `email_status`. A cap refusal marks the rest `blocked_budget` without more calls.
+  `pending` + `email_claimed_at`, none `running`; a claim older than 10 min is taken again), so overlapping
+  runs send once; `send` times out after 30 s. "Gerar agora" never e-mails and is refused (`digest_emailed`)
+  for a digest the e-mail claimed or sent. A cap refusal marks the rest `blocked_budget` without more calls.
   `/digests`, `GET /api/v1/digests`, MCP `get_digest`.
 - Agent sessions (RF-49): `listAgentSessions` (`agent-sessions.ts`) builds them from the database only:
   a session starts at an agent's `task.claimed` and holds its comments, the PR links made while it ran,

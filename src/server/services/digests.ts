@@ -9,7 +9,9 @@ import {
   isNull,
   lt,
   ne,
+  not,
   notExists,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -22,6 +24,7 @@ import {
   isMonday,
   previousWeek,
   renderDigestEmail,
+  type DigestEmail,
   STALLED_DAYS,
   type DigestContent,
   type DigestItem,
@@ -89,6 +92,15 @@ export type Digest = typeof digests.$inferSelect;
 
 /** A `running` row older than this belongs to a run that died: the next run takes it over. */
 export const DIGEST_CLAIM_TTL_MS = 10 * 60_000;
+
+/** The most `mailer.send` may take; past it the e-mail is `failed`. */
+export const DIGEST_SEND_TIMEOUT_MS = 30_000;
+
+/**
+ * An e-mail claim (`pending`) older than this belongs to a run that died mid-send: a later run
+ * claims those rows again. Well past `DIGEST_SEND_TIMEOUT_MS`, so a live send never overlaps.
+ */
+export const DIGEST_EMAIL_CLAIM_TTL_MS = 10 * 60_000;
 
 /** The schedule starts no new model call after this much time in one invocation (300 s limit). */
 export const DIGEST_TIME_BUDGET_MS = 150_000;
@@ -533,7 +545,8 @@ type Scope = { projectId: string | null };
  * Takes the (scope, week) row for this run, or returns null when another run has it.
  * `missing`: only when there is no row yet, or a `running` one older than the TTL (a dead run).
  * `replace`: any row that isn't being made right now (on demand: generating again replaces it).
- * The e-mail state stays: a digest the weekly e-mail already carried isn't sent again.
+ * The e-mail state stays, and `replace` refuses a row the week's e-mail claimed (`pending`) or
+ * carried (`sent`): what was sent is what's stored.
  */
 async function claimDigest(
   db: DbOrTx,
@@ -565,7 +578,14 @@ async function claimDigest(
     .onConflictDoUpdate({
       target: [digests.projectId, digests.periodStart],
       set: { ...reset, createdAt: now },
-      setWhere: mode === "replace" ? or(sql`${digests.status} <> 'running'`, stale) : stale,
+      setWhere:
+        mode === "replace"
+          ? and(
+              or(sql`${digests.status} <> 'running'`, stale),
+              // A digest the week's e-mail claimed or carried stays as it went.
+              or(isNull(digests.emailStatus), notInArray(digests.emailStatus, ["pending", "sent"])),
+            )
+          : stale,
     })
     .returning();
   return row ?? null;
@@ -726,27 +746,51 @@ async function finishDigest(svc: ServiceContext, row: Digest, outcome: Outcome):
 
 // ---- e-mail ----
 
+/** `send`, given up on (and aborted) after `ms`. */
+async function sendWithin(mailer: DigestMailer, message: DigestEmail, ms: number): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`The e-mail took longer than ${ms} ms`));
+      controller.abort();
+    }, ms);
+  });
+  try {
+    await Promise.race([mailer.send(message, { signal: controller.signal }), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Sends the week's digests in one e-mail rendered from the screen's content (`renderDigestEmail`)
  * and records the result on each: `sent`, `failed`, or `not_configured` while no provider is
  * wired. Once per week: the rows are claimed first, in one statement (`email_status` null →
- * `pending`), and only when the week has no digest being made and none claimed before, so two
- * runs that overlap send it once and a digest never goes out half made. Returns what was sent.
+ * `pending`, with `email_claimed_at`), and only when the week has no digest being made and none
+ * claimed before, so two runs that overlap send it once and a digest never goes out half made.
+ * A claim older than `DIGEST_EMAIL_CLAIM_TTL_MS` (a run that died mid-send) is claimed again:
+ * after such a crash the e-mail may go twice, never zero times. Returns what was sent.
  */
 export async function deliverDigests(
   svc: ServiceContext,
   mailer: DigestMailer,
   week: string,
   baseUrl: string,
+  options: { now?: Date; sendTimeoutMs?: number } = {},
 ): Promise<DigestView[]> {
+  const now = options.now ?? new Date();
+  const cutoff = new Date(now.getTime() - DIGEST_EMAIL_CLAIM_TTL_MS);
   const other = alias(digests, "other");
+  const deadClaim = (t: typeof digests | typeof other) =>
+    and(eq(t.emailStatus, "pending"), or(isNull(t.emailClaimedAt), lt(t.emailClaimedAt, cutoff)));
   const claimed = await svc.db
     .update(digests)
-    .set({ emailStatus: "pending" })
+    .set({ emailStatus: "pending", emailClaimedAt: now })
     .where(
       and(
         eq(digests.periodStart, week),
-        isNull(digests.emailStatus),
+        or(isNull(digests.emailStatus), deadClaim(digests)),
         ne(digests.status, "running"),
         notExists(
           svc.db
@@ -755,7 +799,10 @@ export async function deliverDigests(
             .where(
               and(
                 eq(other.periodStart, week),
-                or(eq(other.status, "running"), isNotNull(other.emailStatus)),
+                or(
+                  eq(other.status, "running"),
+                  and(isNotNull(other.emailStatus), not(deadClaim(other)!)),
+                ),
               ),
             ),
         ),
@@ -769,17 +816,25 @@ export async function deliverDigests(
   let status: "sent" | "failed" | "not_configured" = "not_configured";
   if (mailer.configured) {
     try {
-      await mailer.send(renderDigestEmail(views, baseUrl));
+      const message = renderDigestEmail(views, baseUrl);
+      await sendWithin(mailer, message, options.sendTimeoutMs ?? DIGEST_SEND_TIMEOUT_MS);
       status = "sent";
     } catch {
       status = "failed";
     }
   }
   await withTransaction(svc, async ({ tx, record }) => {
+    // Only rows still under this claim (a later run may have taken over a dead one).
     await tx
       .update(digests)
       .set({ emailStatus: status, emailedAt: status === "sent" ? new Date() : null })
-      .where(inArray(digests.id, ids));
+      .where(
+        and(
+          inArray(digests.id, ids),
+          eq(digests.emailStatus, "pending"),
+          eq(digests.emailClaimedAt, now),
+        ),
+      );
     await record({
       action: "digest.emailed",
       entityType: "digest",
@@ -873,7 +928,8 @@ export async function runWeeklyDigests(
  * "Gerar agora" (João only): makes the previous week's digest of one project (`project`: id or
  * key) or the general one (`project: null`) again, replacing the row. It doesn't e-mail: the
  * weekly e-mail goes from the schedule, once, with the content the rows have then. Refused
- * (`conflict`) for a project with AI off or archived, and while that digest is being made.
+ * (`conflict`) for a project with AI off or archived, while that digest is being made
+ * (`digest_running`), and once the week's e-mail claimed or sent it (`digest_emailed`).
  */
 export async function generateDigestNow(
   svc: ServiceContext,
@@ -897,7 +953,23 @@ export async function generateDigestNow(
     projectId = project.id;
   }
   const row = await claimDigest(svc.db, { projectId }, week, "replace", now);
-  if (!row) throw conflict("This digest is being generated now", { reason: "digest_running" });
+  if (!row) {
+    const [current] = await svc.db
+      .select({ emailStatus: digests.emailStatus })
+      .from(digests)
+      .where(
+        and(
+          projectId ? eq(digests.projectId, projectId) : isNull(digests.projectId),
+          eq(digests.periodStart, week.start),
+        ),
+      );
+    if (current?.emailStatus === "pending" || current?.emailStatus === "sent") {
+      throw conflict("This week's e-mail already carries this digest", {
+        reason: "digest_emailed",
+      });
+    }
+    throw conflict("This digest is being generated now", { reason: "digest_running" });
+  }
   const done = await generate(svc, runtime, row, week, { now });
   const [view] = await digestViews(svc.db, eq(digests.id, done.id));
   return view;

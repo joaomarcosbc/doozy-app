@@ -248,13 +248,15 @@ PRD RF-44, ideas D1, D2, D7. `src/server/services/digests.ts`; the stored shape 
   e-mail, **once a week**: `deliverDigests` first claims the rows in one statement (`email_status` null →
   `pending`, only while no digest of the week is `running` and none was claimed before), then renders and
   sends only what it claimed and records the result. Two overlapping invocations send one e-mail; a
-  `running` digest is never in it. Later invocations then do nothing. A digest that failed (`error`) is not retried by the schedule
+  `running` digest is never in it. `send` is given up on after 30 s (`failed`). A claim still `pending`
+  10 minutes later (`email_claimed_at`, a run that died mid-send) is claimed again by a later run, so after
+  such a crash the e-mail may go twice, never zero times. Later invocations then do nothing. A digest that failed (`error`) is not retried by the schedule
   (it would spend again); "Gerar agora" makes it again.
 - **On demand**: "Gerar agora" / "Gerar de novo" on `/digests` (the general one and each AI-on project; João's
   session only, `generateDigestNow`), always for the previous week. It **never e-mails**: the weekly e-mail
   is the schedule's and carries whatever content the rows have when it goes (a digest made again before it
-  goes out is sent with the new content). Made again after the e-mail went, a digest keeps its
-  `email_status` and isn't sent again.
+  goes out is sent with the new content). Once the e-mail claimed (`pending`) or sent a digest, "Gerar de
+  novo" is refused (`digest_emailed`, the button says why): what was sent is what's stored.
 - **Cost**: each digest stores its `ai_runs` ids (failed and refused ones too) and their summed cost; the
   screen and the API show it. The cap is checked before each call. When a call is refused for the cap, the
   rest of the batch is marked `blocked_budget` without asking again (no more `ai_runs`), and the screen and

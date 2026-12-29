@@ -28,6 +28,7 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   card_done: "O cartão já está feito; não há o que quebrar.",
   criteria_in_plan: "Os critérios deste cartão vêm do plano do brain; edite-os lá.",
   digest_running: "Este resumo já está sendo gerado. Espere um pouco e recarregue.",
+  digest_emailed: "O e-mail desta semana já levou este resumo: ele fica como foi enviado.",
 };
 
 /**

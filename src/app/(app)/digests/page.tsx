@@ -37,6 +37,12 @@ export default function DigestsPage() {
   );
 }
 
+/** The week's e-mail claimed or carried this digest: it stays as it went (`digest_emailed`). */
+const emailedReason = (v: DigestView) =>
+  v.emailStatus === "pending" || v.emailStatus === "sent"
+    ? "O e-mail desta semana já levou este resumo: ele fica como foi enviado."
+    : null;
+
 async function Digests() {
   // Reads the session first, so the page is dynamic before the database is touched.
   const svc = await userServiceContext();
@@ -74,7 +80,7 @@ async function Digests() {
                     <GenerateDigestButton
                       project={null}
                       label="Gerar de novo"
-                      disabledReason={reason}
+                      disabledReason={reason ?? emailedReason(general)}
                     />
                   ) : null
                 }
@@ -93,7 +99,7 @@ async function Digests() {
                     <GenerateDigestButton
                       project={v.project!.key}
                       label="Gerar de novo"
-                      disabledReason={reason}
+                      disabledReason={reason ?? emailedReason(v)}
                     />
                   ) : null
                 }
