@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { and, asc, count, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, like, max, ne, sql, type SQL } from "drizzle-orm";
 
 import type { SuggestionKind, SuggestionOrigin } from "@/lib/domain";
 import {
@@ -13,7 +13,8 @@ import {
   type SuggestionAction,
 } from "@/lib/schemas/suggestion";
 import { SYSTEM_ACTOR } from "@/server/auth/actor";
-import { projects, suggestions, tasks } from "@/server/db/schema";
+import type { DbOrTx } from "@/server/db/client";
+import { activity, projects, suggestions, tasks } from "@/server/db/schema";
 
 import { requireUserActor } from "./access";
 import { addComment } from "./comments";
@@ -95,7 +96,12 @@ export function suggestionFingerprint(
 
 // ---- create ----
 
-export type CreatedSuggestions = { created: Suggestion[]; skipped: number };
+export type CreatedSuggestions = {
+  created: Suggestion[];
+  skipped: number;
+  /** The rows the skipped ones repeat: pending (still to decide) or dismissed. */
+  repeats: Suggestion[];
+};
 
 /**
  * Saves new suggestions, all or nothing. Each is validated (kind, action, refs: a card must exist,
@@ -110,6 +116,7 @@ export async function createSuggestions(
   const parsed = inputs.map((input) => parseInput(newSuggestionInput, input));
   return withTransaction(svc, async ({ tx, record }) => {
     const created: Suggestion[] = [];
+    const repeats: Suggestion[] = [];
     let skipped = 0;
     for (const s of parsed) {
       let projectId: string | null = null;
@@ -148,8 +155,21 @@ export async function createSuggestions(
           where: sql`${suggestions.state} IN ('pending', 'dismissed')`,
         })
         .returning();
-      if (row) created.push(row);
-      else skipped++;
+      if (row) {
+        created.push(row);
+        continue;
+      }
+      skipped++;
+      const [existing] = await tx
+        .select()
+        .from(suggestions)
+        .where(
+          and(
+            eq(suggestions.fingerprint, fingerprint),
+            inArray(suggestions.state, ["pending", "dismissed"]),
+          ),
+        );
+      if (existing) repeats.push(existing);
     }
     // One history entry per project and origin, not one per suggestion.
     const groups = new Map<string, Suggestion[]>();
@@ -165,7 +185,7 @@ export async function createSuggestions(
         diff: { count: group.length, origin: group[0].origin },
       });
     }
-    return { created, skipped };
+    return { created, skipped, repeats };
   });
 }
 
@@ -258,6 +278,7 @@ async function withTargets(svc: ServiceContext, rows: Suggestion[]): Promise<Sug
         .leftJoin(projects, eq(projects.id, tasks.projectId))
         .where(inArray(tasks.id, taskIds))
     : [];
+  const checklistAt = await checklistChangedAt(svc.db, taskIds);
   const projectOf = new Map(projectRows.map((p) => [p.id, p]));
   const taskOf = new Map(
     taskRows.map(({ task, key }) => [
@@ -277,10 +298,36 @@ async function withTargets(svc: ServiceContext, rows: Suggestion[]): Promise<Sug
       ...r,
       project: r.projectId ? (projectOf.get(r.projectId) ?? null) : null,
       task,
-      stale: r.state === "pending" && task !== null && task.version !== r.taskVersion,
+      stale:
+        r.state === "pending" &&
+        task !== null &&
+        (task.version !== r.taskVersion || checklistChangedSince(r, checklistAt)),
     };
   });
 }
+
+/** Kinds whose action depends on the card's checklist (criteria, parts with criteria). */
+const CHECKLIST_KINDS: ReadonlySet<SuggestionKind> = new Set(["add_criteria", "split_task"]);
+
+/**
+ * When each card's checklist last changed, from its history (`checklist.*`): checklist writes
+ * don't bump the card's `version`, and a criteria suggestion made before one is stale.
+ */
+async function checklistChangedAt(db: DbOrTx, taskIds: string[]): Promise<Map<string, Date>> {
+  if (taskIds.length === 0) return new Map();
+  const rows = await db
+    .select({ taskId: activity.taskId, at: max(activity.createdAt) })
+    .from(activity)
+    .where(and(inArray(activity.taskId, taskIds), like(activity.action, "checklist.%")))
+    .groupBy(activity.taskId);
+  return new Map(rows.flatMap((r) => (r.taskId && r.at ? [[r.taskId, r.at] as const] : [])));
+}
+
+const checklistChangedSince = (s: Suggestion, at: Map<string, Date>) => {
+  if (!s.taskId || !CHECKLIST_KINDS.has(s.kind)) return false;
+  const last = at.get(s.taskId);
+  return !!last && last.getTime() > s.createdAt.getTime();
+};
 
 // ---- resolve ----
 
@@ -337,13 +384,23 @@ export async function acceptSuggestion(
     let task: Task | undefined;
     if (s.taskId) {
       task = await lockTask(tx, s.taskId);
-      if (task.version !== s.taskVersion && options.taskVersion !== task.version) {
+      const changed =
+        task.version !== s.taskVersion ||
+        checklistChangedSince(s, await checklistChangedAt(tx, [task.id]));
+      if (changed && options.taskVersion !== task.version) {
         throw conflict("The card changed since the suggestion was made", {
           reason: "suggestion_stale",
           task_version: task.version,
           suggestion_task_version: s.taskVersion,
         });
       }
+    }
+
+    if (task && (s.kind === "split_task" || s.kind === "add_criteria") && task.archivedAt) {
+      throw conflict("The card is archived", { reason: "card_archived" });
+    }
+    if (task && s.kind === "split_task" && task.status === "done") {
+      throw conflict("The card is done: there is nothing left to split", { reason: "card_done" });
     }
 
     // The change is the system's, citing the suggestion; the decision below is João's.
@@ -360,6 +417,25 @@ export async function acceptSuggestion(
       })
       .where(eq(suggestions.id, s.id))
       .returning();
+    // Another pending split (or criteria) of this card would apply the same work twice.
+    if (task && CHECKLIST_KINDS.has(s.kind)) {
+      const siblings = await tx
+        .select({ id: suggestions.id })
+        .from(suggestions)
+        .where(
+          and(
+            eq(suggestions.taskId, task.id),
+            eq(suggestions.kind, s.kind),
+            eq(suggestions.state, "pending"),
+            ne(suggestions.id, s.id),
+          ),
+        );
+      await obsoleteSuggestions(
+        inTx,
+        siblings.map((r) => r.id),
+        "superseded",
+      );
+    }
     await record({
       action: "suggestion.accepted",
       entityType: "suggestion",
@@ -442,6 +518,49 @@ async function apply(
     case "note":
       return [];
   }
+}
+
+/** Why Doozy (not João) closed a pending suggestion. */
+export type ObsoleteReason = "superseded" | "no_longer_applies";
+
+/**
+ * Closes pending suggestions that no longer apply (T3.5): the card they name isn't a candidate any
+ * more, the card changed and a new run replaced them, or a sibling was accepted. They are
+ * `dismissed` by the `system` actor with `result.obsolete`, so the screens say "Obsoleta", and
+ * their fingerprint is freed (rewritten to the row's own): unlike João's dismissal, it doesn't keep
+ * the same proposal from coming back. Rows no longer pending are left alone.
+ */
+export async function obsoleteSuggestions(
+  svc: ServiceContext,
+  ids: string[],
+  reason: ObsoleteReason,
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const system: ServiceContext = { db: svc.db, actor: SYSTEM_ACTOR };
+  return withTransaction(system, async ({ tx, record }) => {
+    const rows = await tx
+      .update(suggestions)
+      .set({
+        state: "dismissed",
+        fingerprint: sql`'obsolete:' || ${suggestions.id}::text`,
+        result: { obsolete: true, reason },
+        resolvedAt: new Date(),
+      })
+      .where(and(inArray(suggestions.id, ids), eq(suggestions.state, "pending")))
+      .returning();
+    for (const r of rows) {
+      await record({
+        action: "suggestion.obsoleted",
+        entityType: "suggestion",
+        entityId: r.id,
+        projectId: r.projectId,
+        taskId: r.taskId,
+        suggestionId: r.id,
+        diff: { kind: r.kind, origin: r.origin, reason },
+      });
+    }
+    return rows.length;
+  });
 }
 
 /** Dismisses a suggestion: it stays, with its fingerprint, so the same one isn't made again. */

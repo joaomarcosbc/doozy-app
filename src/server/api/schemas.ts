@@ -514,13 +514,16 @@ export const aiActionResponse = z
   .object({
     suggestions: z.array(suggestionResponse).meta({
       description:
-        "The pending suggestions the action left (usually one). Empty when the model only repeated a dismissed suggestion (`skipped`).",
+        "The pending suggestions the action left (usually one): new, or an earlier pending one the same. Empty when the model only repeated a dismissed suggestion (`skipped`).",
     }),
     reused: z.boolean().meta({
       description:
         "true: a pending suggestion from an earlier run still applies; it is returned and the model wasn't called",
     }),
-    skipped: z.int().meta({ description: "Proposals not saved: the same as a dismissed one" }),
+    created: z.int().meta({ description: "How many of `suggestions` this call created" }),
+    skipped: z.int().meta({
+      description: "Proposals not saved because João already dismissed the same one",
+    }),
     run: z
       .object({
         id,

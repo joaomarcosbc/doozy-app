@@ -308,6 +308,13 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       const kind = SUGGESTION_KIND_LABELS[d.kind as SuggestionKind] ?? "sugestão";
       return { summary: `descartou a sugestão (${kind.toLowerCase()})`, changes: [] };
     }
+    case "suggestion.obsoleted": {
+      const kind = SUGGESTION_KIND_LABELS[d.kind as SuggestionKind] ?? "sugestão";
+      return {
+        summary: `fechou a sugestão (${kind.toLowerCase()}), que não valia mais`,
+        changes: [],
+      };
+    }
     case "token.created":
       return { summary: `criou o token ${str(d.name)}`, changes: [] };
     case "token.revoked":

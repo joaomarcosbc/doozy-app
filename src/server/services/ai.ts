@@ -265,7 +265,7 @@ export async function runAiSuggestions(
   }
   const saved = accepted.length
     ? await createSuggestions(svc, accepted, { aiRunId: run.id })
-    : { created: [], skipped: 0 };
+    : { created: [], skipped: 0, repeats: [] };
   return { ...saved, run, rejected };
 }
 

@@ -578,13 +578,15 @@ function aiTools(): Tool[] {
     );
     const head = r.reused
       ? "An earlier pending suggestion still applies (the AI wasn't called again):"
-      : r.suggestions.length
+      : r.created > 0
         ? `Suggested (pending: João accepts or dismisses it in the app; cost US$ ${r.run?.cost_usd.toFixed(4) ?? "0"}):`
-        : "Nothing new: the AI repeated a suggestion João already dismissed.";
+        : r.suggestions.length
+          ? "The AI proposed the same as a suggestion already pending:"
+          : "Nothing new: the AI repeated a suggestion João already dismissed.";
     return [head, ...lines].join("\n");
   };
   const NOTE =
-    " Creates a pending suggestion only: nothing changes until João accepts it in the app. Uses the month's AI budget, so call it when the answer matters, not in a loop. Fails with conflict when the project's AI analysis is off (details.reason ai_not_enabled), the project is archived, or the monthly cap is reached (ai_budget_reached). A still-valid pending suggestion from an earlier call is returned instead, at no cost.";
+    " Creates a pending suggestion only: nothing changes until João accepts it in the app. Uses the month's AI budget, so call it when the answer matters, not in a loop. Fails with conflict when the project's AI analysis is off (details.reason ai_not_enabled), the project is archived (ai_project_archived), or the monthly cap is reached (ai_budget_reached). A still-valid pending suggestion from an earlier call is returned instead, at no cost.";
   return [
     tool({
       name: "suggest_next_task",

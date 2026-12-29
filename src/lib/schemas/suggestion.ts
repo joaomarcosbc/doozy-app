@@ -100,7 +100,9 @@ export const newSuggestionInput = z
     if (TASK_KINDS.has(s.kind) && !s.task) {
       ctx.addIssue({ code: "custom", path: ["task"], message: "Diga de que cartão é" });
     }
-    if (!TASK_KINDS.has(s.kind) && s.task) {
+    // A note may name the card it is about (T3.5: "Próxima tarefa" on a card already in todo); it
+    // still applies nothing.
+    if (!TASK_KINDS.has(s.kind) && s.kind !== "note" && s.task) {
       ctx.addIssue({ code: "custom", path: ["task"], message: "Este tipo não é sobre um cartão" });
     }
     const parsed = SUGGESTION_ACTIONS[s.kind].safeParse(s.action);

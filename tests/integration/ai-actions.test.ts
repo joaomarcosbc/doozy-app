@@ -18,8 +18,19 @@ import {
 import { DomainError } from "@/server/services/errors";
 import { importPlan } from "@/server/services/plan-import";
 import { archiveProject, createProject, setProjectAiEnabled } from "@/server/services/projects";
-import { acceptSuggestion, dismissSuggestion } from "@/server/services/suggestions";
-import { addChecklistItem, createTask, getTask, updateTask } from "@/server/services/tasks";
+import { addDependency } from "@/server/services/dependencies";
+import {
+  acceptSuggestion,
+  createSuggestions,
+  dismissSuggestion,
+} from "@/server/services/suggestions";
+import {
+  addChecklistItem,
+  archiveTask,
+  createTask,
+  getTask,
+  updateTask,
+} from "@/server/services/tasks";
 import { createAgentToken } from "@/server/services/tokens";
 
 import { apiClient } from "../helpers/api";
@@ -211,7 +222,7 @@ describe("Próxima tarefa (RF-46)", () => {
     expect((await getTask(svc(), phase1)).status).toBe("todo");
   });
 
-  it("a pick already in todo is a note naming it", async () => {
+  it("a pick already in todo is a note about it", async () => {
     const g = await gardenProject();
     const first = await g.ref("T0.1");
     await updateTask(svc(), first, { status: "todo" });
@@ -219,7 +230,7 @@ describe("Próxima tarefa (RF-46)", () => {
     const result = await suggestNextTask(svc(), runtime(fake), g.key);
     expect(result.suggestions[0]).toMatchObject({
       kind: "note",
-      task: null,
+      task: { ref: first },
       project: { key: g.key },
       action: { text: `Próxima tarefa: ${first} — T0.1 — Preparar o canteiro` },
     });
@@ -418,6 +429,192 @@ describe("Escrever critérios (RF-47)", () => {
     }
     expect((await runsOf(g.project.id)).map((r) => r.status)).toEqual(["error", "error"]);
     expect(await suggestionsOf(g.project.id)).toHaveLength(0);
+  });
+});
+
+describe("what goes, and what no longer applies", () => {
+  it("a dependency in a project with AI off goes only as a count, never its key", async () => {
+    const g = await gardenProject();
+    const client = await createProject(svc(), { key: "IASIG", name: "Cliente sigiloso" });
+    const theirs = await createTask(svc(), { project: client.id, title: "Contrato CLIENTEX" });
+    await updateTask(svc(), theirs.id, { status: "done" });
+    const ours = await createTask(svc(), { project: g.project.id, title: "Depende de fora" });
+    await addDependency(svc(), ours.id, { dependsOn: theirs.id });
+    // And one in the same project, which may go by name.
+    await updateTask(svc(), g.manual.id, { status: "done" });
+    await addDependency(svc(), ours.id, { dependsOn: g.manual.id });
+
+    const fake = fakeAiClient({ task_ref: `${g.key}-${ours.number}`, rationale: "r" });
+    await suggestNextTask(svc(), runtime(fake), g.key);
+    const sent = JSON.stringify(fake.requests[0]);
+    for (const leak of ["IASIG", "CLIENTEX", "sigiloso"]) expect(sent).not.toContain(leak);
+    const question = questionOf(fake.requests[0]);
+    expect(question).toContain(`dependências feitas: ${g.manualRef}; 1 dependência externa feita`);
+  });
+
+  it("a reused next-task suggestion must still name a candidate in the same state", async () => {
+    const g = await gardenProject();
+    const first = await g.ref("T0.1");
+    await updateTask(svc(), first, { status: "todo" });
+    let pick = first;
+    const fake = fakeAiClient(() => ({ task_ref: pick, rationale: "r" }));
+    const note = (await suggestNextTask(svc(), runtime(fake), g.key)).suggestions[0];
+    expect(note.kind).toBe("note");
+
+    // The card it names is done: the note is closed as obsolete and the model asked again.
+    await updateTask(svc(), first, { status: "done" });
+    pick = await g.ref("T1.1");
+    const next = await suggestNextTask(svc(), runtime(fake), g.key);
+    expect(fake.requests).toHaveLength(2);
+    expect(next).toMatchObject({ reused: false, created: 1 });
+    const [old] = await testDb.db.select().from(suggestions).where(eq(suggestions.id, note.id));
+    expect(old).toMatchObject({ state: "dismissed", result: { obsolete: true } });
+    expect(old.fingerprint).toBe(`obsolete:${note.id}`);
+
+    // A pending move whose card was moved by hand is obsolete too, and doesn't block the same
+    // proposal later.
+    const move = next.suggestions[0];
+    expect(move).toMatchObject({ kind: "move_task", task: { ref: pick } });
+    await updateTask(svc(), pick, { priority: "high" });
+    const again = await suggestNextTask(svc(), runtime(fake), g.key);
+    expect(fake.requests).toHaveLength(3);
+    expect(again).toMatchObject({ reused: false, created: 1, skipped: 0 });
+    expect(again.suggestions[0].action).toEqual(move.action);
+    expect(again.suggestions[0].id).not.toBe(move.id);
+  });
+
+  it("with no ready card, earlier next-task suggestions are closed", async () => {
+    const project = await createProject(svc(), { key: "IAFIM", name: "Fim" });
+    await setProjectAiEnabled(svc(), project.id, true);
+    const card = await createTask(svc(), { project: project.id, title: "Único" });
+    const fake = fakeAiClient({ task_ref: "IAFIM-1", rationale: "r" });
+    const made = (await suggestNextTask(svc(), runtime(fake), "IAFIM")).suggestions[0];
+    await updateTask(svc(), card.id, { status: "review" });
+    await domainError(suggestNextTask(svc(), runtime(fake), "IAFIM"));
+    const [old] = await testDb.db.select().from(suggestions).where(eq(suggestions.id, made.id));
+    expect(old.result).toMatchObject({ obsolete: true });
+  });
+
+  it("a stale split is replaced by the new run, even by the same proposal", async () => {
+    const g = await gardenProject();
+    const parts = {
+      rationale: "r",
+      tasks: [
+        { title: "A", prompt: "a", criteria: ["a"] },
+        { title: "B", prompt: "b", criteria: ["b"] },
+      ],
+    };
+    const fake = fakeAiClient(parts);
+    const first = (await suggestSplit(svc(), runtime(fake), g.manualRef)).suggestions[0];
+    await updateTask(svc(), g.manualRef, { priority: "high" });
+    const second = await suggestSplit(svc(), runtime(fake), g.manualRef);
+    expect(second).toMatchObject({ reused: false, created: 1, skipped: 0 });
+    const [old] = await testDb.db.select().from(suggestions).where(eq(suggestions.id, first.id));
+    expect(old.result).toMatchObject({ obsolete: true });
+  });
+
+  it("a checklist edit makes criteria and split suggestions stale", async () => {
+    const g = await gardenProject();
+    const fake = fakeAiClient({ rationale: "r", criteria: ["Cerca de pé"] });
+    const s = (await suggestCriteria(svc(), runtime(fake), g.manualRef)).suggestions[0];
+    await addChecklistItem(svc(), g.manual.id, { text: "Cerca de pé" });
+
+    // Not reused: the model is asked again for the card as it is now.
+    await suggestCriteria(svc(), runtime(fake), g.manualRef);
+    expect(fake.requests).toHaveLength(2);
+    expect(questionOf(fake.requests[1])).toContain("Cerca de pé");
+
+    // Accepting a stale one asks first.
+    const pending = await createSuggestions(svc(), [
+      {
+        kind: "add_criteria",
+        origin: "review",
+        task: g.manual.id,
+        rationale: "r",
+        action: { criteria: ["Portão fechado"] },
+      },
+    ]);
+    await addChecklistItem(svc(), g.manual.id, { text: "Outro item" });
+    const error = await domainError(acceptSuggestion(svc(), pending.created[0].id));
+    expect(error.details).toMatchObject({ reason: "suggestion_stale" });
+    // The first run's suggestion was replaced by the second.
+    const [old] = await testDb.db.select().from(suggestions).where(eq(suggestions.id, s.id));
+    expect(old.result).toMatchObject({ obsolete: true });
+  });
+
+  it("two pending splits of one card can't both be accepted", async () => {
+    const g = await gardenProject();
+    const split = (title: string) => ({
+      kind: "split_task" as const,
+      origin: "review" as const,
+      task: g.manual.id,
+      rationale: "r",
+      action: { tasks: [{ title: `${title} 1` }, { title: `${title} 2` }] },
+    });
+    const { created } = await createSuggestions(svc(), [split("A"), split("B")]);
+    await acceptSuggestion(svc(), created[0].id);
+    const error = await domainError(acceptSuggestion(svc(), created[1].id));
+    expect(error.details).toMatchObject({ reason: "suggestion_resolved" });
+    const [other] = await testDb.db
+      .select()
+      .from(suggestions)
+      .where(eq(suggestions.id, created[1].id));
+    expect(other.result).toMatchObject({ obsolete: true });
+  });
+
+  it("accepting a split of a card archived or done since is refused", async () => {
+    const g = await gardenProject();
+    const parts = { tasks: [{ title: "A" }, { title: "B" }] };
+    const make = async (taskId: string) =>
+      (
+        await createSuggestions(svc(), [
+          { kind: "split_task", origin: "review", task: taskId, rationale: "r", action: parts },
+        ])
+      ).created[0];
+    const done = await make(g.manual.id);
+    await updateTask(svc(), g.manual.id, { status: "done" });
+    const v = (await getTask(svc(), g.manual.id)).version;
+    expect(
+      (await domainError(acceptSuggestion(svc(), done.id, { taskVersion: v }))).details,
+    ).toMatchObject({ reason: "card_done" });
+
+    const other = await createTask(svc(), { project: g.project.id, title: "Outro" });
+    const archived = await make(other.id);
+    await archiveTask(svc(), other.id);
+    const v2 = (await getTask(svc(), other.id)).version;
+    expect(
+      (await domainError(acceptSuggestion(svc(), archived.id, { taskVersion: v2 }))).details,
+    ).toMatchObject({ reason: "card_archived" });
+  });
+
+  it("the three actions share the cached prefix: system, effort and the context block", async () => {
+    const g = await gardenProject();
+    const fake = fakeAiClient((request: AiRequest) => {
+      const q = questionOf(request);
+      if (q.includes("<candidates")) return { task_ref: `${g.key}-1`, rationale: "r" };
+      if (q.includes("Quebre")) {
+        return {
+          rationale: "r",
+          tasks: [
+            { title: "A", prompt: "a", criteria: ["a"] },
+            { title: "B", prompt: "b", criteria: ["b"] },
+          ],
+        };
+      }
+      return { rationale: "r", criteria: ["c"] };
+    });
+    await suggestNextTask(svc(), runtime(fake), g.key);
+    await suggestSplit(svc(), runtime(fake), g.manualRef);
+    await suggestCriteria(svc(), runtime(fake), g.manualRef);
+    const [a, b, c] = fake.requests;
+    const prefix = (r: AiRequest) => ({
+      system: r.system,
+      effort: r.output_config?.effort,
+      context: (r.messages[0].content as Array<{ text: string; cache_control?: unknown }>)[0],
+    });
+    expect(prefix(b)).toEqual(prefix(a));
+    expect(prefix(c)).toEqual(prefix(a));
+    expect(prefix(a).context.cache_control).toEqual({ type: "ephemeral" });
   });
 });
 

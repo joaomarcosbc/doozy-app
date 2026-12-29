@@ -82,7 +82,12 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
             {s.task.ref}
           </Link>
         ) : null}
-        {!pending ? <Badge variant="outline">{SUGGESTION_STATE_LABELS[s.state]}</Badge> : null}
+        {!pending ? (
+          <Badge variant="outline">
+            {/* Closed by Doozy, not João (T3.5): it no longer applied. */}
+            {s.result?.obsolete ? "Obsoleta" : SUGGESTION_STATE_LABELS[s.state]}
+          </Badge>
+        ) : null}
         <time
           dateTime={new Date(s.createdAt).toISOString()}
           className="text-xs text-muted-foreground"

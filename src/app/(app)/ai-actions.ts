@@ -43,6 +43,14 @@ function stateOf(result: AiActionResult, key: string): AiActionState {
         "Já existe uma sugestão pendente para isso. Aceite ou descarte antes de pedir outra.",
     };
   }
+  if (result.created === 0 && items.length > 0) {
+    return {
+      ok: true,
+      href,
+      items,
+      message: "A IA propôs o mesmo que uma sugestão ainda pendente. Aceite ou descarte essa.",
+    };
+  }
   if (items.length === 0) {
     return {
       ok: true,

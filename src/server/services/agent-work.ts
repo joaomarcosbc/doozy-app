@@ -244,8 +244,17 @@ export type ReadyTask = {
   task: Task;
   /** The epic's plan ref (`FASE 2`), if any. */
   phase: string | null;
-  /** The cards it depends on, all done (or archived). */
-  dependencies: string[];
+  /**
+   * The cards it depends on, all done (archived ones left out), with their project: a card may
+   * depend on another project's card, which the AI may not be allowed to see.
+   */
+  dependencies: Array<{
+    /** Plan ref, else `KEY-N`. */
+    name: string;
+    projectId: string | null;
+    /** Its project allows AI analysis and isn't archived. */
+    projectAiOpen: boolean;
+  }>;
 };
 
 /**
@@ -266,7 +275,11 @@ export async function readyTasks(
       phase,
       dependencies: deps
         .filter((d) => d.taskId === task.id && !d.archivedAt)
-        .map((d) => d.planRef ?? formatTaskRef(d, d.key)),
+        .map((d) => ({
+          name: d.planRef ?? formatTaskRef(d, d.key),
+          projectId: d.projectId,
+          projectAiOpen: d.projectAiEnabled === true && d.projectArchivedAt === null,
+        })),
     }));
   return { project: { id: project.id, key: project.key }, ready };
 }
@@ -314,6 +327,9 @@ async function evaluateOpenCards(svc: ServiceContext, projectRef: string) {
             planDone: tasks.planDone,
             archivedAt: tasks.archivedAt,
             key: projects.key,
+            projectId: tasks.projectId,
+            projectAiEnabled: projects.aiEnabled,
+            projectArchivedAt: projects.archivedAt,
           })
           .from(taskDependencies)
           .innerJoin(tasks, eq(tasks.id, taskDependencies.dependsOnTaskId))

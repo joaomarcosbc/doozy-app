@@ -367,22 +367,25 @@ Rules:
   João confirmed at, and it must still be current. A deleted card sets `task_id` null. Screens: `/me`,
   `/projects/[key]/suggestions`, usage at `/settings/ai`. `GET /api/v1/suggestions` and MCP
   `list_suggestions` list them.
-- AI actions (T3.5, `src/server/services/ai-actions.ts`), each on `runAi`, each ending in pending
-  suggestions only: `suggestNextTask` (`readyTasks` in `agent-work.ts`, `next_task`'s first 5 ready cards;
-  the output schema is `z.enum` of their refs, so another card is invalid output; `move_task` to `todo` from
-  the backlog, else a `note`), `suggestSplit` (`split_task`, 2–6 parts; accepting also comments on the card)
-  and `suggestCriteria` (`add_criteria`, 1–10; refused with `criteria_in_plan` on a plan card that has
-  criteria). Purposes `next_task` and `split` (criteria too: no new enum value). They send the project's
-  context plus the cards asked about (`<candidates>`: ref, title, status, priority, due; `<card>`: the plan's
-  prompt, criteria, pendencies, the checklist and, for a manual card, its description). A non-stale pending
-  suggestion of the same action is returned instead (`reused`, no call). Eligibility rules and PT-BR reasons
-  for the disabled buttons: `src/lib/ai-actions.ts`; `aiActionsBlock` / `cardAiActionsBlock` read the DB only.
-  Entry points: Server Actions `src/app/(app)/ai-actions.ts` (João), `POST /projects/{key}/suggestions/next-task`,
-  `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP `suggest_next_task`, `suggest_split`,
-  `suggest_criteria` (write scope). Endpoints get the AI as `ctx.ai()` (`ApiDeps.ai`; absent = off);
+- AI actions (T3.5, `src/server/services/ai-actions.ts`, `docs/ai.md`), each on `runAi`, each ending in
+  pending suggestions only: `suggestNextTask` (`readyTasks` in `agent-work.ts`, `next_task`'s first 5 ready
+  cards; the output schema is `z.enum` of their refs; `move_task` to `todo` from the backlog, else a `note`
+  carrying the card as its target), `suggestSplit` (`split_task`, 2–6 parts; accepting also comments on the
+  card) and `suggestCriteria` (`add_criteria`, 1–10; `criteria_in_plan` on a plan card with criteria).
+  Purposes `next_task` and `split` (criteria too: no new enum value). They send the project's context plus
+  the cards asked about; a dependency in a project with AI off or archived goes only as a count.
+- A pending suggestion that still applies is reused (no call); one that doesn't (card changed, checklist
+  included, or no longer a candidate) is closed by `obsoleteSuggestions`: `dismissed` by `system`, with
+  `result.obsolete` and its fingerprint rewritten, so it doesn't block the same proposal. Staleness of
+  `add_criteria`/`split_task` also counts `checklist.*` history (checklist writes don't bump `version`).
+  Accepting one closes the other pending ones of its kind on the card.
+- Rules and PT-BR reasons for the disabled buttons: `src/lib/ai-actions.ts`; `aiActionsBlock` /
+  `cardAiActionsBlock` read the DB only. Entry points: Server Actions `src/app/(app)/ai-actions.ts` (João),
+  `POST /projects/{key}/suggestions/next-task`, `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP
+  `suggest_*` (write scope). Endpoints get the AI as `ctx.ai()` (`ApiDeps.ai`; absent = off);
   `apiClient(db, { ai })` and `mcpClient(db, token, { ai })` take a fake.
-- The request caches up to the end of `<context>` (`cache_control` on that block); put what varies in the
-  prompt, after it.
+- Caching: `cache_control` on the `<context>` block. The three actions share `AI_ACTIONS_SYSTEM` and one
+  effort; anything that varies goes in the prompt, after the context.
 
 ## PWA
 

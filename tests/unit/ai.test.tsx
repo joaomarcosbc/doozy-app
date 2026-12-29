@@ -143,7 +143,7 @@ describe("suggestion schemas", () => {
     );
   });
 
-  it("card kinds need a card; others can't have one", () => {
+  it("card kinds need a card; others can't have one (a note may name one)", () => {
     const base = { origin: "digest", rationale: "r" } as const;
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "move_task", action: { status: "done" } })
@@ -152,6 +152,14 @@ describe("suggestion schemas", () => {
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "note", task: "ABC-1", action: { text: "x" } })
         .success,
+    ).toBe(true);
+    expect(
+      newSuggestionInput.safeParse({
+        ...base,
+        kind: "create_task",
+        task: "ABC-1",
+        action: { title: "x" },
+      }).success,
     ).toBe(false);
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "update_task", task: "ABC-1", action: {} })
