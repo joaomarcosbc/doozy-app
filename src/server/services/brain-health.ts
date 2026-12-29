@@ -91,6 +91,9 @@ export async function listHealthProjects(svc: ServiceContext): Promise<Project[]
 // ---- snapshot ----
 
 /** Everything the rules read, from the database only. */
+/** `merged_pr_without_task` looks at PRs merged this recently. */
+const MERGED_PR_WINDOW = "7 days";
+
 export async function buildHealthSnapshot(db: DbOrTx, project: Project): Promise<HealthSnapshot> {
   const [lastImport] = await db
     .select({ warnings: planImports.warnings })
@@ -151,7 +154,15 @@ export async function buildHealthSnapshot(db: DbOrTx, project: Project): Promise
         cites: sql<boolean>`exists (select 1 from ${taskLinks} l where l.kind = 'pr' and lower(l.repo) = ${repo} and l.ref = ${repoPullRequests}.number::text)`,
       })
       .from(repoPullRequests)
-      .where(and(eq(repoPullRequests.repo, repo), eq(repoPullRequests.state, "merged")))
+      .where(
+        and(
+          eq(repoPullRequests.repo, repo),
+          eq(repoPullRequests.state, "merged"),
+          // The rule's window (RF-43): merged in the last 7 days. The table keeps closed PRs a bit
+          // longer (10 days, for the weekly digest), so the window is set here, not by retention.
+          sql`coalesce(${repoPullRequests.closedAt}, ${repoPullRequests.updatedAt}) >= now() - ${MERGED_PR_WINDOW}::interval`,
+        ),
+      )
       .orderBy(desc(repoPullRequests.number));
     // Known once synced, or once a webhook brought something.
     if (sync?.syncedAt || commitRows.length > 0 || pullRows.length > 0) {

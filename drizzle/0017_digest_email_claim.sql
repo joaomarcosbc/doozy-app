@@ -1,0 +1,1 @@
+ALTER TABLE "digests" ADD COLUMN "email_claimed_at" timestamp with time zone;

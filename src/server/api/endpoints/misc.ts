@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { SUGGESTION_STATES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
 import { listQuestions, QUESTION_FILTER_STATES } from "@/server/services/brain-content";
+import { listDigests } from "@/server/services/digests";
 import { listAllLabels } from "@/server/services/labels";
 import { searchTasks } from "@/server/services/search";
 import { listSuggestions } from "@/server/services/suggestions";
@@ -56,6 +57,22 @@ export const suggestionsQuery = z
       .optional()
       .meta({ description: "Default `pending`; `resolved` = accepted, edited or dismissed" }),
     limit: z.coerce.number().int().min(1).max(200).default(100),
+  })
+  .strict();
+
+export const digestsQuery = z
+  .object({
+    project: z.string().min(1).max(80).optional().meta({
+      description: "A project key, or `general` for the general digest; without it, every digest",
+    }),
+    week: z.iso.date().optional().meta({ description: "A Monday (`YYYY-MM-DD`): only that week" }),
+    weeks: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(52)
+      .default(8)
+      .meta({ description: "How many of the newest weeks (default 8)" }),
   })
   .strict();
 
@@ -138,6 +155,23 @@ export const miscEndpoints = [
           limit: query.limit,
         })
       ).map(out.suggestion),
+    }),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/digests",
+    operationId: "listDigests",
+    tag: "Digests",
+    summary: "Weekly digests",
+    description:
+      "The weekly digests (RF-44), newest week first, the general one first in each week: what was done, what is blocked, next steps, risks and the suggestions they made, plus the projects stalled for more than 14 days (from data, no AI). Made every Monday for the previous week (Monday to Sunday, America/Sao_Paulo) for each project with AI analysis on, and one general. Read-only: generating one again is João's, in the app.",
+    scope: "read",
+    query: digestsQuery,
+    response: S.listOf(S.digestResponse),
+    run: async ({ svc, query, out }) => ({
+      data: (
+        await listDigests(svc, { project: query.project, week: query.week, weeks: query.weeks })
+      ).map(out.digest),
     }),
   }),
   endpoint({

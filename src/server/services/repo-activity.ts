@@ -44,8 +44,8 @@ import { forgetOrphanRepos } from "./repo-retention";
 
 /** Commits are kept this long; the panel shows the last `SHOWN_DAYS`. */
 const COMMIT_RETENTION = "30 days";
-/** Closed and merged PRs are kept this long after closing. */
-const CLOSED_PR_RETENTION = "7 days";
+/** Closed and merged PRs are kept this long after closing: past a full week, so Monday's digest (T3.3) still sees a PR merged early on the Monday before. */
+const CLOSED_PR_RETENTION = "10 days";
 export const SHOWN_DAYS = 7;
 /** The short cache: a sync less than this after the last attempt is skipped. */
 export const SYNC_INTERVAL_MS = 5 * 60_000;
@@ -197,7 +197,7 @@ async function saveDeployment(tx: Tx, repo: string, d: RepoDeploymentSnapshot) {
 }
 
 /**
- * Retention: commits older than 30 days, PRs closed more than 7 days ago, and everything of a repo
+ * Retention: commits older than 30 days, PRs closed more than 10 days ago, and everything of a repo
  * that is no longer any project's app repo.
  */
 async function prune(tx: Tx, repo: string) {

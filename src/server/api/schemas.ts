@@ -5,6 +5,8 @@ import {
   AI_RUN_STATUSES,
   BRAIN_SOURCES,
   PR_REVIEW_STATUSES,
+  DIGEST_EMAIL_STATUSES,
+  DIGEST_STATUSES,
   QUESTION_STATES,
   REVIEW_VERDICTS,
   SUGGESTION_KINDS,
@@ -594,3 +596,67 @@ export const aiActionResponse = z
   })
   .strict()
   .meta({ id: "AiActionResult" });
+
+const digestLink = z.object({ ref: z.string(), url: z.url(), title: z.string() }).strict();
+const digestItem = z
+  .object({
+    text: z.string(),
+    cards: z.array(digestLink),
+    pull_requests: z.array(digestLink),
+  })
+  .strict();
+
+export const digestResponse = z
+  .object({
+    id,
+    project: z
+      .object({ key: z.string(), name: z.string() })
+      .strict()
+      .nullable()
+      .meta({ description: "null for the general digest" }),
+    week_start: z.iso.date().meta({ description: "Monday of the week (America/Sao_Paulo)" }),
+    status: z.enum(DIGEST_STATUSES),
+    error: z.string().nullable(),
+    url: z.url(),
+    content: z
+      .object({
+        summary: z.string(),
+        done: z.array(digestItem),
+        blocked: z.array(digestItem),
+        next_steps: z.array(digestItem),
+        risks: z.array(digestItem),
+      })
+      .strict()
+      .nullable()
+      .meta({ description: "What the AI wrote; null when it wasn't generated (see status)" }),
+    stalled: z
+      .array(z.object({ key: z.string(), name: z.string(), days: z.int() }).strict())
+      .meta({ description: "Projects without movement for more than 14 days, from data (no AI)" }),
+    stats: z
+      .object({
+        cards_created: z.int(),
+        cards_done: z.int(),
+        cards_moved: z.int(),
+        pulls_opened: z.int(),
+        pulls_merged: z.int(),
+        open_questions: z.int(),
+      })
+      .strict()
+      .nullable(),
+    suggestions: z.array(
+      z
+        .object({
+          id,
+          kind: z.enum(SUGGESTION_KINDS),
+          rationale: z.string(),
+          project_key: z.string().nullable(),
+        })
+        .strict(),
+    ),
+    cost_usd: z.number(),
+    ai_run_ids: z.array(id),
+    email_status: z.enum(DIGEST_EMAIL_STATUSES).nullable(),
+    generated_at: stamp,
+  })
+  .strict()
+  .meta({ id: "Digest" });

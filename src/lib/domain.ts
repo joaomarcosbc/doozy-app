@@ -102,3 +102,17 @@ export type PrReviewStatus = (typeof PR_REVIEW_STATUSES)[number];
 /** A criterion's verdict. */
 export const REVIEW_VERDICTS = ["met", "not_met", "unverifiable"] as const;
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
+
+// T3.3 (RF-44): the weekly digest.
+
+/**
+ * A digest's state. `running`: claimed by a run that hasn't finished (a run that died leaves it,
+ * and the next one takes it over after `DIGEST_CLAIM_TTL_MS`). `blocked_budget`: the month's AI cap
+ * was reached, nothing was sent. `skipped`: nothing to send (AI not configured, no AI project).
+ */
+export const DIGEST_STATUSES = ["running", "ok", "error", "blocked_budget", "skipped"] as const;
+export type DigestStatus = (typeof DIGEST_STATUSES)[number];
+
+/** The digest's e-mail: `not_configured` until an e-mail provider is wired (docs/ai.md). */
+export const DIGEST_EMAIL_STATUSES = ["pending", "sent", "failed", "not_configured"] as const;
+export type DigestEmailStatus = (typeof DIGEST_EMAIL_STATUSES)[number];

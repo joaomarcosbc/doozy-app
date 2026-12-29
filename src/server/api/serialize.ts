@@ -5,6 +5,7 @@ import type { ActivityItem } from "@/server/services/activity";
 import { questionHref } from "@/lib/plan";
 import type { QuestionItem } from "@/server/services/brain-content";
 import type { PlanImport } from "@/server/services/plan-import";
+import type { DigestItem, DigestLink, DigestView } from "@/lib/digest";
 import type { Board } from "@/server/services/board";
 import type { Column } from "@/server/services/columns";
 import type { Comment } from "@/server/services/comments";
@@ -223,6 +224,53 @@ export function serializers(origin: string) {
       created_at: stamp(r.createdAt),
       finished_at: iso(r.finishedAt),
     }),
+    digest: (d: DigestView): Out<typeof S.digestResponse> => {
+      const link = (l: DigestLink) => ({ ref: l.ref, url: url(l.href), title: l.title });
+      const items = (list: DigestItem[]) =>
+        list.map((i) => ({
+          text: i.text,
+          cards: i.cards.map(link),
+          pull_requests: i.pullRequests.map(link),
+        }));
+      return {
+        id: d.id,
+        project: d.project,
+        week_start: d.periodStart,
+        status: d.status,
+        error: d.error,
+        url: url(`/digests#${d.project ? d.project.key : "geral"}-${d.periodStart}`),
+        content: d.content
+          ? {
+              summary: d.content.summary,
+              done: items(d.content.done),
+              blocked: items(d.content.blocked),
+              next_steps: items(d.content.nextSteps),
+              risks: items(d.content.risks),
+            }
+          : null,
+        stalled: d.stalled,
+        stats: d.stats
+          ? {
+              cards_created: d.stats.cardsCreated,
+              cards_done: d.stats.cardsDone,
+              cards_moved: d.stats.cardsMoved,
+              pulls_opened: d.stats.pullsOpened,
+              pulls_merged: d.stats.pullsMerged,
+              open_questions: d.stats.openQuestions,
+            }
+          : null,
+        suggestions: d.suggestions.map((s) => ({
+          id: s.id,
+          kind: s.kind,
+          rationale: s.rationale,
+          project_key: s.projectKey,
+        })),
+        cost_usd: d.costUsd,
+        ai_run_ids: d.aiRunIds,
+        email_status: d.emailStatus,
+        generated_at: stamp(d.generatedAt),
+      };
+    },
     suggestion: (s: SuggestionItem): Out<typeof S.suggestionResponse> => ({
       id: s.id,
       kind: s.kind,
