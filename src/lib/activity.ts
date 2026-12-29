@@ -266,6 +266,13 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
         summary: `sincronizou a atividade de ${str(d.repo)}: ${num(d.commits)} ${num(d.commits) === 1 ? "commit" : "commits"}, ${num(d.pulls)} ${num(d.pulls) === 1 ? "PR aberto" : "PRs abertos"}`,
         changes: [],
       };
+    case "project.brain_created": {
+      const pr = d.pull_request as { number?: unknown } | undefined;
+      return {
+        summary: `criou o brain em ${str(d.repo)}${typeof pr?.number === "number" ? ` (PR #${pr.number})` : ""}`,
+        changes: changes(),
+      };
+    }
     case "project.archived":
       return { summary: "arquivou o projeto", changes: [] };
     case "project.unarchived":

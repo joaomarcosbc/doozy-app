@@ -4,6 +4,7 @@ import { Suspense } from "react";
 
 import { AiToggleForm } from "@/components/projects/ai-toggle-form";
 import { ArchiveProjectButton } from "@/components/projects/archive-project-button";
+import { CreateBrainForm } from "@/components/projects/create-brain-form";
 import { ProjectForm } from "@/components/projects/project-form";
 import { ImportPlanButton } from "@/components/projects/import-plan-button";
 import { ProjectLinkForm } from "@/components/projects/project-link-form";
@@ -11,12 +12,15 @@ import { formatDateTime } from "@/lib/dates";
 import { importCounts } from "@/lib/plan";
 import { aiStatus } from "@/server/ai";
 import { BRAIN_PATH_FIELDS, type BrainPathField } from "@/server/github/brain-files";
+import { githubAppCredentials } from "@/server/github/config";
+import { lastBrainCreation, type BrainCreation } from "@/server/services/brain-skeleton";
 import { listInstalledRepos } from "@/server/services/github";
 import { lastPlanImport, type PlanImport } from "@/server/services/plan-import";
 import { LINK_FIELDS } from "@/server/services/project-link";
 import type { Project } from "@/server/services/projects";
 
 import {
+  createBrainAction,
   importPlanAction,
   setProjectAiEnabledAction,
   setProjectArchivedAction,
@@ -46,6 +50,10 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
   const saved = query.saved === "1";
   const repos = [...(await listInstalledRepos(svc)).values()].map((r) => r.fullName).sort();
   const lastImport = await lastPlanImport(svc, project.id);
+  // "Criar brain" (T3.7): its PR is shown until the merged plan is imported.
+  const created = project.brainRepo ? await lastBrainCreation(svc, project.id) : null;
+  const creation =
+    created && created.repo.toLowerCase() === project.brainRepo?.toLowerCase() ? created : null;
   const archived = project.archivedAt !== null;
   const ai = aiStatus();
   return (
@@ -85,6 +93,7 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
           </p>
         </div>
         {query.saved === "link" ? <LinkCheck project={project} query={query} /> : null}
+        {creation && !lastImport ? <BrainCreated project={project} creation={creation} /> : null}
         <ProjectLinkForm
           // Remounts after each save (`at`) or when the saved link changes, not when an edit
           // elsewhere on the page bumps the version.
@@ -93,6 +102,7 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
           initial={project}
           repos={repos}
         />
+        {!archived && !project.brainSource ? <CreateBrain project={project} repos={repos} /> : null}
       </section>
       <section className="grid max-w-xl gap-3 border-t pt-6" aria-labelledby="plan-heading">
         <h2 id="plan-heading" className="font-medium">
@@ -137,6 +147,67 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
         />
       </section>
     </>
+  );
+}
+
+/**
+ * "Criar brain" (T3.7), on a project without a brain. Never calls GitHub while rendering: the repos
+ * come from the stored installations, and whether one is empty is checked on submit.
+ */
+function CreateBrain({ project, repos }: { project: Project; repos: string[] }) {
+  const choices = repos.filter((r) => r.toLowerCase() !== project.appRepo?.toLowerCase());
+  return (
+    <section
+      className="grid max-w-xl gap-3 rounded-lg border p-4"
+      aria-labelledby="create-brain-heading"
+    >
+      <div className="grid gap-1">
+        <h3 id="create-brain-heading" className="text-sm font-medium">
+          Criar brain
+        </h3>
+        <p className="text-sm text-muted-foreground">
+          Sem brain ainda? O Doozy monta o esqueleto no padrão brain + app e abre um PR num repo
+          vazio do GitHub.
+        </p>
+      </div>
+      {!githubAppCredentials() ? (
+        <p className="text-sm text-muted-foreground">
+          A GitHub App não está configurada neste servidor, então não dá para criar o brain daqui.
+        </p>
+      ) : choices.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          A GitHub App não lê nenhum repo vazio. Crie um repo no GitHub, dê acesso à App em{" "}
+          <Link href="/settings/github" className="underline underline-offset-2">
+            GitHub
+          </Link>{" "}
+          e volte aqui.
+        </p>
+      ) : (
+        <CreateBrainForm action={createBrainAction.bind(null, project.id)} repos={choices} />
+      )}
+    </section>
+  );
+}
+
+/** The brain "Criar brain" made, while its PR waits for the merge (no plan imported yet). */
+function BrainCreated({ project, creation }: { project: Project; creation: BrainCreation }) {
+  return (
+    <div role="status" className="grid max-w-xl gap-1 rounded-lg border p-3 text-sm">
+      <p className="font-medium">Brain criado em {creation.repo}.</p>
+      <p className="text-muted-foreground">
+        O esqueleto está no{" "}
+        <a
+          href={creation.url}
+          className="underline underline-offset-2"
+          target="_blank"
+          rel="noreferrer"
+        >
+          PR #{creation.number}
+        </a>
+        , e o projeto já está vinculado a ele. Depois do merge, o push na branch padrão importa o
+        plano, as perguntas e as decisões de {project.key}.
+      </p>
+    </div>
   );
 }
 

@@ -16,6 +16,12 @@ import type {
   RepoPullSnapshot,
 } from "@/server/services/repo-activity";
 
+import {
+  openBrainPullRequest,
+  type BrainPullRequestInput,
+  type BrainPullRequestResult,
+  type GitHubRequest,
+} from "./brain-pr";
 import { githubAppCredentials, type GitHubAppCredentials } from "./config";
 
 /** One attempt at delivering a webhook (`GET /app/hook/deliveries`). */
@@ -65,6 +71,15 @@ export interface GitHubAppClient {
      */
     options: { branch?: string | null; since: Date; budgetMs?: number },
   ): Promise<RepoActivityRead>;
+  /**
+   * Opens the brain skeleton's PR on a repo without a brain (T3.7). The App's only write, and only
+   * where João granted Contents and Pull requests write (docs/github-app.md).
+   */
+  openBrainPullRequest(
+    installationId: number,
+    fullName: string,
+    input: BrainPullRequestInput,
+  ): Promise<BrainPullRequestResult>;
 }
 
 /** How many open PRs a sync reads the checks of (two calls each). */
@@ -233,6 +248,29 @@ export function createGitHubAppClient({
         if ((error as { status?: number }).status === 404) return null;
         throw error;
       }
+    },
+    async openBrainPullRequest(installationId, fullName, input) {
+      // A token for this one repo and only the permissions the PR needs: whatever the App was
+      // granted, this write can't reach another repo. GitHub answers 422 when the installation
+      // lacks a requested permission.
+      let token: string;
+      try {
+        ({ token } = (await app.octokit.auth({
+          type: "installation",
+          installationId,
+          repositoryNames: [fullName.split("/")[1]],
+          permissions: { metadata: "read", contents: "write", pull_requests: "write" },
+        })) as { token: string });
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        if (status === 422 || isMissingPermission(error)) return { status: "no_permission" };
+        throw error;
+      }
+      const Octokit = app.octokit.constructor as new (options: { auth: string }) => {
+        request: unknown;
+      };
+      const octokit = new Octokit({ auth: token });
+      return openBrainPullRequest(octokit.request as GitHubRequest, fullName, input);
     },
     async readRepoActivity(installationId, fullName, { branch, since, budgetMs = READ_BUDGET_MS }) {
       const [owner, repo] = fullName.split("/");

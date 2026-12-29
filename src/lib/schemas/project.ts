@@ -96,3 +96,7 @@ export const projectLinkInput = z
     }
   });
 export type ProjectLinkInput = z.input<typeof projectLinkInput>;
+
+/** "Criar brain" (T3.7): the empty repo that gets the brain skeleton. */
+export const createBrainInput = z.object({ repo: repoName }).strict();
+export type CreateBrainInput = z.input<typeof createBrainInput>;

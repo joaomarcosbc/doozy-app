@@ -1,7 +1,9 @@
 # GitHub App
 
 Doozy reads GitHub through **one GitHub App** (ADR-0003 in the brain), installed on João's account. It only
-reads: brains (plan, questions, decisions) and code repos (branches, PRs, CI). It writes nothing to GitHub.
+reads: brains (plan, questions, decisions) and code repos (branches, PRs, CI). Its one write is optional:
+**Criar brain** opens a pull request with a brain skeleton on an empty repo, only where João grants write
+access to that repo ([below](#create-a-brain-optional-write-permission)).
 
 ## 1. Create the App (once)
 
@@ -75,6 +77,49 @@ fetches them again.
 - `/settings/github` lists the repositories.
 - On the App's page, **Advanced → Recent Deliveries**: deliveries answered `200` (redeliver any that failed). A `401` means the webhook
   secret on Vercel differs from the App's; a `503` means `GITHUB_APP_WEBHOOK_SECRET` is not set.
+
+## Create a brain (optional write permission)
+
+**Criar brain** (T3.7, PRD RF-51) is on a project's **Configurações**, only while the project has no
+brain. It renders the brain skeleton (`src/server/brain/templates/`: README, `AGENTS.md`, `decisoes.md`,
+`arquitetura/adr/0001-brain-repo.md`, `operacao/perguntas-em-aberto.md`, `dominio/glossario.md` and
+`produto/Plano-Implementacao.md` with one starter task, no AI), opens a pull request with it on an empty
+repo, and links the project to that repo (source GitHub, those plan, questions and decisions paths).
+
+It is the App's only write, and it needs two permissions the App doesn't ask for by default:
+**Contents: Read and write** and **Pull requests: Read and write**. They are optional: without them
+everything else works, and **Criar brain** answers that the App only reads the repo, linking nothing.
+
+**Scope.** GitHub grants an App's permissions to **every repository of its installation**, not per
+repo. With the installation on **All repositories** (P13), write access covers all of João's repos,
+clients' included. Doozy narrows each write itself: it asks GitHub for a token limited to the chosen
+repo and to `contents: write`, `pull_requests: write` (`openBrainPullRequest` in
+`src/server/github/client.ts`), and writes only to the branch `doozy/brain-skeleton`. Still, while the
+permission stands, the App's private key could write anywhere the installation reaches. So grant it for
+the brain, and take it back afterwards:
+
+1. Create the repo on GitHub: empty (no README needed), private, e.g. `<project>-brain`. A repo with only
+   GitHub's README or LICENSE also works; one with `AGENTS.md`, `decisoes.md` or any other skeleton file
+   is refused. With **All repositories** it joins the installation on its own (with **Only select
+   repositories**, add it: Settings → Applications → the App → Configure). In Doozy, `/settings/github`
+   → **Atualizar lista** if it isn't listed yet.
+2. The App's page → **Permissions & events** → **Repository permissions**: **Contents** → **Read and
+   write**, **Pull requests** → **Read and write** → **Save changes**. Then accept them on the
+   installation: **Settings → Applications → Installed GitHub Apps → the App → Review request → Accept
+   new permissions**.
+3. In Doozy: the project → **Configurações** → **Criar brain** → choose the repo → **Criar brain**. The
+   page shows the PR's link; the project's history records it (`project.brain_created`).
+4. On GitHub, review and merge the PR. The push to the default branch imports the plan (one card, T0.1),
+   the questions (none) and the decisions (ADR-0001's) on its own.
+5. Take the write access back: the App's page → **Permissions & events** → **Contents** and **Pull
+   requests** → **Read-only** → **Save changes** (accept on the installation if GitHub asks).
+
+How it writes: on a repo with no commit (GitHub's Git Data API answers `409 Git Repository is empty`),
+the Contents API first commits a placeholder README to the default branch. The skeleton then goes on
+`doozy/brain-skeleton` as one commit (a tree with every file, its commit, the ref) and the PR targets
+the default branch. A second click while that PR is open returns it instead of opening another; a branch
+left from a closed PR is moved to the new commit. GitHub is called before the link's transaction, and
+a refusal (no permission, brain files present) links nothing.
 
 ## How it works
 
