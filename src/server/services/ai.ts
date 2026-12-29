@@ -158,8 +158,13 @@ export async function runAi<S extends z.ZodType>(
   // RF-50: checked before every call. At the cap, nothing leaves.
   const spent = await monthSpend(svc.db, input.now);
   if (spent >= runtime.budgetUsd) {
-    await recordAiRun(svc, { ...base, status: "blocked_budget", error: "budget_reached" });
+    const run = await recordAiRun(svc, {
+      ...base,
+      status: "blocked_budget",
+      error: "budget_reached",
+    });
     throw aiError("ai_budget_reached", "The monthly AI budget was reached", {
+      run_id: run.id,
       spent_usd: spent,
       budget_usd: runtime.budgetUsd,
     });
@@ -244,11 +249,29 @@ export async function runAiSuggestions(
     ...input,
     schema: aiSuggestionsOutput,
   });
+  return {
+    ...(await saveAiSuggestions(svc, output.suggestions, context, input.purpose, run)),
+    run,
+  };
+}
+
+/**
+ * The model's proposals (`aiSuggestionsOutput` items) checked against the context they were made
+ * from and saved as pending suggestions of `origin`, linked to `run`. Shared by `runAiSuggestions`
+ * and any feature whose output carries suggestions among other things (the digest, T3.3).
+ */
+export async function saveAiSuggestions(
+  svc: ServiceContext,
+  items: AiSuggestionsOutput["suggestions"],
+  context: AiContext,
+  origin: AiPurpose,
+  run: AiRun,
+): Promise<Omit<AiSuggestionsResult, "run">> {
   const keys = new Map(context.projects.map((p) => [p.key, p]));
   const rejected: AiSuggestionsResult["rejected"] = [];
   const accepted: NewSuggestionInput[] = [];
 
-  for (const [index, item] of output.suggestions.entries()) {
+  for (const [index, item] of items.entries()) {
     const reason = await rejectionOf(svc, item, keys, context);
     if (reason) {
       rejected.push({ index, reason });
@@ -257,7 +280,7 @@ export async function runAiSuggestions(
     const single = context.projects.length === 1 ? context.projects[0].key : null;
     const candidate: NewSuggestionInput = {
       kind: item.kind,
-      origin: input.purpose,
+      origin,
       project: item.project_key ?? (item.kind === "note" ? null : single),
       task: TASK_KINDS.has(item.kind) ? item.task_ref : null,
       rationale: item.rationale,
@@ -273,7 +296,7 @@ export async function runAiSuggestions(
   const saved = accepted.length
     ? await createSuggestions(svc, accepted, { aiRunId: run.id })
     : { created: [], skipped: 0, repeats: [] };
-  return { ...saved, run, rejected };
+  return { ...saved, rejected };
 }
 
 async function rejectionOf(

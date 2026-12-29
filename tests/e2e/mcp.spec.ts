@@ -95,6 +95,7 @@ test("MCP: a read token lists only read tools; no token is 401", async ({ baseUR
       try {
         const names = (await client.listTools()).tools.map((t) => t.name).sort();
         expect(names).toEqual([
+          "get_digest",
           "get_project",
           "get_task",
           "get_task_prompt",

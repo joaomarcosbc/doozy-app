@@ -495,6 +495,46 @@ export const TOOLS: Tool[] = [
     },
   }),
   tool({
+    name: "get_digest",
+    title: "Get the latest weekly digest",
+    description:
+      "The newest weekly digest (RF-44): the general one, or a project's (project: its key). What was done in the week (Monday to Sunday, São Paulo), what is blocked, next steps, risks, the suggestions it made, and the projects stalled for more than 14 days. Made every Monday for each project with AI analysis on. Read-only.",
+    scope: "read",
+    input: z.object({ project: projectKey.optional() }).strict(),
+    run: async (ctx, input) => {
+      const { data } = await call<{ data: Out<typeof S.digestResponse>[] }>("listDigests", ctx, {
+        query: { project: input.project ?? "general", weeks: 1 },
+      });
+      const d = data[0];
+      if (!d) {
+        return {
+          text: `No weekly digest ${input.project ? `for ${input.project} ` : ""}yet.`,
+          data: { digest: null },
+        };
+      }
+      const section = (title: string, items: Array<{ text: string }>) =>
+        items.length ? [`${title}:`, ...items.map((i) => `- ${oneLineText(i.text)}`)] : [];
+      const lines = [
+        `${d.project ? d.project.key : "General"} digest, week of ${d.week_start} [${d.status}]`,
+        ...(d.content
+          ? [
+              oneLineText(d.content.summary),
+              ...section("Done", d.content.done),
+              ...section("Blocked", d.content.blocked),
+              ...section("Next steps", d.content.next_steps),
+              ...section("Risks", d.content.risks),
+            ]
+          : d.error
+            ? [`Not generated: ${d.error}`]
+            : []),
+        ...(d.stalled.length
+          ? [`Stalled: ${d.stalled.map((s) => `${s.key} (${s.days} days)`).join(", ")}`]
+          : []),
+      ];
+      return { text: lines.join("\n"), data: { digest: d } };
+    },
+  }),
+  tool({
     name: "next_task",
     title: "Pick the next card to work on",
     description:

@@ -199,6 +199,87 @@ Tests use `fakeAiClient` and a GitHub stub. Once, with the real key, locally aga
 5. Optionally, grant **Pull requests: Read and write**, turn on **Comentar a revisão no PR**, push a commit,
    review again: the comment is also on the PR. Take the permission back afterwards.
 
+## Weekly digest (T3.3)
+
+PRD RF-44, ideas D1, D2, D7. `src/server/services/digests.ts`; the stored shape and the renderer in
+`src/lib/digest.ts`; screen `/digests`.
+
+- **Scope**: one digest per project with AI on (and not archived), plus one general digest built from those
+  projects only. Each is one `runAi` call (purpose `digest`, effort `medium`).
+- **Week**: Monday 00:00 to Sunday 23:59:59 in `America/Sao_Paulo`, the last complete week before the run
+  (`previousWeek`). `digests.period_start` is that Monday (a check constraint enforces it).
+- **What goes**: the projects' usual context (`assembleAiContext`) before the cache breakpoint, and after it
+  a `<week>` block per project: plan cards created, moved (status at the start → at the end of the week) and
+  done, by ref and title; **manual cards only as counts** (the T3.1 rule: their titles never go); PRs
+  opened and merged in the week in the project's own repos (the app repo's `repo_pull_requests`, plus the
+  plan cards' PR links), never a repo an AI-off or archived project uses; and the questions' counts by
+  state. The brain doesn't date answers, so "answered this week" can't be told; the questions themselves are
+  in the context. The instructions are in the system prompt (`DIGEST_SYSTEM`), the same for every digest,
+  so the prefix up to the breakpoint repeats whenever a project's digest is made again.
+- **Stalled projects** (more than 14 days without movement): computed from data for every active
+  project, AI on or off. Movement is the newest of any history entry on one of its cards, a commit on its
+  app repo's default branch, or the project's creation; days are whole São Paulo days (`14` is not
+  stalled, `15` is). **The list is never sent to the model**: only key, name and days are stored with the
+  general digest and shown after the model's output, on screen and in the e-mail. An AI-off project's key
+  appears there and nowhere else.
+- **Output** (zod, `digestOutput`): summary, `done`, `blocked`, `next_steps`, `risks` (each item a text
+  plus the cards and PRs it cites) and up to 5 suggestions in the `aiSuggestionsOutput` shape. A cited
+  card or PR that wasn't in what was sent is dropped (the item stays). The suggestions are saved through
+  `saveAiSuggestions` (the same checks as `runAiSuggestions`: a card outside the context is rejected,
+  fingerprints dedupe) as pending, origin `digest`. Invalid output: an `error` digest with no content and no
+  suggestions (the run's cost is still recorded).
+- **Idempotent per (project, week)**: one row (`unique nulls not distinct`, so one general row per week).
+  The schedule only fills scopes without a row; "Gerar agora" replaces the row in place (same id), with
+  fresh content, runs and cost. Earlier suggestions stay; the same proposal again is deduplicated by its
+  fingerprint and listed again on the new digest.
+- **Schedule**: `weekly-digest` in `vercel.ts`, `*/15 8-10 * * 1` in `America/Sao_Paulo`, a `path` target
+  (`POST /api/digests/run`, `Authorization: Bearer $CRON_SECRET`, 503 without it, 401 with a wrong one; same
+  pattern as `github-redeliver` and `brain-health`). Each invocation goes in sequence (projects by key,
+  the general last) and starts no new call after 150 s, well inside the 300 s limit (`maxDuration`). The
+  next invocation, 15 minutes later, does the rest. A row left `running` by a run that died is taken over
+  after 10 minutes. Once every scope of the week has a finished row, the week's digests go out in one
+  e-mail; later invocations then do nothing. A digest that failed (`error`) is not retried by the schedule
+  (it would spend again); "Gerar agora" makes it again.
+- **On demand**: "Gerar agora" / "Gerar de novo" on `/digests` (the general one and each AI-on project; João's
+  session only, `generateDigestNow`), always for the previous week. It also e-mails that one digest.
+- **Cost**: each digest stores its `ai_runs` ids (failed and refused ones too) and their summed cost; the
+  screen and the API show it. The cap is checked before each call. When a call is refused for the cap, the
+  rest of the batch is marked `blocked_budget` without asking again (no more `ai_runs`), and the screen and
+  the e-mail say "Teto mensal de IA atingido".
+- **Statuses**: `running`, `ok`, `error` (`ai_invalid_output`, `ai_failed`), `blocked_budget`, `skipped`
+  (`ai_not_configured`, `ai_model_unpriced`, `ai_not_enabled`, or `no_ai_projects` for a general digest
+  with no AI project: it still lists the stalled projects and is e-mailed).
+- **Read**: `/digests` (newest 8 weeks; the database only, never the model), `GET /api/v1/digests`
+  (`project` = key or `general`, `week` = a Monday, `weeks`), MCP `get_digest` (the newest general digest, or
+  a project's). Read scope.
+- **Retention**: closed PRs now stay 10 days in `repo_pull_requests` (was 7), so Monday's digest still sees
+  a PR merged early on the Monday before.
+
+### E-mail (pending: João provisions the provider)
+
+Every digest goes by e-mail with the same content as the screen: `renderDigestEmail` (`src/lib/digest.ts`)
+builds the subject, HTML and text from the stored digests, with the same sections, links and notices the
+screen renders (`tests/unit/digest.test.tsx` checks they match). Sending goes through the `DigestMailer` port
+(`src/server/email/mailer.ts`: `{ configured, send({ subject, html, text }) }`). **No provider is wired**:
+`digestMailer()` returns the "not configured" mailer, so every digest records
+`email_status = 'not_configured'` and nothing is sent. `sent` and `failed` are recorded once an adapter
+exists.
+
+To wire it (needs João: the Vercel CLI isn't installed or linked here):
+
+1. Install the Vercel CLI (`pnpm add -g vercel`) and sign in (`vercel login`).
+2. In the app folder, `vercel link` to the Doozy project.
+3. `vercel integration discover --category messaging` and pick the top e-mail provider; add it with
+   `vercel integration add <slug>`. It provisions the account and injects its key into the project's
+   environment variables (Production).
+4. Verify a sending domain with the provider (for example `doozy.joaomarcos.dev`).
+5. Set `DIGEST_EMAIL_FROM` (a sender on that domain) and `DIGEST_EMAIL_TO` (João's address) in Vercel,
+   Production only. Don't `vercel env pull` (it would bring the production database URL).
+6. The adapter (follow-up): implement `DigestMailer` in `src/server/email/` with the provider's SDK or HTTP
+   API, reading only the provider's key variable (the name the integration injects, e.g.
+   `RESEND_API_KEY` for Resend), `DIGEST_EMAIL_FROM` and `DIGEST_EMAIL_TO`, and return it from
+   `digestMailer()` when all three are set. Links use `BETTER_AUTH_URL` (`appBaseUrl()`).
+
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
@@ -213,6 +294,11 @@ Tests use `fakeAiClient` and a GitHub stub. Once, with the real key, locally aga
   the PR; evidence outside the diff is dropped rather than failing the review; checklist items count as criteria; the review creates no suggestions; only PRs
   that move the card are reviewed; a head that moved before the review is skipped, not reviewed at the new
   head.
+
+- Weekly digest (T3.3): the e-mail isn't sent yet (no provider; see "E-mail" above). Manual cards go only
+  as counts. "Answered this week" isn't known (the brain doesn't date answers). The digest stores JSON
+  (`content`) rather than the PRD's `body_md`; the text is rendered from it. Generating again replaces the
+  week's digest instead of keeping versions. The stalled list is not sent to the model.
 
 ## Manual test with the real key (pendency P5)
 

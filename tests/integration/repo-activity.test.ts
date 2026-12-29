@@ -297,7 +297,7 @@ describe("webhooks fill the repo panel", () => {
 });
 
 describe("retention", () => {
-  it("prunes commits after 30 days and closed PRs after 7; the panel shows 7 days", async () => {
+  it("prunes commits after 30 days and closed PRs after 10; the panel shows 7 days", async () => {
     const p = await appProject();
     const key = p.repo.toLowerCase();
     await testDb.db.insert(repoCommits).values([
@@ -323,7 +323,7 @@ describe("retention", () => {
         title: "fechado há muito",
         url: "u",
         state: "closed",
-        closedAt: new Date(Date.now() - 8 * DAY),
+        closedAt: new Date(Date.now() - 11 * DAY),
       },
       {
         repo: key,

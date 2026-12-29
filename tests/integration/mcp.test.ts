@@ -15,6 +15,7 @@ const api = apiClient(db);
 const JOAO: Actor = { type: "user", id: "u-joao", name: "João" };
 
 const READ_TOOLS = [
+  "get_digest",
   "get_project",
   "get_task",
   "get_task_prompt",

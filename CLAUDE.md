@@ -317,7 +317,7 @@ Rules:
   and moves nothing. Failed deliveries are redelivered by the `github-redeliver` schedule (`vercel.ts`, a `path`
   target guarded by `CRON_SECRET`, `src/server/github/redeliver.ts`).
 - Repo activity (T2.9): `src/server/services/repo-activity.ts` keeps an app repo's default-branch commits
-  (30 days), PRs (open, plus 7 days after closing) and the newest deployment per environment, from `push`,
+  (30 days), PRs (open, plus 10 days after closing, for the weekly digest) and the newest deployment per environment, from `push`,
   `pull_request` and `deployment_status`, whether or not they cite a card; `repo` is lowercase there. The
   history before the install comes from `syncRepoActivity` (`src/server/github/repo-sync.ts`): read through
   `GitHubAppClient.readRepoActivity` first, then one store transaction; runs on saving a new app repo, on the
@@ -417,6 +417,18 @@ Rules:
   `projects.review_comment_on_pr` (user-only), Pull requests write (scoped token) and a trusted PR, posted
   once after the review is saved (`prComment` `posting` → `recordPrComment`), never retried. On demand: panel button, `POST /tasks/{ref}/review`, MCP
   `review_pull_request` (write).
+- Weekly digest (T3.3, RF-44, `docs/ai.md`): `src/server/services/digests.ts`; shape and the one renderer
+  (screen and e-mail) in `src/lib/digest.ts`. One digest per AI-on project and one general per week
+  (`previousWeek`: Monday–Sunday, São Paulo), one `digests` row per (project, week), general = null
+  (`unique nulls not distinct`); on demand replaces it. Context before the breakpoint, the `<week>` delta after
+  (plan cards by ref, manual cards only counted, own-repo PRs, question counts). Stalled projects (> 14 days,
+  `stalledProjects`, all active projects) come from data and are **never sent**. Output suggestions go
+  through `saveAiSuggestions` (origin `digest`); citations outside what was sent are dropped. Schedule
+  `weekly-digest` (`POST /api/digests/run` + `CRON_SECRET`, `src/server/jobs/digests.ts`) runs every 15 min on
+  Monday 08–10h, in sequence with a 150 s budget, resumable (`running` rows older than 10 min are taken
+  over); once the week is complete it e-mails it through `DigestMailer` (`src/server/email/mailer.ts`, only
+  the "not configured" one for now). A cap refusal marks the rest `blocked_budget` without more calls.
+  `/digests`, `GET /api/v1/digests`, MCP `get_digest`.
 - Agent sessions (RF-49): `listAgentSessions` (`agent-sessions.ts`) builds them from the database only:
   a session starts at an agent's `task.claimed` and holds its comments, the PR links made while it ran,
   merge/close, done reviews and the card's completion. Screens: `/projects/[key]/sessions` (`?agente=`)

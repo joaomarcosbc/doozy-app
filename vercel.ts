@@ -19,5 +19,14 @@ export const config: VercelConfig = {
     },
     // The criteria reviewer's queue (T3.6): what the webhook's `after()` didn't finish.
     "pr-reviews": { schedule: "*/15 * * * *", path: "/api/reviews/run" },
+    // The weekly digest (T3.3, RF-44): Monday from 08:00 in São Paulo, every 15 minutes until
+    // 10:45. The first call makes the digests; each later one finishes what a time budget or a
+    // dead run left, then e-mails the week once, and is a no-op after that. Same `path` +
+    // CRON_SECRET pattern as above.
+    "weekly-digest": {
+      schedule: "*/15 8-10 * * 1",
+      timezone: "America/Sao_Paulo",
+      path: "/api/digests/run",
+    },
   },
 };

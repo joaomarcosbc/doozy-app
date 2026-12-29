@@ -29,6 +29,8 @@ import {
   BRAIN_SOURCES,
   CI_STATES,
   DEPENDENCY_SOURCES,
+  DIGEST_EMAIL_STATUSES,
+  DIGEST_STATUSES,
   QUESTION_STATES,
   LINK_KINDS,
   PR_REVIEW_STATUSES,
@@ -41,8 +43,9 @@ import {
   TOKEN_SCOPES,
 } from "@/lib/domain";
 import type { HealthRuleResult } from "@/lib/brain-health"; // types only
+import type { DigestContent, DigestStats, DigestSuggestion, StalledProject } from "@/lib/digest";
 
-// PRD §6. Later tables (digests) are added by their own tasks.
+// PRD §6.
 
 export const taskStatus = pgEnum("task_status", TASK_STATUSES);
 export const taskPriority = pgEnum("task_priority", TASK_PRIORITIES);
@@ -60,6 +63,8 @@ export const suggestionState = pgEnum("suggestion_state", SUGGESTION_STATES);
 export const aiPurpose = pgEnum("ai_purpose", AI_PURPOSES);
 export const aiRunStatus = pgEnum("ai_run_status", AI_RUN_STATUSES);
 export const prReviewStatus = pgEnum("pr_review_status", PR_REVIEW_STATUSES);
+export const digestStatus = pgEnum("digest_status", DIGEST_STATUSES);
+export const digestEmailStatus = pgEnum("digest_email_status", DIGEST_EMAIL_STATUSES);
 
 /** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
 export const inboxNumberSeq = pgSequence("inbox_number_seq");
@@ -1002,5 +1007,43 @@ export const prReviews = pgTable(
     unique("pr_reviews_task_pr_head_unique").on(t.taskId, t.repo, t.prNumber, t.headSha),
     index("pr_reviews_status_idx").on(t.status, t.createdAt),
     index("pr_reviews_task_idx").on(t.taskId, t.createdAt),
+  ],
+);
+
+/**
+ * The weekly digest (T3.3, RF-44): one per (project, week), `project_id` null for the general one.
+ * Generating again replaces the row (the unique constraint treats nulls as equal). `content` is
+ * the model's validated output with citations resolved; `stalled` and `stats` come from data.
+ * A project deleted takes its digests with it. See `src/server/services/digests.ts`.
+ */
+export const digests = pgTable(
+  "digests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    /** Monday of the week, in São Paulo. */
+    periodStart: date("period_start", { mode: "string" }).notNull(),
+    status: digestStatus("status").notNull(),
+    content: jsonb("content").$type<DigestContent>(),
+    stalled: jsonb("stalled").$type<StalledProject[]>().notNull().default([]),
+    stats: jsonb("stats").$type<DigestStats>(),
+    /** The suggestions it created (origin `digest`), as saved. */
+    suggestions: jsonb("suggestions").$type<DigestSuggestion[]>().notNull().default([]),
+    /** The AI calls it took, failed and refused ones included. */
+    aiRunIds: uuid("ai_run_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
+    error: text("error"),
+    emailStatus: digestEmailStatus("email_status"),
+    emailedAt: timestamp("emailed_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique("digests_project_period_unique").on(t.projectId, t.periodStart).nullsNotDistinct(),
+    index("digests_period_idx").on(t.periodStart),
+    check("digests_period_monday", sql`extract(isodow from ${t.periodStart}) = 1`),
+    check("digests_cost_not_negative", sql`${t.costUsd} >= 0`),
   ],
 );

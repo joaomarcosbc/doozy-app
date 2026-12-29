@@ -1,4 +1,4 @@
-import { UserRoundCheck } from "lucide-react";
+import { Newspaper, UserRoundCheck } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -55,6 +55,14 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
           >
             <UserRoundCheck aria-hidden className="size-4 sm:hidden" />
             <span className="max-sm:sr-only">Precisa de mim</span>
+          </Link>
+          <Link
+            href="/digests"
+            title="Resumos semanais"
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <Newspaper aria-hidden className="size-4 sm:hidden" />
+            <span className="max-sm:sr-only">Resumos</span>
           </Link>
         </nav>
         <div className="flex items-center gap-1">
