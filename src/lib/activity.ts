@@ -1,5 +1,11 @@
 import { formatDate } from "./dates";
-import { PRIORITY_LABELS, STATUS_LABELS } from "./labels";
+import type { SuggestionKind, SuggestionOrigin } from "./domain";
+import {
+  PRIORITY_LABELS,
+  STATUS_LABELS,
+  SUGGESTION_KIND_LABELS,
+  SUGGESTION_ORIGIN_LABELS,
+} from "./labels";
 import { importCounts } from "./plan";
 
 /** One readable line of a change: "prioridade: Média → Alta". `long` values (Markdown) fold away. */
@@ -42,6 +48,7 @@ const FIELD_LABELS: Record<string, string> = {
   decisionsPath: "caminho das decisões",
   brainLocalPath: "caminho local do brain",
   automationEnabled: "automação de PR",
+  aiEnabled: "análise por IA externa",
   planRef: "tarefa do plano",
   planDone: "feita no plano",
   planDoneAt: "data no plano",
@@ -274,6 +281,26 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
       return { summary: "reordenou as colunas", changes: changes() };
     case "column.deleted":
       return { summary: `excluiu a coluna ${str(d.name)}`, changes: [] };
+    case "suggestions.created": {
+      const n = num(d.count);
+      const origin = SUGGESTION_ORIGIN_LABELS[d.origin as SuggestionOrigin];
+      return {
+        summary: `${n === 1 ? "fez 1 sugestão" : `fez ${n} sugestões`}${origin ? ` (${origin})` : ""}`,
+        changes: [],
+      };
+    }
+    case "suggestion.accepted": {
+      const kind = SUGGESTION_KIND_LABELS[d.kind as SuggestionKind] ?? "sugestão";
+      const made = Array.isArray(d.tasks) && d.tasks.length ? `: ${d.tasks.join(", ")}` : "";
+      return {
+        summary: `${d.edited ? "editou e aceitou" : "aceitou"} a sugestão (${kind.toLowerCase()})${made}`,
+        changes: [],
+      };
+    }
+    case "suggestion.dismissed": {
+      const kind = SUGGESTION_KIND_LABELS[d.kind as SuggestionKind] ?? "sugestão";
+      return { summary: `descartou a sugestão (${kind.toLowerCase()})`, changes: [] };
+    }
     case "token.created":
       return { summary: `criou o token ${str(d.name)}`, changes: [] };
     case "token.revoked":

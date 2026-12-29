@@ -12,6 +12,7 @@ import type { Dependency } from "@/server/services/dependencies";
 import type { TaskLink } from "@/server/services/github-links";
 import type { Project, ProjectSummary, ProjectWithColumns } from "@/server/services/projects";
 import type { SearchResult } from "@/server/services/search";
+import type { SuggestionItem } from "@/server/services/suggestions";
 import type { TaskListItem } from "@/server/services/task-list";
 import type { ChecklistItem, TaskDetail } from "@/server/services/tasks";
 import type { Today } from "@/server/services/today";
@@ -203,6 +204,21 @@ export function serializers(origin: string) {
       actor: { type: i.actorType, id: i.actorId, name: i.actorName },
       created_at: stamp(i.createdAt),
     }),
+    suggestion: (s: SuggestionItem): Out<typeof S.suggestionResponse> => ({
+      id: s.id,
+      kind: s.kind,
+      origin: s.origin,
+      state: s.state,
+      project: s.project,
+      task: s.task ? { ref: s.task.ref, url: url(s.task.href), title: s.task.title } : null,
+      rationale: s.rationale,
+      action: s.action,
+      applied_action: s.appliedAction,
+      result: s.result,
+      stale: s.stale,
+      created_at: stamp(s.createdAt),
+      resolved_at: iso(s.resolvedAt),
+    }),
     question: (q: QuestionItem): Out<typeof S.questionResponse> => ({
       id: q.id,
       ref: q.ref,
@@ -232,6 +248,7 @@ export function serializers(origin: string) {
       task: a.task
         ? { ref: a.task.ref, url: a.task.href ? url(a.task.href) : null, title: a.task.title }
         : null,
+      suggestion_id: a.suggestion?.id ?? null,
     }),
     label: (l: {
       id: string;

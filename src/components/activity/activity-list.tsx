@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { describeActivity } from "@/lib/activity";
 import { formatDateTime } from "@/lib/dates";
+import { SUGGESTION_ORIGIN_LABELS } from "@/lib/labels";
 import type { ActivityItem } from "@/server/services/activity";
 
 import { ActorBadge } from "./actor-badge";
@@ -43,6 +44,22 @@ export function ActivityList({
                 ) : (
                   <span className="font-mono text-xs">{item.task.ref}</span>
                 )
+              ) : null}
+              {item.suggestion && item.actor.type === "system" ? (
+                // RF-41: the change came from an accepted suggestion; say which.
+                <span
+                  className="text-xs text-muted-foreground"
+                  data-suggestion={item.suggestion.id}
+                >
+                  via{" "}
+                  {item.suggestion.href ? (
+                    <Link href={item.suggestion.href} className="underline">
+                      sugestão ({SUGGESTION_ORIGIN_LABELS[item.suggestion.origin]})
+                    </Link>
+                  ) : (
+                    `sugestão (${SUGGESTION_ORIGIN_LABELS[item.suggestion.origin]})`
+                  )}
+                </span>
               ) : null}
               <time
                 dateTime={new Date(item.createdAt).toISOString()}

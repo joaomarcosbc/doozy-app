@@ -1,4 +1,5 @@
 import { and, asc, count, eq, inArray, isNotNull, isNull, max } from "drizzle-orm";
+import { z } from "zod";
 
 import { DEFAULT_COLUMNS, TASK_STATUSES, type TaskStatus } from "@/lib/domain";
 import {
@@ -13,6 +14,7 @@ import type { DbOrTx } from "@/server/db/client";
 import { isUniqueViolation } from "@/server/db/errors";
 import { activity, columns, projectKeyAliases, projects, tasks } from "@/server/db/schema";
 
+import { requireUserActor } from "./access";
 import { withTransaction, type ServiceContext } from "./context";
 import { diffFields } from "./diff";
 import { conflict, notFound } from "./errors";
@@ -155,6 +157,41 @@ export async function unarchiveProject(
   options: { expectedVersion?: number } = {},
 ): Promise<Project> {
   return setArchived(svc, ref, false, options);
+}
+
+/**
+ * "Permitir análise por IA externa" (RF-40, ADR-0004): off by default; only João's session turns it
+ * on or off, never a token. While off, nothing of the project goes to the AI (`assembleAiContext`).
+ */
+export async function setProjectAiEnabled(
+  svc: ServiceContext,
+  ref: string,
+  enabled: boolean,
+  options: { expectedVersion?: number } = {},
+): Promise<Project> {
+  requireUserActor(svc);
+  const value = z.boolean().parse(enabled);
+  return withTransaction(svc, async ({ tx, record }) => {
+    const found = await findProject(tx, ref);
+    if (!found) throw notFound("project", ref);
+    const { before, after, changed } = await updateVersioned(
+      tx,
+      projects,
+      found.id,
+      { aiEnabled: value },
+      { entity: "project", expectedVersion: options.expectedVersion },
+    );
+    if (changed) {
+      await record({
+        action: "project.updated",
+        entityType: "project",
+        entityId: after.id,
+        projectId: after.id,
+        diff: { aiEnabled: { from: before.aiEnabled, to: after.aiEnabled } },
+      });
+    }
+    return after;
+  });
 }
 
 async function setArchived(

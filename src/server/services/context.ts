@@ -8,8 +8,10 @@ import { requireWrite } from "./access";
  * What every service call needs: a database (or an open transaction) and who is acting.
  * Built once per request. Inside withTransaction, `ctx.svc` carries the transaction, so a service
  * can call another service and both commit or roll back together.
+ * `suggestionId`: the change applies an accepted suggestion (T3.1, RF-41); every activity entry
+ * written under this context cites it.
  */
-export type ServiceContext = { db: DbOrTx; actor: Actor };
+export type ServiceContext = { db: DbOrTx; actor: Actor; suggestionId?: string };
 
 export type ActivityEntry = {
   /** Dotted verb, e.g. `project.created`, `task.moved`. */
@@ -20,6 +22,8 @@ export type ActivityEntry = {
   taskId?: string | null;
   /** Before → after, e.g. `{ title: { from: "a", to: "b" } }`, or a snapshot for creations. */
   diff?: Record<string, unknown> | null;
+  /** The suggestion this entry is about; defaults to the context's. */
+  suggestionId?: string | null;
 };
 
 /** Handed to the function run by withTransaction. */
@@ -41,7 +45,7 @@ export type TxContext = {
  * runs (PRD 5.4). Reads don't open transactions.
  */
 export async function withTransaction<T>(
-  { db, actor }: ServiceContext,
+  { db, actor, suggestionId }: ServiceContext,
   fn: (ctx: TxContext) => Promise<T>,
 ): Promise<T> {
   requireWrite({ actor });
@@ -58,8 +62,9 @@ export async function withTransaction<T>(
         projectId: entry.projectId ?? null,
         taskId: entry.taskId ?? null,
         diff: entry.diff ?? null,
+        suggestionId: entry.suggestionId ?? suggestionId ?? null,
       });
     };
-    return fn({ tx, actor, record, svc: { db: tx, actor } });
+    return fn({ tx, actor, record, svc: { db: tx, actor, suggestionId } });
   });
 }

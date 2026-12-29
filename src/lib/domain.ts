@@ -51,3 +51,39 @@ export const DEFAULT_COLUMNS: ReadonlyArray<{ name: string; status: TaskStatus }
   { name: "Revisão", status: "review" },
   { name: "Feito", status: "done" },
 ];
+
+// Phase 3 (T3.1, PRD 5.14, ADR-0004): AI suggestions and their cost.
+
+/** What a suggestion proposes (PRD 5.14). `note` is text only: accepting it applies nothing. */
+export const SUGGESTION_KINDS = [
+  "create_task",
+  "update_task",
+  "move_task",
+  "add_criteria",
+  "split_task",
+  "note",
+] as const;
+export type SuggestionKind = (typeof SUGGESTION_KINDS)[number];
+
+/** What produced it. `brain_health` is rules, no AI (T3.2); the others call the model. */
+export const SUGGESTION_ORIGINS = [
+  "digest",
+  "gap_analysis",
+  "next_task",
+  "split",
+  "review",
+  "brain_health",
+] as const;
+export type SuggestionOrigin = (typeof SUGGESTION_ORIGINS)[number];
+
+/** `edited` = accepted after João changed the action. */
+export const SUGGESTION_STATES = ["pending", "accepted", "edited", "dismissed"] as const;
+export type SuggestionState = (typeof SUGGESTION_STATES)[number];
+
+/** An AI call's purpose (`ai_runs.purpose`): the suggestion origins that use the model. */
+export const AI_PURPOSES = ["digest", "gap_analysis", "next_task", "split", "review"] as const;
+export type AiPurpose = (typeof AI_PURPOSES)[number];
+
+/** `blocked_budget`: refused before any request left, the month's cap was reached (RF-50). */
+export const AI_RUN_STATUSES = ["ok", "error", "blocked_budget"] as const;
+export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];

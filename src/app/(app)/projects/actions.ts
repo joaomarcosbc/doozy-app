@@ -16,6 +16,7 @@ import { toFormState } from "@/server/http/form-errors";
 import {
   archiveProject,
   createProject,
+  setProjectAiEnabled,
   unarchiveProject,
   updateProject,
 } from "@/server/services/projects";
@@ -148,6 +149,30 @@ export async function setProjectArchivedAction(
   }
   revalidatePath("/", "layout"); // projects show in the header capture and the Inbox too
   return { ok: true, message: archive ? "Projeto arquivado." : "Projeto desarquivado." };
+}
+
+/** "Permitir análise por IA externa" (RF-40): only João's session changes it. */
+export async function setProjectAiEnabledAction(
+  ref: string,
+  version: number,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const bound = parseBound(ref, version);
+  const enabled = formValues(formData).aiEnabled === "on";
+  try {
+    await setProjectAiEnabled(svc, bound.ref, enabled, { expectedVersion: bound.version });
+  } catch (error) {
+    return toFormState(error);
+  }
+  revalidatePath("/", "layout");
+  return {
+    ok: true,
+    message: enabled
+      ? "Análise por IA ligada para este projeto."
+      : "Análise por IA desligada: nada deste projeto vai para a IA.",
+  };
 }
 
 const IMPORT_REFUSALS: Record<string, string> = {

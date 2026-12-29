@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  type AnyPgColumn,
   check,
   customType,
   foreignKey,
@@ -9,6 +10,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgSequence,
   pgTable,
@@ -22,19 +24,23 @@ import {
 
 import {
   ACTOR_TYPES,
+  AI_PURPOSES,
+  AI_RUN_STATUSES,
   BRAIN_SOURCES,
   CI_STATES,
   DEPENDENCY_SOURCES,
   QUESTION_STATES,
   LINK_KINDS,
+  SUGGESTION_KINDS,
+  SUGGESTION_ORIGINS,
+  SUGGESTION_STATES,
   TASK_PRIORITIES,
   TASK_SOURCES,
   TASK_STATUSES,
   TOKEN_SCOPES,
 } from "@/lib/domain";
 
-// PRD §6. Phase 2/3 tables (task_links, suggestions, ai_runs, digests) are added by their own
-// tasks.
+// PRD §6. Later tables (digests) are added by their own tasks.
 
 export const taskStatus = pgEnum("task_status", TASK_STATUSES);
 export const taskPriority = pgEnum("task_priority", TASK_PRIORITIES);
@@ -46,6 +52,11 @@ export const brainSource = pgEnum("brain_source", BRAIN_SOURCES);
 export const questionState = pgEnum("question_state", QUESTION_STATES);
 export const linkKind = pgEnum("link_kind", LINK_KINDS);
 export const ciState = pgEnum("ci_state", CI_STATES);
+export const suggestionKind = pgEnum("suggestion_kind", SUGGESTION_KINDS);
+export const suggestionOrigin = pgEnum("suggestion_origin", SUGGESTION_ORIGINS);
+export const suggestionState = pgEnum("suggestion_state", SUGGESTION_STATES);
+export const aiPurpose = pgEnum("ai_purpose", AI_PURPOSES);
+export const aiRunStatus = pgEnum("ai_run_status", AI_RUN_STATUSES);
 
 /** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
 export const inboxNumberSeq = pgSequence("inbox_number_seq");
@@ -384,11 +395,19 @@ export const activity = pgTable(
     entityType: text("entity_type").notNull(),
     entityId: text("entity_id"),
     diff: jsonb("diff").$type<Record<string, unknown>>(),
+    /**
+     * The suggestion this entry comes from (T3.1, RF-41): the change made by accepting it (actor
+     * `system`) and João's accept or dismiss both cite it.
+     */
+    suggestionId: uuid("suggestion_id").references((): AnyPgColumn => suggestions.id, {
+      onDelete: "set null",
+    }),
     createdAt: timestamps.createdAt,
   },
   (t) => [
     index("activity_project_created_idx").on(t.projectId, t.createdAt),
     index("activity_task_created_idx").on(t.taskId, t.createdAt),
+    index("activity_suggestion_idx").on(t.suggestionId),
   ],
 );
 
@@ -746,3 +765,84 @@ export const repoSyncs = pgTable("repo_syncs", {
   attemptedAt: timestamp("attempted_at", { withTimezone: true }).notNull(),
   syncedAt: timestamp("synced_at", { withTimezone: true }),
 });
+
+// Phase 3 (T3.1, ADR-0004, PRD 5.14): what the AI (or a rule) proposes, and what each call cost.
+
+/**
+ * One call to the model (RF-50), with its tokens and cost: every call, failed ones included, and
+ * every call the monthly cap refused (`blocked_budget`, nothing sent, cost 0). The month's spend is
+ * the sum of `cost_usd`. `project_id` is set when the request held one project's content, null for a
+ * cross-project call; a deleted project's runs keep counting (set null).
+ */
+export const aiRuns = pgTable(
+  "ai_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    purpose: aiPurpose("purpose").notNull(),
+    model: text("model").notNull(),
+    status: aiRunStatus("status").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    /** US$, from the price table (`src/server/ai/pricing.ts`) at the time of the call. */
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
+    /** Why it failed: `invalid_output`, `refusal`, `truncated`, or the API error. */
+    error: text("error"),
+    /** The projects whose content went in the request (only `ai_enabled` ones ever do). */
+    projectIds: uuid("project_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id").notNull(),
+    actorName: text("actor_name").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    index("ai_runs_created_idx").on(t.createdAt),
+    check("ai_runs_cost_not_negative", sql`${t.costUsd} >= 0`),
+  ],
+);
+
+/**
+ * A proposal João accepts, edits and accepts, or dismisses (RF-41, PRD 5.14); never applied on its
+ * own. `action` follows the kind's schema (`src/lib/schemas/suggestion.ts`). `fingerprint` (kind +
+ * target + normalized action) is unique: a suggestion is made once, so a dismissed one never comes
+ * back and running the same source twice adds nothing.
+ */
+export const suggestions = pgTable(
+  "suggestions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Null: a note about no project in particular, or a new card for the Inbox. */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    /** The card it is about (update, move, criteria, split); null for new cards and notes. */
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "cascade" }),
+    /** The card's version when the suggestion was made: a newer one makes accepting ask first. */
+    taskVersion: integer("task_version"),
+    kind: suggestionKind("kind").notNull(),
+    origin: suggestionOrigin("origin").notNull(),
+    rationale: text("rationale").notNull(),
+    action: jsonb("action").$type<Record<string, unknown>>().notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    state: suggestionState("state").notNull().default("pending"),
+    /** The action as applied, when João edited it before accepting (`edited`). */
+    appliedAction: jsonb("applied_action").$type<Record<string, unknown>>(),
+    /** What accepting made, e.g. `{ tasks: ["ABC-12"] }`. */
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    /** The AI call that produced it; null for rules (`brain_health`). */
+    aiRunId: uuid("ai_run_id").references(() => aiRuns.id, { onDelete: "set null" }),
+    createdAt: timestamps.createdAt,
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("suggestions_fingerprint_unique").on(t.fingerprint),
+    index("suggestions_state_created_idx").on(t.state, t.createdAt),
+    index("suggestions_project_state_idx").on(t.projectId, t.state),
+    index("suggestions_task_idx").on(t.taskId),
+    check("suggestions_resolved_at", sql`(${t.state} = 'pending') = (${t.resolvedAt} IS NULL)`),
+    check("suggestions_task_version", sql`${t.taskId} IS NULL OR ${t.taskVersion} IS NOT NULL`),
+  ],
+);

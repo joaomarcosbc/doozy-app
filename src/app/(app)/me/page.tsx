@@ -9,13 +9,15 @@ import { ME } from "@/lib/domain";
 import { userServiceContext } from "@/server/auth/service-context";
 import { listQuestions, type QuestionItem as Question } from "@/server/services/brain-content";
 import { listOpenPullRequests } from "@/server/services/github-links";
+import { listSuggestions } from "@/server/services/suggestions";
+import { SuggestionList } from "@/components/suggestions/suggestion-list";
 
 export const metadata: Metadata = { title: "Precisa de mim" };
 
 /**
  * "Precisa de mim" (RF-26, PRD 5.10): what waits on João across projects. Today, the brains' open or
  * partial questions whose `Quem` has `J`, and the open PRs linked to cards (T2.8), whose review is
- * his. The AI's suggestions (Phase 3) get their own section when they exist.
+ * his, and the pending suggestions (T3.1).
  */
 export default function MePage() {
   return (
@@ -30,14 +32,30 @@ export default function MePage() {
       <Suspense fallback={null}>
         <PullRequests />
       </Suspense>
-      {/* Phase 3: the AI's suggestions waiting to be accepted or dismissed. */}
-      <section aria-labelledby="me-suggestions" className="grid gap-2">
-        <h2 id="me-suggestions" className="text-lg font-medium">
-          Sugestões
-        </h2>
-        <Empty>Ainda não: as sugestões da IA aparecem aqui quando chegarem.</Empty>
-      </section>
+      <Suspense fallback={null}>
+        <Suggestions />
+      </Suspense>
     </main>
+  );
+}
+
+/** Every pending suggestion (T3.1, RF-41), newest first: accept, edit and accept, or dismiss. */
+async function Suggestions() {
+  const svc = await userServiceContext();
+  const pending = await listSuggestions(svc, { state: "pending" });
+  return (
+    <section aria-labelledby="me-suggestions" className="grid gap-2">
+      <h2 id="me-suggestions" className="text-lg font-medium">
+        Sugestões{" "}
+        <span className="text-sm text-muted-foreground tabular-nums">({pending.length})</span>
+      </h2>
+      <SuggestionList
+        items={pending}
+        label="Sugestões pendentes"
+        showProject
+        empty="Nenhuma sugestão esperando você."
+      />
+    </section>
   );
 }
 

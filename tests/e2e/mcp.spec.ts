@@ -99,6 +99,7 @@ test("MCP: a read token lists only read tools; no token is 401", async ({ baseUR
           "get_today",
           "list_projects",
           "list_questions",
+          "list_suggestions",
           "list_tasks",
           "next_task",
           "search",

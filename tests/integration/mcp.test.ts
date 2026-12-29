@@ -21,6 +21,7 @@ const READ_TOOLS = [
   "get_today",
   "list_projects",
   "list_questions",
+  "list_suggestions",
   "list_tasks",
   "next_task",
   "search",
