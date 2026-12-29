@@ -3,14 +3,17 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { gapAnalysisBlock } from "@/lib/ai-actions";
+import type { HealthRuleResult } from "@/lib/brain-health";
 import {
   brainDocPaths,
   clipText,
   keyFilePaths,
+  keyFilePathsOfTruncated,
   MAX_ADRS_READ,
   MAX_WORKFLOWS,
   READ_MAX_BYTES,
   renderGapSources,
+  SECTION_BUDGETS,
   SOURCES_CUT_MARKER,
   SOURCES_MAX_CHARS,
   summarizeTree,
@@ -98,6 +101,49 @@ describe("keyFilePaths and brainDocPaths", () => {
     expect(adrs[0]).toBe("arquitetura/adr/0006-a.md");
     expect(adrs.at(-1)).toBe("arquitetura/adr/0025-a.md");
   });
+
+  it("a README in another format counts; README-old.md doesn't", () => {
+    expect(keyFilePaths([blob("README-old.md"), blob("readme.txt")])).toEqual(["readme.txt"]);
+    expect(keyFilePaths([blob("README.rst"), blob("README.md")])).toEqual(["README.md"]);
+    expect(keyFilePaths([blob("README")])).toEqual(["README"]);
+    expect(keyFilePaths([blob("README-old.md")])).toEqual([]);
+  });
+
+  it("never picks a symlink: CLAUDE.md -> .env.production stays out", () => {
+    const link: TreeEntry = { path: "CLAUDE.md", type: "blob", size: 15, mode: "120000" };
+    const tree = [link, blob("package.json"), blob(".env.production")];
+    expect(keyFilePaths(tree)).toEqual(["package.json"]);
+    expect(keyFilePathsOfTruncated(tree)).toEqual(["package.json", "README.md", "AGENTS.md"]);
+    const brain = [
+      { path: "PRD.md", type: "blob", size: 15, mode: "120000" } as TreeEntry,
+      { path: "adr/0001-a.md", type: "blob", size: 15, mode: "120000" } as TreeEntry,
+      blob("adr/0002-b.md"),
+    ];
+    expect(brainDocPaths(brain, "adr")).toEqual({ prd: null, adrs: ["adr/0002-b.md"] });
+  });
+
+  it("the PRD next to the plan wins, then the root one, then the shallowest", () => {
+    const tree = [blob("a/PRD-velho.md"), blob("PRD-raiz.md"), blob("produto/x/PRD-fundo.md")];
+    expect(brainDocPaths(tree, "adr").prd).toBe("PRD-raiz.md");
+    expect(brainDocPaths(tree, "adr", "produto/x/Plano.md").prd).toBe("produto/x/PRD-fundo.md");
+    expect(brainDocPaths(tree, "adr", "outro/Plano.md").prd).toBe("PRD-raiz.md");
+    expect(brainDocPaths([blob("b/c/PRD.md"), blob("z/PRD.md")], "adr").prd).toBe("z/PRD.md");
+  });
+
+  it("a cut tree adds the root names it doesn't list, to read by name", () => {
+    expect(keyFilePathsOfTruncated([blob("readme.md"), blob("src/a.ts")])).toEqual([
+      "readme.md",
+      "CLAUDE.md",
+      "AGENTS.md",
+      "package.json",
+    ]);
+    // Listed but too big: still out.
+    expect(keyFilePathsOfTruncated([blob("package.json", READ_MAX_BYTES + 1)])).toEqual([
+      "README.md",
+      "CLAUDE.md",
+      "AGENTS.md",
+    ]);
+  });
 });
 
 describe("renderGapSources", () => {
@@ -124,8 +170,68 @@ describe("renderGapSources", () => {
       ...empty,
       notes: Array.from({ length: 5_000 }, (_, i) => `nota ${i} ${"x".repeat(40)}`),
     });
-    expect(huge.length).toBeLessThanOrEqual(SOURCES_MAX_CHARS);
-    expect(huge.endsWith(SOURCES_CUT_MARKER)).toBe(true);
+    expect(huge.length).toBeLessThanOrEqual(SECTION_BUDGETS.notes);
+    expect(huge.startsWith("## Limites desta análise\n- nota 0 ")).toBe(true);
+    expect(huge.endsWith("[… seção cortada no limite de tamanho]")).toBe(true);
+  });
+
+  it("every source at its maximum: the documents are cut, the evidence still goes", () => {
+    const big = (path: string, n: number) => ({ path, text: `${path}\n${"p ".repeat(n / 2)}` });
+    const sources: GapSources = {
+      app: {
+        repo: "exemplo/app",
+        sha: "b".repeat(40),
+        truncated: true,
+        entries: Array.from({ length: 5_000 }, (_, i) => blob(`f${i}/${"d/".repeat(i % 7)}x.ts`)),
+        files: [
+          "README.md",
+          "CLAUDE.md",
+          "AGENTS.md",
+          "package.json",
+          ...Array.from({ length: MAX_WORKFLOWS }, (_, i) => `.github/workflows/w${i}.yml`),
+        ].map((p) => big(p, 100_000)),
+      },
+      brain: {
+        repo: "exemplo/brain",
+        prd: big("produto/PRD.md", 100_000),
+        adrs: Array.from({ length: MAX_ADRS_READ }, (_, i) => big(`adr/${1000 + i}-a.md`, 20_000)),
+      },
+      adrHeaders: null,
+      health: {
+        ranAt: new Date("2026-12-01T00:00:00Z"),
+        results: Array.from({ length: 20 }, (_, i) => ({
+          rule: i % 2 ? "stale_branch" : "missing_files",
+          status: "warning" as const,
+          note: "n".repeat(500),
+          findings: Array.from({ length: 50 }, (_, j) => ({
+            rule: "stale_branch",
+            severity: "warning" as const,
+            message: `achado ${i}.${j} ${"m".repeat(400)}`,
+            target: { type: "project" as const },
+          })),
+        })) as HealthRuleResult[],
+      },
+      ci: Array.from({ length: 5 }, (_, i) => ({
+        sha: `${i}`.repeat(40),
+        message: "c".repeat(2_000),
+        ci: "failure",
+      })),
+      notes: Array.from({ length: 200 }, (_, i) => `NOTA${i} ${"x".repeat(100)}`),
+    };
+    const text = renderGapSources(sources);
+    expect(text.length).toBeLessThanOrEqual(SOURCES_MAX_CHARS);
+    for (const heading of [
+      "## Brain: exemplo/brain",
+      "### Árvore de arquivos do repo do app",
+      "## Saúde do brain",
+      "## CI dos últimos commits da branch padrão",
+      "## Limites desta análise",
+    ]) {
+      expect(text).toContain(heading);
+    }
+    expect(text).toContain("- NOTA0 ");
+    expect(text).toContain("o GitHub cortou a árvore");
+    expect(text).toContain(SOURCES_CUT_MARKER);
   });
 
   it("upload brains: ADR headers only", () => {
@@ -146,7 +252,7 @@ describe("gapOutput and the request", () => {
       contextText: "ctx",
       sources: "src",
       prompt: "p",
-      schema: gapOutput(["G1", "G2"]),
+      schema: gapOutput,
     });
     const blocks = request.messages[0].content as Array<{ text: string; cache_control?: unknown }>;
     expect(blocks.map((b) => b.text)).toEqual([
@@ -164,15 +270,17 @@ describe("gapOutput and the request", () => {
       system: "s",
       contextText: "ctx",
       prompt: "p",
-      schema: gapOutput([]),
+      schema: gapOutput,
     });
     expect((request.messages[0].content as unknown[]).length).toBe(2);
   });
 
-  it("resolved ids must be the earlier ones", () => {
-    const ok = { gaps: [], resolved_earlier: ["G1"] };
-    expect(gapOutput(["G1"]).safeParse(ok).success).toBe(true);
-    expect(gapOutput([]).safeParse(ok).success).toBe(false);
+  it("resolved ids are shaped G<n>, at most 40: one schema for every run", () => {
+    const of = (ids: string[]) => gapOutput.safeParse({ gaps: [], resolved_earlier: ids }).success;
+    expect(of(["G1", "G40"])).toBe(true);
+    expect(of(["DOOZY-1"])).toBe(false);
+    expect(of(["G123"])).toBe(false);
+    expect(of(Array.from({ length: 41 }, (_, i) => `G${i + 1}`))).toBe(false);
   });
 
   it("needs a brain or an app repo", () => {
@@ -221,8 +329,8 @@ describe("GitHubAppClient.readTree", () => {
     expect(read).toEqual({
       truncated: false,
       entries: [
-        { path: "src", type: "tree", size: null },
-        { path: "src/a.ts", type: "blob", size: 12 },
+        { path: "src", type: "tree", size: null, mode: "040000" },
+        { path: "src/a.ts", type: "blob", size: 12, mode: "100644" },
       ],
     });
     expect(urls.at(-1)).toMatch(/\/repos\/acme\/horta\/git\/trees\/abc123\?recursive=1$/);

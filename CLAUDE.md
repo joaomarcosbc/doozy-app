@@ -395,8 +395,9 @@ Rules:
   `gap_analysis`): GitHub is read first, outside any transaction, by `collectGapSources` through a
   `GapReader` (`headCommit`, `readTree`, `readFile`): the app repo's tree and key files, a GitHub brain's
   PRD and ADRs; never a repo an AI-off or archived project uses (its health findings are dropped too). An
-  upload brain sends only ADR headers. Rendering and bounds are pure in `src/server/ai/gap-sources.ts`;
-  `MAX_GAP_INPUT_CHARS` caps the request. Up to 10 gaps, each a `create_task`. A gap is known by its card
+  upload brain sends only ADR headers. Symlinks (mode `120000`) are never read. Rendering and bounds are
+  pure in `src/server/ai/gap-sources.ts`: the evidence sections (limits, CI, health, tree) have reserved
+  budgets, the documents share the rest; `MAX_GAP_INPUT_CHARS` caps the request. Up to 10 gaps, each a `create_task`. A gap is known by its card
   title (fingerprint normalization): dismissed or accepted is never saved again, pending is returned;
   pending ones the model lists in `resolved_earlier` are obsoleted. Endpoints get GitHub as `ctx.github()`
   (`ApiDeps.github`, `githubClientFromEnv` in production); `apiClient`/`mcpClient` take `{ github }`.

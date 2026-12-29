@@ -7,6 +7,7 @@ import { escapeContextText } from "@/server/ai/escape";
 import {
   brainDocPaths,
   keyFilePaths,
+  keyFilePathsOfTruncated,
   renderGapSources,
   type GapSources,
   type SourceFile,
@@ -115,35 +116,39 @@ export const GAP_TASK = [
   "Em resolved_earlier, liste os ids (G1, G2…) das sugestões pendentes de <earlier> que as fontes mostram já resolvidas ou que deixaram de valer; deixe vazio se não souber.",
 ].join("\n");
 
-/** The structured output. `resolved_earlier` may only name the earlier pending ids. */
-export const gapOutput = (earlierIds: string[]) =>
-  z
-    .object({
-      gaps: z
-        .array(
-          z
-            .object({
-              category: z.enum(GAP_CATEGORIES),
-              title: text(200).describe("A lacuna, em poucas palavras"),
-              justification: text(1_800).describe(
-                "Por que falta e onde está a evidência, em português do Brasil",
-              ),
-              card: z
-                .object({
-                  title: text(200).describe("Título curto do cartão proposto"),
-                  prompt: text(4_000).describe("O prompt para um agente de código, em Markdown"),
-                  criteria: criteriaList,
-                })
-                .strict(),
-            })
-            .strict(),
-        )
-        .max(MAX_GAPS),
-      resolved_earlier: earlierIds.length
-        ? z.array(z.enum(earlierIds as [string, ...string[]])).max(earlierIds.length)
-        : z.array(z.string()).max(0),
-    })
-    .strict();
+/**
+ * The structured output. One fixed schema for every run (a schema that changed with the earlier
+ * list would change the request's prefix and miss the cache): `resolved_earlier` takes ids shaped
+ * `G<n>`, and one that names no earlier pending suggestion is ignored.
+ */
+export const gapOutput = z
+  .object({
+    gaps: z
+      .array(
+        z
+          .object({
+            category: z.enum(GAP_CATEGORIES),
+            title: text(200).describe("A lacuna, em poucas palavras"),
+            justification: text(1_800).describe(
+              "Por que falta e onde está a evidência, em português do Brasil",
+            ),
+            card: z
+              .object({
+                title: text(200).describe("Título curto do cartão proposto"),
+                prompt: text(4_000).describe("O prompt para um agente de código, em Markdown"),
+                criteria: criteriaList,
+              })
+              .strict(),
+          })
+          .strict(),
+      )
+      .max(MAX_GAPS),
+    resolved_earlier: z
+      .array(z.string().regex(/^G\d{1,2}$/))
+      .max(EARLIER_PENDING_LIMIT)
+      .describe("Ids (G1, G2…) das sugestões pendentes de <earlier> já resolvidas"),
+  })
+  .strict();
 
 export type GapAnalysisResult = AiActionResult & {
   /** Earlier pending gaps the model said are resolved, closed as obsolete. */
@@ -233,7 +238,12 @@ export async function collectGapSources(
           sha: r.sha,
           entries: r.tree.entries,
           truncated: r.tree.truncated,
-          files: await r.files(keyFilePaths(r.tree.entries)),
+          // A cut tree may not list the root files: read them by name.
+          files: await r.files(
+            r.tree.truncated
+              ? keyFilePathsOfTruncated(r.tree.entries)
+              : keyFilePaths(r.tree.entries),
+          ),
         };
       }
     } catch (error) {
@@ -247,7 +257,7 @@ export async function collectGapSources(
     try {
       const r = await read(brainRepo, "o repo do brain");
       if (r) {
-        const paths = brainDocPaths(r.tree.entries, ADR_DIR);
+        const paths = brainDocPaths(r.tree.entries, ADR_DIR, project.planPath);
         const [prd] = paths.prd ? await r.files([paths.prd]) : [];
         brain = { repo: r.fullName, prd: prd ?? null, adrs: await r.files(paths.adrs) };
       }
@@ -285,9 +295,12 @@ export async function collectGapSources(
     .select({ ranAt: brainHealthRuns.ranAt, results: brainHealthRuns.results })
     .from(brainHealthRuns)
     .where(eq(brainHealthRuns.projectId, project.id));
-  // Rules about a repo left out (its files, ADRs, branches, PRs) go only as "left out".
+  // Rules about a repo left out (its files, ADRs, branches, PRs, its commits behind
+  // `decisions_stale`) go only as "left out".
   const hidden = new Set([
-    ...(project.appRepo && !appRepo ? ["merged_pr_without_task", "stale_branch"] : []),
+    ...(project.appRepo && !appRepo
+      ? ["merged_pr_without_task", "stale_branch", "decisions_stale"]
+      : []),
     ...(project.brainSource === "github" && project.brainRepo && !brainRepo
       ? ["missing_files", "adr_proposed_stale"]
       : []),
@@ -415,7 +428,7 @@ export async function suggestGaps(
     system: AI_ACTIONS_SYSTEM,
     sources,
     prompt: questionFor(project, pending, decided),
-    schema: gapOutput(ids),
+    schema: gapOutput,
     context: { maxChars: GAP_CONTEXT_MAX_CHARS },
     effort: AI_ACTIONS_EFFORT,
     maxTokens: MAX_OUTPUT_TOKENS,
@@ -475,18 +488,40 @@ async function save(
   kept: SuggestionItem[],
   skipped: number,
 ): Promise<GapAnalysisResult> {
-  const { obsoleted, created, repeats } = await withTransaction(svc, async ({ svc: inTx }) => {
-    const obsoleted = await obsoleteSuggestions(inTx, resolved, "no_longer_applies");
-    const saved = inputs.length
-      ? await createSuggestions(inTx, inputs, { aiRunId: run.id })
-      : { created: [], repeats: [], skipped: 0 };
-    return { obsoleted, ...saved };
-  });
+  const { obsoleted, created, repeats, stillPending } = await withTransaction(
+    svc,
+    async ({ tx, svc: inTx }) => {
+      const obsoleted = await obsoleteSuggestions(inTx, resolved, "no_longer_applies");
+      const saved = inputs.length
+        ? await createSuggestions(inTx, inputs, { aiRunId: run.id })
+        : { created: [], repeats: [], skipped: 0 };
+      // The kept ones were read before the model call: João may have decided them meanwhile.
+      const stillPending = kept.length
+        ? await tx
+            .select()
+            .from(suggestions)
+            .where(
+              and(
+                inArray(
+                  suggestions.id,
+                  kept.map((s) => s.id),
+                ),
+                eq(suggestions.state, "pending"),
+              ),
+            )
+        : [];
+      return { obsoleted, ...saved, stillPending };
+    },
+  );
   const repeatPending = repeats.filter((r) => r.state === "pending");
-  const items = await suggestionItems(svc, [...created, ...repeatPending]);
-  const ids = new Set(items.map((s) => s.id));
+  const fresh = new Set([...created, ...repeatPending].map((s) => s.id));
+  const items = await suggestionItems(svc, [
+    ...created,
+    ...repeatPending,
+    ...stillPending.filter((s) => !fresh.has(s.id)),
+  ]);
   return {
-    suggestions: [...items, ...kept.filter((s) => !ids.has(s.id))],
+    suggestions: items,
     reused: false,
     created: created.length,
     skipped: skipped + repeats.length - repeatPending.length,

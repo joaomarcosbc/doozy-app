@@ -127,7 +127,8 @@ export type PullRequestCommentResult =
 
 /** What `readTree` brings: every entry's path, kind and (blobs) size in bytes. */
 export type TreeRead = {
-  entries: Array<{ path: string; type: "blob" | "tree"; size: number | null }>;
+  /** `mode` is Git's (`120000`: a symlink, never read as a file). */
+  entries: Array<{ path: string; type: "blob" | "tree"; size: number | null; mode: string }>;
   /** GitHub left entries out: the tree is over its limits. */
   truncated: boolean;
 };
@@ -698,6 +699,7 @@ export function createGitHubAppClient({
                   path: e.path,
                   type: e.type as "blob" | "tree",
                   size: typeof e.size === "number" ? e.size : null,
+                  mode: e.mode ?? "",
                 },
               ]
             : [],

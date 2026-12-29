@@ -312,19 +312,29 @@ evidence; the card is in the plan's format: the prompt becomes the description, 
 - **What goes**, besides the project's context (above):
   - from the **app repo** at its default branch's tip: the file tree, paths only (at most 400 lines; deeper
     folders are collapsed into `pasta/ (N arquivos)`; `node_modules`, `dist`, `.next`… left out), and
-    `README`, `CLAUDE.md`, `AGENTS.md`, `package.json` and up to 5 `.github/workflows/*.yml`, each cut at
-    8,000 characters (a file over 200 KB isn't downloaded);
-  - from a **GitHub brain**: the PRD (the shallowest `PRD*.md`, cut at 40,000 characters) and the newest
+    `README` (`.md` first, else `README`, `.markdown`, `.mdx`, `.txt` or `.rst`), `CLAUDE.md`, `AGENTS.md`,
+    `package.json` and up to 5 `.github/workflows/*.yml`, each cut at 8,000 characters (a file over 200 KB
+    isn't downloaded). When GitHub cut the tree, `README.md`, `CLAUDE.md`, `AGENTS.md` and `package.json`
+    are read by name even if the tree doesn't list them (a missing one is just absent);
+  - **symlinks** (Git mode `120000`) are never read, in either repo: reading `CLAUDE.md -> .env.production`
+    would send the target's path, or worse;
+  - from a **GitHub brain**: the PRD (a `PRD*.md` in the plan's folder first, then at the brain's root, then the
+    shallowest; cut at 40,000 characters) and the newest
     20 ADRs in `arquitetura/adr/` (5,000 characters each, 40,000 in all);
   - from an **upload brain**: no PRD or ADR text (the CLI doesn't send them). Only the ADR headers
     `brain-sync` sent (title, status, date), and the model is told the PRD isn't available;
   - from the database: the latest brain health run (each rule's light and up to 5 findings), the CI of the
-    default branch's last 5 commits, and the earlier gap suggestions: pending ones (title and the start of
-    the rationale) and the titles João dismissed. Accepted ones don't go.
+    default branch's last 5 commits, and the earlier gap suggestions: the newest 40 pending ones (title and
+    the start of the rationale) and the titles João dismissed (newest 40). Accepted ones don't go. The
+    repeat check reads the newest 300 decided gaps (dismissed or accepted): a title older than that bound
+    can be proposed again.
   - GitHub is read only from the project's own app and brain repos. A repo that an AI-off or archived
-    project also uses is not read at all, and health findings about it (branches, merged PRs, brain files,
-    ADRs) are dropped. A failed read becomes a line in "Limites desta análise", not a failure.
+    project also uses is not read at all, and health findings about it (branches, merged PRs, decisions
+    behind commits, brain files, ADRs) are dropped. A failed read becomes a line in "Limites desta análise", not a failure.
 - **Size**: the context is cut at 80,000 characters, `<sources>` at 120,000, the earlier list at 12,000.
+  Inside `<sources>` the small evidence sections have reserved budgets and always go: limits 4,000, CI
+  2,000, health 12,000, tree 30,000, ADR headers 6,000. The PRD, ADRs and key files share what's left, each
+  group cut in proportion to its size when they don't all fit.
   The whole request stays under `MAX_GAP_INPUT_CHARS` = 225,000 characters (about 60K tokens, under
   US$ 0.25 of input at Opus 5.5's price); the test builds an oversized project and checks it.
 - **Request layout**: the shared system prompt and `<context>` (breakpoint 1, the same prefix as the T3.5
@@ -336,8 +346,10 @@ evidence; the card is in the plan's format: the prompt becomes the description, 
   fuzzy matching: a gap reworded beyond that can come back, and the model is told the dismissed titles so it
   avoids them.
 - **Earlier pending gaps**: they stay pending across runs (they don't depend on a card version). The model
-  may list in `resolved_earlier` the ones the sources show resolved (ids `G1`, `G2`… from the question; any
-  other id is invalid output); those are closed as obsolete, as in T3.5, and may come back later.
+  may list in `resolved_earlier` the ones the sources show resolved (ids `G1`, `G2`… from the question; the
+  schema is the same every run, at most 40 ids shaped `G<n>`, and an id naming no earlier gap is ignored);
+  those are closed as obsolete, as in T3.5, and may come back later. The answer lists the new gaps and the
+  kept ones still pending when the call commits (one dismissed meanwhile isn't returned).
 - **Invalid output** (unknown category, more than 10 gaps, a card without criteria, bad JSON): an `error`
   run, no suggestion.
 

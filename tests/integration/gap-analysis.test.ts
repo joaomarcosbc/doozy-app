@@ -62,7 +62,14 @@ const PLAN = `# Plano
 `;
 
 /** A synthetic repo: its files (path → text) at one commit. */
-type FakeRepo = { sha: string; files: Record<string, string>; extra?: TreeEntry[] };
+type FakeRepo = {
+  sha: string;
+  files: Record<string, string>;
+  extra?: TreeEntry[];
+  /** GitHub cut the tree: these files exist but aren't listed. */
+  truncated?: boolean;
+  unlisted?: string[];
+};
 
 /** A GitHub stub over `repos` (by full name) that records every call. */
 function stubGitHub(repos: Record<string, FakeRepo>) {
@@ -85,17 +92,26 @@ function stubGitHub(repos: Record<string, FakeRepo>) {
         const parts = p.split("/");
         for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join("/"));
       }
+      const unlisted = new Set(r.unlisted ?? []);
       return {
         entries: [
-          ...[...folders].map((path) => ({ path, type: "tree" as const, size: null })),
-          ...Object.entries(r.files).map(([path, text]) => ({
+          ...[...folders].map((path) => ({
             path,
-            type: "blob" as const,
-            size: text.length,
+            type: "tree" as const,
+            size: null,
+            mode: "040000",
           })),
-          ...(r.extra ?? []),
+          ...Object.entries(r.files)
+            .filter(([path]) => !unlisted.has(path))
+            .map(([path, text]) => ({
+              path,
+              type: "blob" as const,
+              size: text.length,
+              mode: "100644",
+            })),
+          ...(r.extra ?? []).map((e) => ({ mode: "100644", ...e })),
         ],
-        truncated: false,
+        truncated: r.truncated ?? false,
       };
     },
     async readFile(_i, fullName, path, ref) {
@@ -303,6 +319,19 @@ describe("suggestGaps", () => {
           ],
         },
         {
+          // Counts the shared repo's commits: out too.
+          rule: "decisions_stale",
+          status: "warning",
+          findings: [
+            {
+              rule: "decisions_stale",
+              severity: "warning",
+              message: "Commits recentes sem decisão COMMITSSECRETOS",
+              target: { type: "project" },
+            },
+          ],
+        },
+        {
           rule: "plan_missing_criteria",
           status: "ok",
           findings: [],
@@ -324,6 +353,7 @@ describe("suggestGaps", () => {
     const sent = sentText(fake.requests[0]);
     expect(sent).not.toContain("SEGREDOCLIENTE");
     expect(sent).not.toContain("BRANCHSECRETA");
+    expect(sent).not.toContain("COMMITSSECRETOS");
     expect(sent.toLowerCase()).not.toContain(off.appRepo!.toLowerCase());
     expect(sent).not.toContain(off.key);
     expect(sent).toContain("O repo do app também é usado por um projeto sem IA");
@@ -432,6 +462,9 @@ describe("suggestGaps", () => {
     expect(gh.calls.some((c) => c.arg.startsWith("CLAUDE.md"))).toBe(false);
     // Only the newest 20 ADRs are read.
     expect(gh.calls.filter((c) => c.arg.startsWith("arquitetura/adr/"))).toHaveLength(20);
+    // The evidence sections survive the documents at their max.
+    expect(sources).toContain("### Árvore de arquivos do repo do app");
+    expect(sources).toContain("## Saúde do brain");
   });
 
   it("a dismissed gap never comes back; a pending one is returned as it is", async () => {
@@ -510,11 +543,75 @@ describe("suggestGaps", () => {
     expect((await suggestGaps(svc(), runtime(fake), g.key)).created).toBe(1);
   });
 
-  it("an id outside the earlier list is invalid output", async () => {
+  it("an id naming no earlier gap is ignored; one not shaped G<n> is invalid output", async () => {
     const g = await gapProject();
-    const fake = fakeAiClient(reply([], ["G9"]));
-    const error = await domainError(suggestGaps(svc(), runtime(fake), g.key));
+    const first = fakeAiClient(reply([gap("Fica pendente")]));
+    await suggestGaps(svc(), runtime(first), g.key);
+    const ignored = await suggestGaps(svc(), runtime(fakeAiClient(reply([], ["G9"]))), g.key);
+    expect(ignored).toMatchObject({ obsoleted: 0, run: { status: "ok" } });
+    expect((await gapsOf(g.project.id)).map((s) => s.state)).toEqual(["pending"]);
+
+    const error = await domainError(
+      suggestGaps(svc(), runtime(fakeAiClient(reply([], ["DOOZY-1"]))), g.key),
+    );
     expect(error.details).toMatchObject({ reason: "ai_invalid_output" });
+  });
+
+  it("the output schema is the same whatever the earlier list, so the cache can hit", async () => {
+    const g = await gapProject();
+    const fake = fakeAiClient(reply([gap("Primeira")]));
+    await suggestGaps(svc(), runtime(fake), g.key);
+    await suggestGaps(svc(), runtime(fake), g.key); // now with one pending in <earlier>
+    const [a, b] = fake.requests.map((r) => JSON.stringify(r.output_config));
+    expect(a).toBe(b);
+  });
+
+  it("a cut tree: the root key files are read by name; a symlinked one never", async () => {
+    const g = await gapProject();
+    const gh = stubGitHub({
+      [g.appRepo!]: {
+        sha: "5".repeat(40),
+        files: { ...APP_FILES, "AGENTS.md": "Agentes AGENTSHORTA." },
+        truncated: true,
+        unlisted: ["README.md", "AGENTS.md", "package.json", "CLAUDE.md"],
+        // `CLAUDE.md -> .env.production`: listed, but a symlink.
+        extra: [{ path: "CLAUDE.md", type: "blob", size: 15, mode: "120000" }],
+      },
+      [g.brainRepo]: { sha: "6".repeat(40), files: BRAIN_FILES },
+    });
+    const fake = fakeAiClient(reply([]));
+    await suggestGaps(svc(), runtime(fake), g.key, { github: gh.reader });
+    const read = gh.calls.filter((c) => c.method === "readFile" && c.repo === g.appRepo);
+    expect(read.map((c) => c.arg.split("@")[0]).sort()).toEqual([
+      ".github/workflows/ci.yml",
+      "AGENTS.md",
+      "README.md",
+      "package.json",
+    ]);
+    const sources = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+    expect(sources).toContain("READMEHORTA");
+    expect(sources).toContain("AGENTSHORTA");
+    expect(sources).not.toContain("CLAUDEHORTA");
+    expect(sources).toContain("o GitHub cortou a árvore");
+  });
+
+  it("returns only kept gaps still pending after the call", async () => {
+    const g = await gapProject();
+    const seed = await suggestGaps(
+      svc(),
+      runtime(fakeAiClient(reply([gap("Decidida já")]))),
+      g.key,
+    );
+    const id = seed.suggestions[0].id;
+    // João dismisses it while the model is answering the next run, which proposes it again.
+    const fake = fakeAiClient(() => reply([gap("Decidida já")]));
+    const original = fake.createMessage.bind(fake);
+    fake.createMessage = async (request) => {
+      await dismissSuggestion(svc(), id);
+      return original(request);
+    };
+    const r = await suggestGaps(svc(), runtime(fake), g.key);
+    expect(r.suggestions).toEqual([]);
   });
 
   it("invalid output: an error run, no suggestion", async () => {
