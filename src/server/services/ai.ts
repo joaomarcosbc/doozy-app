@@ -107,8 +107,7 @@ export function buildAiRequest(input: {
 }): AiRequest {
   // A second breakpoint after the feature's own stable material (T3.4): the prefix up to the end
   // of `<context>` stays the one every action on the project shares. `cache: false` drops both.
-  const breakpoint =
-    input.cache === false ? {} : { cache_control: { type: "ephemeral" as const } };
+  const breakpoint = input.cache === false ? {} : { cache_control: { type: "ephemeral" as const } };
   const sources: Anthropic.TextBlockParam[] = input.sources
     ? [{ type: "text", text: `<sources>\n${input.sources}\n</sources>`, ...breakpoint }]
     : [];

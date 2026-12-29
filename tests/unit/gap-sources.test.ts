@@ -316,6 +316,25 @@ describe("gapOutput and the request", () => {
     expect(request.output_config?.format?.type).toBe("json_schema");
   });
 
+  it("cache: false drops the sources breakpoint too", () => {
+    const request = buildAiRequest({
+      model: "claude-opus-5-5",
+      system: "s",
+      contextText: "ctx",
+      sources: "src",
+      prompt: "p",
+      schema: gapOutput,
+      cache: false,
+    });
+    const blocks = request.messages[0].content as Array<{ text: string; cache_control?: unknown }>;
+    expect(blocks.map((b) => b.text)).toEqual([
+      "<context>\nctx\n</context>",
+      "<sources>\nsrc\n</sources>",
+      "p",
+    ]);
+    expect(blocks.filter((b) => b.cache_control)).toEqual([]);
+  });
+
   it("without sources the request is T3.5's, so the cached prefix is the same", () => {
     const request = buildAiRequest({
       model: "claude-opus-5-5",

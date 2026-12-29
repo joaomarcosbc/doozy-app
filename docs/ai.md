@@ -296,6 +296,7 @@ To wire it (needs João: the Vercel CLI isn't installed or linked here):
    API, reading only the provider's key variable (the name the integration injects, e.g.
    `RESEND_API_KEY` for Resend), `DIGEST_EMAIL_FROM` and `DIGEST_EMAIL_TO`, and return it from
    `digestMailer()` when all three are set. Links use `BETTER_AUTH_URL` (`appBaseUrl()`).
+
 ## O que está faltando (T3.4)
 
 On demand, per project (PRD RF-45): the model compares what the brain asks with what the app repo shows and
