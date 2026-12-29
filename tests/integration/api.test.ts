@@ -1,8 +1,8 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
-import { apiRateLimits } from "@/server/db/schema";
+import { apiRateLimits, brainHealthInputs, brainHealthRuns } from "@/server/db/schema";
 import { createAgentToken, revokeAgentToken } from "@/server/services/tokens";
 
 import { apiClient } from "../helpers/api";
@@ -652,6 +652,61 @@ describe("brain-sync", () => {
     const again = await post("/projects/BSQ/brain-sync", { plan });
     expect(again.body).toMatchObject({ question_count: null, decision_count: null });
     expect((await api.get("/questions?project=BSQ", READ)).body.data).toHaveLength(3);
+  });
+
+  it("takes the brain files for the health rules (T3.2), keeping only ADR headers", async () => {
+    const p = await project("BSH");
+    await testDb.db.execute(
+      sql`UPDATE projects SET brain_source = 'upload', plan_path = 'plano.md', decisions_path = 'decisoes.md' WHERE id = ${p.id}`,
+    );
+    const res = await post("/projects/BSH/brain-sync", {
+      plan: PLAN,
+      brain_files: {
+        files: [
+          { path: "AGENTS.md", exists: false },
+          { path: "README.md", exists: true },
+          { path: "decisoes.md", exists: true },
+          { path: "plano.md", exists: true },
+          { path: "outro.md", exists: false },
+        ],
+        adr_dir: "arquitetura/adr",
+        adrs: [
+          {
+            path: "arquitetura/adr/0001-x.md",
+            head: "# ADR-0001 — X\n\n- **Status:** Proposto\n- **Data:** 01/10/2026\n\nTexto que não fica.",
+          },
+        ],
+      },
+    });
+    expect(res.status).toBe(200);
+    const [inputs] = await testDb.db
+      .select()
+      .from(brainHealthInputs)
+      .where(eq(brainHealthInputs.projectId, p.id));
+    expect(inputs.filesSource).toBe("upload");
+    expect(inputs.files?.map((f) => f.path)).toEqual([
+      "AGENTS.md",
+      "README.md",
+      "decisoes.md",
+      "plano.md",
+    ]);
+    expect(inputs.adrs).toEqual([
+      {
+        path: "arquitetura/adr/0001-x.md",
+        title: "ADR-0001 — X",
+        status: "Proposto",
+        date: "2026-10-01",
+      },
+    ]);
+    // The import ran the rules with them.
+    const [run] = await testDb.db
+      .select()
+      .from(brainHealthRuns)
+      .where(eq(brainHealthRuns.projectId, p.id));
+    const missing = run.results.find((r) => r.rule === "missing_files")!;
+    expect(missing.status).toBe("error");
+    expect(missing.findings.map((f) => f.message)).toEqual(["AGENTS.md não está no brain."]);
+    expect(run.results.find((r) => r.rule === "adr_proposed_stale")!.status).toBe("warning");
   });
 
   it("refuses an upload for a project whose brain is on GitHub", async () => {

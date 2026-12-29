@@ -2,7 +2,9 @@ import { z } from "zod";
 
 import { createColumnInput, reorderColumnsInput, updateColumnInput } from "@/lib/schemas/column";
 import { createProjectInput, updateProjectInput } from "@/lib/schemas/project";
+import { ADR_HEAD_CHARS, isAdrFile, MAX_ADRS, parseAdrHeader } from "@/server/brain/health/adr";
 import { listProjectActivity } from "@/server/services/activity";
+import { expectedBrainFiles, storeHealthInputs } from "@/server/services/brain-health";
 import { nextTask } from "@/server/services/agent-work";
 import { conflict } from "@/server/services/errors";
 import { importPlan, PLAN_MAX_CHARS } from "@/server/services/plan-import";
@@ -54,6 +56,27 @@ const brainSyncBody = z
       .nullable()
       .optional()
       .meta({ description: "The brain commit the files come from, if known" }),
+    brain_files: z
+      .object({
+        files: z
+          .array(z.object({ path: z.string().min(1).max(300), exists: z.boolean() }).strict())
+          .max(20),
+        adr_dir: z.string().min(1).max(300),
+        adrs: z
+          .array(
+            z
+              .object({ path: z.string().min(1).max(300), head: z.string().max(ADR_HEAD_CHARS) })
+              .strict(),
+          )
+          .max(MAX_ADRS)
+          .nullable(),
+      })
+      .strict()
+      .optional()
+      .meta({
+        description:
+          "For the brain health rules (T3.2): whether each expected file exists (`AGENTS.md`, `README.md`, the decisions log, the plan) and the start of each ADR in `adr_dir` (null when the folder doesn't exist). Only headers are kept. Absent: the last ones sent stay",
+      }),
   })
   .strict();
 
@@ -161,6 +184,23 @@ export const projectEndpoints = [
       if (project.brainSource === "github") {
         throw conflict("The project's brain is on GitHub; its plan is imported from there", {
           reason: "brain_on_github",
+        });
+      }
+      if (body.brain_files) {
+        // Saved first: the health run that ends the import reads them.
+        const expected = expectedBrainFiles(project);
+        const { files, adr_dir: adrDir, adrs } = body.brain_files;
+        await storeHealthInputs(svc, project.id, {
+          brain: {
+            source: "upload",
+            files: files.filter((f) => expected.includes(f.path)),
+            adrDir,
+            adrs: adrs
+              ? adrs
+                  .filter((a) => isAdrFile(a.path.split("/").pop() ?? ""))
+                  .map((a) => parseAdrHeader(a.path, a.head))
+              : null,
+          },
         });
       }
       return out.planImport(

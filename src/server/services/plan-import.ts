@@ -21,6 +21,7 @@ import {
   type DecisionsSummary,
   type QuestionsSummary,
 } from "./brain-content";
+import { runBrainHealthAfterImport } from "./brain-health";
 import { firstColumnOf } from "./columns";
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { conflict, notFound, validationFailed } from "./errors";
@@ -159,7 +160,10 @@ export async function importPlan(
     if (project.archivedAt) {
       throw conflict("The project is archived", { reason: "project_archived" });
     }
-    return applyPlan(ctx, project, cards, plan, source.source, source);
+    const row = await applyPlan(ctx, project, cards, plan, source.source, source);
+    // Brain health (T3.2) on what was just imported, as a savepoint: it can't fail the import.
+    await runBrainHealthAfterImport(ctx.tx, project.id);
+    return row;
   });
 }
 

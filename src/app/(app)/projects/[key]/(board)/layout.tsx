@@ -1,5 +1,6 @@
 import {
   GitCommitHorizontal,
+  HeartPulse,
   History,
   Lightbulb,
   MessageCircleQuestionMark,
@@ -84,6 +85,13 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           >
             <GitCommitHorizontal aria-hidden />
             Repo
+          </Link>
+          <Link
+            href={`/projects/${project.key}/health`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <HeartPulse aria-hidden />
+            Saúde
           </Link>
           <Link
             href={`/projects/${project.key}/suggestions`}
