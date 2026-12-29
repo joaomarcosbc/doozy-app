@@ -3,7 +3,10 @@ import { Suspense } from "react";
 
 import { loadCardExtras } from "@/components/tasks/card-extras";
 import { TaskPanel } from "@/components/tasks/task-panel";
+import { AI_ACTION_BLOCK_MESSAGES, type AiActionBlock } from "@/lib/ai-actions";
 import { todayISO } from "@/lib/dates";
+import { aiStatus } from "@/server/ai";
+import { cardAiActionsBlock } from "@/server/services/ai-actions";
 import { userServiceContext } from "@/server/auth/service-context";
 import { DomainError } from "@/server/services/errors";
 import { agentPromptFor, getTaskPlanContext } from "@/server/services/task-plan";
@@ -33,11 +36,13 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
     redirect(`/projects/${task.project.key}/tasks/${task.number}`);
   }
   const today = todayISO();
-  const [labels, extras, plan] = await Promise.all([
+  const [labels, extras, plan, aiBlocks] = await Promise.all([
     task.project ? listLabels(svc, task.project.id) : [],
     loadCardExtras(svc, task.id, today),
     getTaskPlanContext(svc, task),
+    cardAiActionsBlock(svc, aiStatus(), task),
   ]);
+  const message = (block: AiActionBlock | null) => (block ? AI_ACTION_BLOCK_MESSAGES[block] : null);
   const agentPrompt = task.project
     ? agentPromptFor({ ...task, project: task.project }, plan)
     : undefined;
@@ -53,6 +58,7 @@ async function Task({ params }: Pick<PageProps<"/projects/[key]/tasks/[n]">, "pa
       history={extras.history}
       plan={plan}
       agentPrompt={agentPrompt}
+      ai={{ split: message(aiBlocks.split), criteria: message(aiBlocks.criteria) }}
     />
   );
 }

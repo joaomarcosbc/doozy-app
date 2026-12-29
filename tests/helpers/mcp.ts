@@ -7,21 +7,26 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import type { Database } from "@/server/db/client";
 import { handleMcp } from "@/server/mcp/server";
+import type { AiRuntime } from "@/server/services/ai";
 
 export const MCP_URL = "http://doozy.test/api/mcp";
 
-export function mcpFetch(db: () => Database) {
+/** `ai`: the AI the tools get (a fake client in tests); absent, AI is off. */
+export type McpOptions = { ai?: () => AiRuntime };
+
+export function mcpFetch(db: () => Database, options: McpOptions = {}) {
   const deps = {
     db,
     actor: (headers: Headers) => actorFromHeaders(headers, { db, sessionUser: async () => null }),
+    ai: options.ai,
   };
   return (url: string | URL, init?: RequestInit) => handleMcp(new Request(url, init), deps);
 }
 
-export async function mcpClient(db: () => Database, token: string) {
+export async function mcpClient(db: () => Database, token: string, options: McpOptions = {}) {
   const client = new Client({ name: "doozy-tests", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
-    fetch: mcpFetch(db),
+    fetch: mcpFetch(db, options),
     requestInit: { headers: { authorization: `Bearer ${token}` } },
   });
   await client.connect(transport);

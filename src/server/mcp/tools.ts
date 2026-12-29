@@ -16,6 +16,7 @@ import {
 } from "@/server/api/endpoints/tasks";
 import type { Serializers } from "@/server/api/serialize";
 import type * as S from "@/server/api/schemas";
+import type { AiRuntime } from "@/server/services/ai";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
 import { validationFailed } from "@/server/services/errors";
 
@@ -23,7 +24,7 @@ type Out<T extends z.ZodType> = z.output<T>;
 type TaskOut = Out<typeof S.taskResponse>;
 type TaskDetailOut = Out<typeof S.taskDetailResponse>;
 
-export type ToolContext = { svc: ServiceContext; out: Serializers };
+export type ToolContext = { svc: ServiceContext; out: Serializers; ai: () => AiRuntime };
 
 /** What a tool answers: a short text for the model plus the API's JSON. */
 export type ToolAnswer = { text: string; data: Record<string, unknown> };
@@ -89,6 +90,7 @@ async function call<T = unknown>(
     query: (input.query ?? {}) as never,
     body: body as never,
     expectedVersion: input.expectedVersion,
+    ai: ctx.ai,
   })) as T;
 }
 
@@ -560,7 +562,71 @@ export const TOOLS: Tool[] = [
       };
     },
   }),
+  ...aiTools(),
 ];
+
+/**
+ * T3.5: the AI actions. Each creates pending suggestions only (never applies them: João accepts
+ * in the app), costs from the month's AI budget, and needs the project's AI analysis on.
+ */
+function aiTools(): Tool[] {
+  type Result = Out<typeof S.aiActionResponse>;
+  const text = (r: Result) => {
+    const lines = r.suggestions.map(
+      (s) =>
+        `${s.task ? `${s.task.ref} ` : ""}[${s.kind}] ${oneLineText(s.rationale, 400)} (suggestion ${s.id})`,
+    );
+    const head = r.reused
+      ? "An earlier pending suggestion still applies (the AI wasn't called again):"
+      : r.suggestions.length
+        ? `Suggested (pending: João accepts or dismisses it in the app; cost US$ ${r.run?.cost_usd.toFixed(4) ?? "0"}):`
+        : "Nothing new: the AI repeated a suggestion João already dismissed.";
+    return [head, ...lines].join("\n");
+  };
+  const NOTE =
+    " Creates a pending suggestion only: nothing changes until João accepts it in the app. Uses the month's AI budget, so call it when the answer matters, not in a loop. Fails with conflict when the project's AI analysis is off (details.reason ai_not_enabled), the project is archived, or the monthly cap is reached (ai_budget_reached). A still-valid pending suggestion from an earlier call is returned instead, at no cost.";
+  return [
+    tool({
+      name: "suggest_next_task",
+      title: "Ask the AI which card should be next",
+      description:
+        "The AI's pick among next_task's first ready cards (up to 5), weighing priority, due date, risk, dependencies and the brain's questions, with the reason. Unlike next_task (a rule, free), this calls the model. The suggestion moves the card to todo when it's in the backlog, or is a note naming it." +
+        NOTE,
+      scope: "write",
+      input: z.object({ project: projectKey }).strict(),
+      run: async (ctx, input) => {
+        const r = await call<Result>("suggestNextTask", ctx, { params: { key: input.project } });
+        return { text: text(r), data: r };
+      },
+    }),
+    tool({
+      name: "suggest_split",
+      title: "Ask the AI to split a card",
+      description:
+        "Proposes splitting a project card into 2–6 subtasks in the plan's format (title, prompt, acceptance criteria). If João accepts, the parts become cards in the same project and the card stays." +
+        NOTE,
+      scope: "write",
+      input: z.object({ ref }).strict(),
+      run: async (ctx, input) => {
+        const r = await call<Result>("suggestSplit", ctx, { params: { ref: input.ref } });
+        return { text: text(r), data: r };
+      },
+    }),
+    tool({
+      name: "suggest_criteria",
+      title: "Ask the AI to write a card's acceptance criteria",
+      description:
+        "Proposes 1–10 verifiable acceptance criteria for a manual card (or a plan card whose plan has none); if João accepts, they're added to its checklist. Plan cards with criteria are refused (criteria_in_plan): the brain owns them." +
+        NOTE,
+      scope: "write",
+      input: z.object({ ref }).strict(),
+      run: async (ctx, input) => {
+        const r = await call<Result>("suggestCriteria", ctx, { params: { ref: input.ref } });
+        return { text: text(r), data: r };
+      },
+    }),
+  ];
+}
 
 /** Markdown on one line, without emphasis markers, for a list item. */
 function oneLineText(md: string, max = 160): string {

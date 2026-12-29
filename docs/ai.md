@@ -1,8 +1,8 @@
 # AI
 
 Doozy can ask Claude (Anthropic API) for **suggestions**. João accepts, edits or dismisses each one. Nothing
-is ever applied on its own (PRD, ADR-0004 in the brain). This is the base (T3.1): client, context, cost,
-budget and the suggestions screens. The features that generate suggestions come in later tasks.
+is ever applied on its own (PRD, ADR-0004 in the brain). The base (T3.1) is the client, context, cost,
+budget and the suggestions screens. T3.5 adds the card and project actions (next task, split, criteria).
 
 ## Setup
 
@@ -35,8 +35,8 @@ with AI off (or archived) uses as its app or brain repo. This matters because a 
 `src/server/ai/escape.ts`), so it can't close the context's tags. The model is told so, and `runAi`
 decodes those entities in its output before validating it.
 
-Manual cards, descriptions, comments and checklists never go. A project that is off is never part of a
-request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
+Manual cards, descriptions, comments and checklists never go in the context. The card actions (below) add
+only the cards João (or an agent) asked about. A project that is off is never part of a request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
 is on, nothing is sent and no run is recorded.
 
 ### Known limits
@@ -89,12 +89,54 @@ They show on `/me`, on `/projects/KEY/suggestions`, through `GET /api/v1/suggest
 - **Deleted card**: the suggestion stays (`task_id` becomes null), so the history keeps its link. A pending
   one about that card can only be dismissed.
 
+## Card and project actions (T3.5)
+
+Three actions (PRD RF-46, RF-47), in `src/server/services/ai-actions.ts`. Each one only creates pending
+suggestions. Each needs the project's AI on and the project active, and runs under the same budget and
+`ai_runs` rules as everything else.
+
+| Action                         | Where                                                                               | Purpose     | Suggestion                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------- |
+| Próxima tarefa (IA)            | board header; `POST /projects/{key}/suggestions/next-task`; MCP `suggest_next_task` | `next_task` | `move_task` to `todo` if the pick is in the backlog, otherwise a `note`       |
+| Quebrar em subtarefas          | card panel; `POST /tasks/{ref}/suggestions/split`; MCP `suggest_split`              | `split`     | one `split_task`, 2–6 parts (title, prompt as description, criteria)          |
+| Escrever critérios (de aceite) | card panel; `POST /tasks/{ref}/suggestions/criteria`; MCP `suggest_criteria`        | `split`     | one `add_criteria`, 1–10 criteria (manual cards, or a plan card without them) |
+
+- **Next task**: the candidates are `next_task`'s first five ready cards, in its order. The model must
+  answer with one of their refs: the output schema is an enum of them, so any other card is invalid output
+  (an `error` run, no suggestion). It weighs priority, due date, risk, dependencies and the brain's
+  questions, and says why. No ready card: refused before anything is sent.
+- **Split**: accepting creates the parts in the card's project (each ends with `Parte de KEY-N.` and gets
+  its criteria as checklist) and comments on the card with their refs. The card stays as it is. No
+  dependency is added between them.
+- **Criteria**: refused (`criteria_in_plan`) on a card still in the plan whose plan has criteria. Those
+  belong to the brain.
+- **What goes**: the project's context (above), plus the cards asked about. For next task, each
+  candidate's ref, plan ref, phase, title, status, priority, due date and done dependencies (a manual
+  candidate's title too, but never its description). For split and criteria, the one card: title, status,
+  phase, the plan's prompt, criteria and pendencies, its checklist and, for a manual card, its description.
+  Comments never go.
+- **No repeat spend**: if a pending suggestion from the same action still applies (its card didn't change),
+  it is returned instead (`reused`) and the model isn't called. Dismiss it to ask again. A proposal equal to
+  a dismissed one is not saved (`skipped`).
+- **Who**: the buttons are Server Actions for João's session. Agents need a write token, and the calls
+  count in the rate limit. Accepting stays João's, in the app.
+- **Buttons off**: without a key, with a model that has no price, with the project's AI off or archived,
+  or with the month's cap reached, the buttons are disabled and the reason shows next to them
+  (`src/lib/ai-actions.ts`). Rendering reads the database only; it never calls the model.
+- **Prompt caching**: the request puts `cache_control` at the end of `<context>`. The next action on the
+  same project, with the same instructions, reads the context from the cache. A context smaller than the
+  model's minimum isn't cached; that's harmless.
+
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
   price per run.
 - Sensitive-content marking (ADR-0004) is not implemented (see Known limits above).
 - The fingerprint blocks pending and dismissed duplicates only; accepted suggestions may return.
+- T3.5: writing criteria uses the `split` purpose and origin (PRD 5.14 lists no other, and a new enum value
+  would need a migration). The kind (`add_criteria`) tells them apart.
+- T3.5: the card actions send the asked card's own text (for a manual card, its description and checklist),
+  which the T3.1 context never sends. Without it there is nothing to write criteria for.
 
 ## Manual test with the real key (pendency P5)
 

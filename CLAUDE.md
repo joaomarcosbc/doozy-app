@@ -236,6 +236,8 @@ Rules:
   isn't `answered` (or wasn't imported). `get_task_prompt` is `agentPromptFor` (`task-plan.ts`), the card
   page's prompt. `link_pull_request` writes a `task_links` row (`moves_card` true, `state` null until a
   webhook) without calling GitHub; the PR number is normalized (`007` → `7`).
+- AI tools (T3.5): `suggest_next_task`, `suggest_split`, `suggest_criteria` (write scope; see AI below). They
+  only create suggestions; accepting stays João's, in the app.
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
 
@@ -365,6 +367,22 @@ Rules:
   João confirmed at, and it must still be current. A deleted card sets `task_id` null. Screens: `/me`,
   `/projects/[key]/suggestions`, usage at `/settings/ai`. `GET /api/v1/suggestions` and MCP
   `list_suggestions` list them.
+- AI actions (T3.5, `src/server/services/ai-actions.ts`), each on `runAi`, each ending in pending
+  suggestions only: `suggestNextTask` (`readyTasks` in `agent-work.ts`, `next_task`'s first 5 ready cards;
+  the output schema is `z.enum` of their refs, so another card is invalid output; `move_task` to `todo` from
+  the backlog, else a `note`), `suggestSplit` (`split_task`, 2–6 parts; accepting also comments on the card)
+  and `suggestCriteria` (`add_criteria`, 1–10; refused with `criteria_in_plan` on a plan card that has
+  criteria). Purposes `next_task` and `split` (criteria too: no new enum value). They send the project's
+  context plus the cards asked about (`<candidates>`: ref, title, status, priority, due; `<card>`: the plan's
+  prompt, criteria, pendencies, the checklist and, for a manual card, its description). A non-stale pending
+  suggestion of the same action is returned instead (`reused`, no call). Eligibility rules and PT-BR reasons
+  for the disabled buttons: `src/lib/ai-actions.ts`; `aiActionsBlock` / `cardAiActionsBlock` read the DB only.
+  Entry points: Server Actions `src/app/(app)/ai-actions.ts` (João), `POST /projects/{key}/suggestions/next-task`,
+  `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP `suggest_next_task`, `suggest_split`,
+  `suggest_criteria` (write scope). Endpoints get the AI as `ctx.ai()` (`ApiDeps.ai`; absent = off);
+  `apiClient(db, { ai })` and `mcpClient(db, token, { ai })` take a fake.
+- The request caches up to the end of `<context>` (`cache_control` on that block); put what varies in the
+  prompt, after it.
 
 ## PWA
 

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 
-import { and, count, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
-import type { SuggestionKind } from "@/lib/domain";
+import type { SuggestionKind, SuggestionOrigin } from "@/lib/domain";
 import {
   listSuggestionsInput,
   newSuggestionInput,
@@ -16,6 +16,7 @@ import { SYSTEM_ACTOR } from "@/server/auth/actor";
 import { projects, suggestions, tasks } from "@/server/db/schema";
 
 import { requireUserActor } from "./access";
+import { addComment } from "./comments";
 import { withTransaction, type ServiceContext } from "./context";
 import { conflict, notFound, validationFailed } from "./errors";
 import { findProject } from "./projects";
@@ -209,6 +210,38 @@ export async function getSuggestion(svc: ServiceContext, id: string): Promise<Su
   return item;
 }
 
+/**
+ * The pending suggestions of one origin about a card (or, without `taskId`, about the project
+ * and its cards), of these kinds, oldest first. T3.5 reuses them instead of asking the model again.
+ */
+export async function pendingSuggestions(
+  svc: ServiceContext,
+  filter: {
+    projectId: string;
+    taskId?: string;
+    origin: SuggestionOrigin;
+    kinds: SuggestionKind[];
+  },
+): Promise<SuggestionItem[]> {
+  const rows = await svc.db
+    .select()
+    .from(suggestions)
+    .where(
+      and(
+        eq(suggestions.projectId, filter.projectId),
+        filter.taskId ? eq(suggestions.taskId, filter.taskId) : undefined,
+        eq(suggestions.origin, filter.origin),
+        inArray(suggestions.kind, filter.kinds),
+        eq(suggestions.state, "pending"),
+      ),
+    )
+    .orderBy(asc(suggestions.createdAt), asc(suggestions.id));
+  return withTargets(svc, rows);
+}
+
+/** Rows as the screens and the API show them, with their project and card. */
+export const suggestionItems = (svc: ServiceContext, rows: Suggestion[]) => withTargets(svc, rows);
+
 async function withTargets(svc: ServiceContext, rows: Suggestion[]): Promise<SuggestionItem[]> {
   const projectIds = [...new Set(rows.map((r) => r.projectId).filter((id) => id !== null))];
   const taskIds = [...new Set(rows.map((r) => r.taskId).filter((id) => id !== null))];
@@ -401,6 +434,9 @@ async function apply(
         await addCriteria(created.id, part.criteria);
         refs.push(await refOf(created));
       }
+      // The parent stays (a plan card is the brain's); its history points at the parts. No
+      // dependency is added: that would take the dependency lock after these row locks.
+      await addComment(system, task!.id, { bodyMd: `Quebrado em subtarefas: ${refs.join(", ")}.` });
       return refs;
     }
     case "note":

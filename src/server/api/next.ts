@@ -1,5 +1,6 @@
 import "server-only";
 
+import { aiRuntime } from "@/server/ai";
 import { getCurrentUser } from "@/server/auth";
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import { getDb } from "@/server/db/client";
@@ -11,6 +12,7 @@ import { routeHandlers } from "./router";
 const deps = (): ApiDeps => ({
   db: getDb,
   actor: (headers) => actorFromHeaders(headers, { db: getDb, sessionUser: getCurrentUser }),
+  ai: aiRuntime,
 });
 
 /** For route files under src/app/api/v1. */

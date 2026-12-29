@@ -19,6 +19,13 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   ai_failed: "A chamada à IA falhou. Tente de novo mais tarde.",
   ai_invalid_output: "A resposta da IA veio num formato inválido e foi descartada.",
   suggestion_target_gone: "O cartão desta sugestão foi apagado. Descarte a sugestão.",
+  ai_project_archived: "O projeto está arquivado. Nada foi enviado à IA.",
+  no_ready_task:
+    "Nenhum cartão está pronto: todos estão bloqueados, esperam dependência ou pendência, estão em revisão ou com alguém. Nada foi enviado à IA.",
+  task_in_inbox: "Mande o cartão para um projeto antes de pedir isso à IA.",
+  card_archived: "O cartão está arquivado.",
+  card_done: "O cartão já está feito; não há o que quebrar.",
+  criteria_in_plan: "Os critérios deste cartão vêm do plano do brain; edite-os lá.",
 };
 
 /**

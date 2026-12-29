@@ -78,7 +78,7 @@ describe("aiConfig", () => {
 });
 
 describe("buildAiRequest", () => {
-  it("puts the rules and the feature's instructions in system, the context in the message", () => {
+  it("puts the rules and the feature's instructions in system, the context (cached) in the message", () => {
     const request = buildAiRequest({
       model: "claude-opus-5-5",
       system: "Ache lacunas.",
@@ -93,7 +93,14 @@ describe("buildAiRequest", () => {
       messages: [
         {
           role: "user",
-          content: '<context>\n<project key="ABC">…</project>\n</context>\n\nO que falta?',
+          content: [
+            {
+              type: "text",
+              text: '<context>\n<project key="ABC">…</project>\n</context>',
+              cache_control: { type: "ephemeral" },
+            },
+            { type: "text", text: "O que falta?" },
+          ],
         },
       ],
       output_config: { effort: "medium", format: { type: "json_schema" } },
