@@ -35,7 +35,8 @@ export type HealthSnapshot = {
   mergedPulls: Array<{ number: number; title: string; url: string; citesCard: boolean }> | null;
   /** Expected brain files and whether each exists; null when never checked. */
   brainFiles: {
-    files: Array<{ path: string; exists: boolean }>;
+    /** `exists` null: the file is expected but the check didn't cover it (its path changed since). */
+    files: Array<{ path: string; exists: boolean | null }>;
     /** The ADR folder's headers; null when the folder wasn't found or read. */
     adrs: AdrHeader[] | null;
     adrDir: string;

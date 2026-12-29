@@ -302,6 +302,67 @@ describe("stale_branch (RF-43)", () => {
   });
 });
 
+describe("exact boundaries", () => {
+  it("decisoes.md: 30 days without an entry is fine, 31 is not", () => {
+    const at = (days: number) =>
+      run("decisions_stale", snapshot({ decisions: { dates: [isoDaysAgo(days)], path: null } }))
+        .findings;
+    expect(at(30)).toEqual([]);
+    expect(at(31)).toHaveLength(1);
+  });
+  it("ADR: proposed 30 days ago is fine, 31 is not", () => {
+    const at = (days: number) =>
+      run(
+        "adr_proposed_stale",
+        snapshot({
+          brainFiles: {
+            ...snapshot().brainFiles!,
+            adrs: [{ path: "a.md", title: null, status: "Proposto", date: isoDaysAgo(days) }],
+          },
+        }),
+      ).findings;
+    expect(at(30)).toEqual([]);
+    expect(at(31)).toHaveLength(1);
+  });
+  it("branch: 14 days without a commit is fine, 15 is not", () => {
+    const at = (days: number) =>
+      run(
+        "stale_branch",
+        snapshot({
+          branches: {
+            defaultBranch: "main",
+            items: [{ name: "feat/x", committedAt: daysAgo(days) }],
+            complete: true,
+          },
+        }),
+      ).findings;
+    expect(at(14)).toEqual([]);
+    expect(at(15)).toHaveLength(1);
+  });
+  it("done without PR: done 30 days ago still counts, 31 doesn't", () => {
+    const at = (days: number) =>
+      run(
+        "done_without_pr",
+        snapshot({ tasks: [task({ status: "done", completedAt: daysAgo(days) })] }),
+      ).findings;
+    expect(at(30)).toHaveLength(1);
+    expect(at(31)).toEqual([]);
+  });
+});
+
+describe("missing_files with a path the check didn't cover", () => {
+  it("is no data, not ok; a known missing file still shows, with a note", () => {
+    const s = snapshot();
+    s.brainFiles!.files[3].exists = null;
+    const out = RULES.missing_files(s, NOW);
+    expect(out).toEqual({ noData: "Ainda não conferido: produto/Plano.md." });
+    s.brainFiles!.files[0].exists = false;
+    const both = RULES.missing_files(s, NOW);
+    expect(both).toMatchObject({ note: "Ainda não conferido: produto/Plano.md." });
+    expect("findings" in both && both.findings).toHaveLength(1);
+  });
+});
+
 describe("evaluateHealth", () => {
   it("gives every rule a light: ok, its severity, or no data", () => {
     const s = snapshot({ tasks: [task({ planCriteria: [] })], brainFiles: null });

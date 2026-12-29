@@ -1,5 +1,5 @@
 {
-  "id": "e78f1b91-acce-487f-accf-74ac42f53f1f",
+  "id": "1fbb4049-5f7a-4238-90d0-19ecd10e2bf1",
   "prevId": "60400a9d-b790-44aa-95bc-e512852f5131",
   "version": "7",
   "dialect": "postgresql",
@@ -647,6 +647,12 @@
           "name": "files_source",
           "type": "brain_source",
           "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "files_repo": {
+          "name": "files_repo",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

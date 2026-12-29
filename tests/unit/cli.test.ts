@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -226,6 +226,29 @@ describe("sync-brain and the other brain files", () => {
     expect((sent[1].brain_files as { adrs: unknown }).adrs).toBeNull();
     await syncBrain(stub(["plan"], sent), project, { dir, home: dir, cwd: dir });
     expect(sent[2]).not.toHaveProperty("brain_files");
+  });
+
+  it("skips ADR symlinks and folders; a missing OpenAPI document sends only the plan", async () => {
+    const adr = join(dir, "arquitetura", "adr");
+    await mkdir(join(adr, "pasta.md"), { recursive: true });
+    await writeFile(join(dir, "fora.md"), "# Fora do brain");
+    await symlink(join(dir, "fora.md"), join(adr, "0002-link.md"));
+    await writeFile(join(adr, "0001-x.md"), "# ADR-0001 — X\n- **Status:** Aceito\n");
+    const sent: Array<Record<string, unknown>> = [];
+    await syncBrain(stub(["plan", "brain_files"], sent), project, { dir, home: dir, cwd: dir });
+    const adrs = (sent[0].brain_files as { adrs: Array<{ path: string }> }).adrs;
+    expect(adrs.map((a) => a.path)).toEqual(["arquitetura/adr/0001-x.md"]);
+
+    const broken = stub(["plan", "brain_files", "decisions"], sent);
+    const noDoc: ApiClient = {
+      ...broken,
+      request: (method, path, options) =>
+        path === "/openapi.json"
+          ? Promise.reject(new ApiError(503, "unavailable", "indisponível", {}))
+          : broken.request(method, path, options),
+    };
+    await syncBrain(noDoc, project, { dir, home: dir, cwd: dir });
+    expect(sent[1]).toEqual({ plan: "# Plano", commit_sha: null });
   });
 
   it("reads the OpenAPI document once, even when the project has only a plan", async () => {

@@ -888,6 +888,11 @@ export const brainHealthInputs = pgTable("brain_health_inputs", {
   adrDir: text("adr_dir"),
   /** Where the files came from (`github` or `upload`): another source's files don't count. */
   filesSource: brainSource("files_source"),
+  /**
+   * The GitHub brain repo the files were read from (lowercase); null for an upload. Another repo's
+   * files don't count, and they're cleared when it stops being any project's brain.
+   */
+  filesRepo: text("files_repo"),
   filesCheckedAt: timestamp("files_checked_at", { withTimezone: true }),
   branchesRepo: text("branches_repo"),
   defaultBranch: text("default_branch"),

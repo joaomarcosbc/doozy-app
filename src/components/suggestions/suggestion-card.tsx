@@ -36,7 +36,8 @@ type Props = {
 };
 
 /**
- * One suggestion (T3.1, PRD 5.14): what it proposes and why, with "Aceitar", "Editar" (then
+ * One suggestion (T3.1, PRD 5.14): what it proposes and why, with "Aceitar" ("Ciente" for a
+ * note, which applies nothing), "Editar" (then
  * "Aceitar edição") and "Descartar". A card that changed since asks for "Aceitar mesmo assim".
  */
 export function SuggestionCard({ suggestion: s, showProject = false, accept, dismiss }: Props) {
@@ -120,7 +121,14 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
             {gone ? null : (
               <Button type="submit" size="sm" disabled={busy}>
                 <Check aria-hidden />
-                {stale ? "Aceitar mesmo assim" : editing ? "Aceitar edição" : "Aceitar"}
+                {/* A note applies nothing: accepting it is acknowledging it. */}
+                {s.kind === "note"
+                  ? "Ciente"
+                  : stale
+                    ? "Aceitar mesmo assim"
+                    : editing
+                      ? "Aceitar edição"
+                      : "Aceitar"}
               </Button>
             )}
             {s.kind !== "note" && !gone ? (

@@ -229,9 +229,9 @@ export async function syncRepoActivityAction(ref: unknown): Promise<FormState> {
  */
 export async function runBrainHealthAction(ref: unknown): Promise<FormState> {
   const svc = await userServiceContext();
-  const id = z.uuid().parse(ref);
   let message: string;
   try {
+    const id = z.uuid().parse(ref);
     const result = await runBrainHealthNow(svc, id);
     if (!result.run) {
       return { ok: false, message: "Vincule um brain ou um repo do app para ver a saúde." };

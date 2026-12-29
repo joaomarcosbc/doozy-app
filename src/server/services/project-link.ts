@@ -8,7 +8,7 @@ import { diffFields } from "./diff";
 import { notFound, validationFailed } from "./errors";
 import { listInstalledRepos } from "./github";
 import { findProject, type Project } from "./projects";
-import { forgetOrphanRepos } from "./repo-retention";
+import { forgetHealthOfOldLink, forgetOrphanRepos } from "./repo-retention";
 import { parseInput } from "./validation";
 import { updateVersioned } from "./versioning";
 
@@ -70,10 +70,20 @@ export async function updateProjectLink(
         diff: changes,
       });
     }
-    // The old app repo's activity goes with it, unless another project still uses it (T2.9).
-    if (before.appRepo && before.appRepo.toLowerCase() !== after.appRepo?.toLowerCase()) {
+    // The old app repo's activity goes with it, unless another project still uses it (T2.9), and
+    // so do the old brain's files kept for the health rules (T3.2).
+    const oldBrain =
+      before.brainSource === "github" &&
+      before.brainRepo &&
+      (after.brainSource !== "github" ||
+        before.brainRepo.toLowerCase() !== after.brainRepo?.toLowerCase());
+    if (
+      oldBrain ||
+      (before.appRepo && before.appRepo.toLowerCase() !== after.appRepo?.toLowerCase())
+    ) {
       await forgetOrphanRepos(tx);
     }
+    await forgetHealthOfOldLink(tx, before, after);
     return after;
   });
 }

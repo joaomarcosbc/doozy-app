@@ -141,8 +141,8 @@ installation.
   kept 30 days.
 - Brain health (T3.2): the `brain-health` schedule (`vercel.ts`, daily at 06:00 America/Sao_Paulo) calls
   `POST /api/brain-health` with the same `CRON_SECRET`. For each live project with a brain or an app repo
-  it reads, in at most two GraphQL queries, whether the brain's `AGENTS.md`, `README.md`, decisions log and
-  plan exist and the headers of `arquitetura/adr/*.md`, and the app repo's branches (first 100) with their
+  it reads, by GraphQL (one query for the brain, one per 100 branches), whether the brain's `AGENTS.md`, `README.md`, decisions log and
+  plan exist and the headers of `arquitetura/adr/*.md`, and the app repo's branches (up to 300) with their
   last commit; then it runs the rules. It needs no new permission (Contents and Metadata, read). Without
   `CRON_SECRET` the route answers `503`; the rules still run after each import and on **Rodar agora**.
 - `installation` and `installation_repositories` keep `github_installations` up to date.

@@ -4,6 +4,7 @@ CREATE TABLE "brain_health_inputs" (
 	"adrs" jsonb,
 	"adr_dir" text,
 	"files_source" "brain_source",
+	"files_repo" text,
 	"files_checked_at" timestamp with time zone,
 	"branches_repo" text,
 	"default_branch" text,

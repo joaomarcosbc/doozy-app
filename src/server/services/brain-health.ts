@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import {
   HEALTH_RULE_LABELS,
@@ -6,8 +6,8 @@ import {
   type HealthRuleResult,
   type HealthTrigger,
 } from "@/lib/brain-health";
-import type { BrainSource } from "@/lib/domain";
-import type { NewSuggestionInput } from "@/lib/schemas/suggestion";
+import type { BrainSource, SuggestionState } from "@/lib/domain";
+import { SUGGESTION_ACTIONS, type NewSuggestionInput } from "@/lib/schemas/suggestion";
 import { SYSTEM_ACTOR } from "@/server/auth/actor";
 import { evaluateHealth } from "@/server/brain/health/rules";
 import type { HealthSnapshot } from "@/server/brain/health/snapshot";
@@ -22,6 +22,7 @@ import {
   repoCommits,
   repoPullRequests,
   repoSyncs,
+  suggestions,
   taskLinks,
   tasks,
   type AdrInput,
@@ -32,7 +33,7 @@ import {
 import { withTransaction, type ServiceContext } from "./context";
 import { notFound } from "./errors";
 import { findProject, type Project } from "./projects";
-import { createSuggestions } from "./suggestions";
+import { createSuggestions, suggestionFingerprint } from "./suggestions";
 
 /**
  * Brain health (T3.2, PRD RF-42, RF-43, 5.15): pure rules (`src/server/brain/health/rules.ts`)
@@ -168,17 +169,24 @@ export async function buildHealthSnapshot(db: DbOrTx, project: Project): Promise
     .select()
     .from(brainHealthInputs)
     .where(eq(brainHealthInputs.projectId, project.id));
+  // Files read for this brain only: a GitHub brain's from its current repo, an upload's from
+  // `brain-sync`. A relinked brain's old files don't count.
   const filesKnown =
     inputs?.files != null &&
     project.brainSource !== null &&
-    inputs.filesSource === project.brainSource;
+    inputs.filesSource === project.brainSource &&
+    (project.brainSource !== "github" ||
+      inputs.filesRepo === (project.brainRepo?.toLowerCase() ?? null));
   const branchesKnown =
     inputs?.branches != null &&
     project.appRepo !== null &&
     inputs.branchesRepo === project.appRepo.toLowerCase();
-  // Only the files expected now: a path changed since the check is unknown, not missing.
-  const expected = expectedBrainFiles(project);
-  const files = filesKnown ? inputs.files!.filter((f) => expected.includes(f.path)) : [];
+  // Every file expected now; one the check didn't cover (a path changed since) is unknown.
+  const checked = new Map((filesKnown ? inputs.files! : []).map((f) => [f.path, f.exists]));
+  const files = expectedBrainFiles(project).map((path) => ({
+    path,
+    exists: checked.get(path) ?? null,
+  }));
 
   return {
     project: {
@@ -214,14 +222,9 @@ export async function buildHealthSnapshot(db: DbOrTx, project: Project): Promise
       : null,
     commits,
     mergedPulls,
-    brainFiles:
-      filesKnown && files.length > 0
-        ? {
-            files,
-            adrs: inputs.adrs ?? null,
-            adrDir: inputs.adrDir ?? ADR_DIR,
-          }
-        : null,
+    brainFiles: filesKnown
+      ? { files, adrs: inputs.adrs ?? null, adrDir: inputs.adrDir ?? ADR_DIR }
+      : null,
     branches: branchesKnown
       ? {
           defaultBranch: inputs.defaultBranch,
@@ -237,38 +240,86 @@ export async function buildHealthSnapshot(db: DbOrTx, project: Project): Promise
 
 // ---- run ----
 
-/** The suggestions a run proposes: one per finding that has a proposal, capped per rule. */
+/** A proposal as `createSuggestions` takes it, with the fingerprint it will have. */
+type Proposal = { input: NewSuggestionInput; fingerprint: string; kind: "note" | "move_task" };
+
+function proposalOf(projectId: string, rule: HealthRuleResult["rule"], f: HealthFinding): Proposal {
+  const rationale = `Saúde do brain: ${HEALTH_RULE_LABELS[rule].title}. ${f.message}`.slice(
+    0,
+    2_000,
+  );
+  const p = f.proposal!;
+  if (p.kind === "move_task") {
+    const action = SUGGESTION_ACTIONS.move_task.parse({ status: p.status });
+    return {
+      kind: "move_task",
+      fingerprint: suggestionFingerprint("move_task", { taskId: p.taskId }, action),
+      input: {
+        kind: "move_task",
+        origin: "brain_health",
+        project: projectId,
+        task: p.taskId,
+        rationale,
+        action,
+      },
+    };
+  }
+  const action = SUGGESTION_ACTIONS.note.parse({ text: p.text.slice(0, 5_000) });
+  return {
+    kind: "note",
+    fingerprint: suggestionFingerprint("note", { projectId }, action),
+    input: { kind: "note", origin: "brain_health", project: projectId, rationale, action },
+  };
+}
+
+/**
+ * The suggestions a run proposes: one per finding that has a proposal, minus the ones already
+ * known, then at most `MAX_SUGGESTIONS_PER_RULE` per rule. Known: any brain_health note with that
+ * fingerprint, whatever its state (accepting a note applies nothing, so "Ciente" means don't say
+ * it again), and a pending or dismissed move (an accepted one may come back, a card reopened).
+ */
 export function healthSuggestions(
   projectId: string,
   results: HealthRuleResult[],
+  known: Map<string, SuggestionState> = new Map(),
 ): NewSuggestionInput[] {
   const out: NewSuggestionInput[] = [];
   for (const result of results) {
-    const rationale = (f: HealthFinding) =>
-      `Saúde do brain: ${HEALTH_RULE_LABELS[result.rule].title}. ${f.message}`.slice(0, 2_000);
-    for (const f of result.findings.slice(0, MAX_SUGGESTIONS_PER_RULE)) {
-      if (!f.proposal) continue;
-      if (f.proposal.kind === "move_task") {
-        out.push({
-          kind: "move_task",
-          origin: "brain_health",
-          project: projectId,
-          task: f.proposal.taskId,
-          rationale: rationale(f),
-          action: { status: f.proposal.status },
-        });
-      } else {
-        out.push({
-          kind: "note",
-          origin: "brain_health",
-          project: projectId,
-          rationale: rationale(f),
-          action: { text: f.proposal.text.slice(0, 5_000) },
-        });
-      }
-    }
+    const fresh = result.findings
+      .filter((f) => f.proposal)
+      .map((f) => proposalOf(projectId, result.rule, f))
+      .filter((p) => {
+        const state = known.get(p.fingerprint);
+        if (!state) return true;
+        return p.kind === "move_task" && state !== "pending" && state !== "dismissed";
+      });
+    out.push(...fresh.slice(0, MAX_SUGGESTIONS_PER_RULE).map((p) => p.input));
   }
   return out;
+}
+
+/** The fingerprints of the brain_health suggestions a run could propose, with their states. */
+async function knownFingerprints(
+  tx: Tx,
+  projectId: string,
+  results: HealthRuleResult[],
+): Promise<Map<string, SuggestionState>> {
+  const all = results.flatMap((r) =>
+    r.findings.filter((f) => f.proposal).map((f) => proposalOf(projectId, r.rule, f).fingerprint),
+  );
+  if (all.length === 0) return new Map();
+  const rows = await tx
+    .select({ fingerprint: suggestions.fingerprint, state: suggestions.state })
+    .from(suggestions)
+    .where(and(eq(suggestions.origin, "brain_health"), inArray(suggestions.fingerprint, all)));
+  const known = new Map<string, SuggestionState>();
+  // Pending or dismissed win over accepted: those are the ones that block.
+  for (const r of rows) {
+    if (!known.has(r.fingerprint) || r.state === "pending" || r.state === "dismissed") {
+      known.set(r.fingerprint, r.state);
+    }
+  }
+  return known;
 }
 
 const countOf = (results: HealthRuleResult[], status: "warning" | "error") =>
@@ -290,7 +341,11 @@ async function runInTx(
   if (!isHealthApplicable(project)) return null;
 
   const results = evaluateHealth(await buildHealthSnapshot(tx, project), now);
-  const proposals = healthSuggestions(project.id, results);
+  const proposals = healthSuggestions(
+    project.id,
+    results,
+    await knownFingerprints(tx, project.id, results),
+  );
   const system: ServiceContext = { db: tx, actor: SYSTEM_ACTOR };
   const { created } = proposals.length
     ? await createSuggestions(system, proposals)
@@ -346,6 +401,8 @@ export async function runBrainHealthAfterImport(tx: Tx, projectId: string): Prom
         where: "brain-health/after-import",
         projectId,
         message: String(error),
+        cause: error instanceof Error && error.cause ? String(error.cause) : undefined,
+        stack: error instanceof Error ? error.stack : undefined,
       }),
     );
   }
@@ -357,6 +414,8 @@ export type HealthInputs = {
   /** The brain's files; absent leaves the stored ones. */
   brain?: {
     source: BrainSource;
+    /** The GitHub repo read; null for an upload. */
+    repo: string | null;
     files: BrainFileInput[];
     adrs: AdrInput[] | null;
     adrDir: string;
@@ -384,6 +443,7 @@ export async function storeHealthInputs(
       adrs: inputs.brain.adrs,
       adrDir: inputs.brain.adrDir,
       filesSource: inputs.brain.source,
+      filesRepo: inputs.brain.repo?.toLowerCase() ?? null,
       filesCheckedAt: now,
     });
   }

@@ -21,7 +21,7 @@ import {
   type DecisionsSummary,
   type QuestionsSummary,
 } from "./brain-content";
-import { runBrainHealthAfterImport } from "./brain-health";
+import { runBrainHealthAfterImport, storeHealthInputs, type HealthInputs } from "./brain-health";
 import { firstColumnOf } from "./columns";
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { conflict, notFound, validationFailed } from "./errors";
@@ -107,6 +107,8 @@ export async function importPlan(
   svc: ServiceContext,
   projectRef: string,
   input: PlanSourceInput,
+  /** `health`: inputs for the health rules that came with the files (an upload's `brain_files`). */
+  options: { health?: HealthInputs } = {},
 ): Promise<PlanImport> {
   const source = parseInput(planSourceInput, input);
   const plan = parsePlan(source.markdown);
@@ -161,6 +163,8 @@ export async function importPlan(
       throw conflict("The project is archived", { reason: "project_archived" });
     }
     const row = await applyPlan(ctx, project, cards, plan, source.source, source);
+    // The brain files an upload sent (`brain-sync`, T3.2) commit with the import.
+    if (options.health) await storeHealthInputs(ctx.svc, project.id, options.health);
     // Brain health (T3.2) on what was just imported, as a savepoint: it can't fail the import.
     await runBrainHealthAfterImport(ctx.tx, project.id);
     return row;

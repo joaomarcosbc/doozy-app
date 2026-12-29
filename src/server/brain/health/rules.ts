@@ -70,14 +70,19 @@ export const RULES: Record<HealthRuleId, Rule> = {
   missing_files(s) {
     if (!s.project.brainSource) return noData(NO_BRAIN);
     if (!s.brainFiles) return noData(NO_FILES);
+    const unknown = s.brainFiles.files.filter((f) => f.exists === null).map((f) => f.path);
+    const missing = s.brainFiles.files.filter((f) => f.exists === false);
+    // A file the check didn't cover is unknown: never ok on its account.
+    if (missing.length === 0 && unknown.length > 0) {
+      return noData(`Ainda não conferido: ${unknown.join(", ")}.`);
+    }
     return {
-      findings: s.brainFiles.files
-        .filter((f) => !f.exists)
-        .map((f) => ({
-          message: `${f.path} não está no brain.`,
-          target: { type: "file", path: f.path, url: null },
-          proposal: { kind: "note", text: `Arquivo esperado ausente no brain: ${f.path}.` },
-        })),
+      ...(unknown.length > 0 ? { note: `Ainda não conferido: ${unknown.join(", ")}.` } : {}),
+      findings: missing.map((f) => ({
+        message: `${f.path} não está no brain.`,
+        target: { type: "file", path: f.path, url: null },
+        proposal: { kind: "note", text: `Arquivo esperado ausente no brain: ${f.path}.` },
+      })),
     };
   },
 
@@ -315,7 +320,7 @@ export const RULES: Record<HealthRuleId, Rule> = {
             text: `Branch ${b.name} de ${repo} sem commit desde ${br(dayOf(b.committedAt))}: termine, faça merge ou apague.`,
           },
         })),
-      ...(s.branches.complete ? {} : { note: "Só as primeiras 100 branches foram lidas." }),
+      ...(s.branches.complete ? {} : { note: "Só as primeiras 300 branches foram lidas." }),
     };
   },
 };

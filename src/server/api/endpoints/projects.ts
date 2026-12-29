@@ -4,7 +4,7 @@ import { createColumnInput, reorderColumnsInput, updateColumnInput } from "@/lib
 import { createProjectInput, updateProjectInput } from "@/lib/schemas/project";
 import { ADR_HEAD_CHARS, isAdrFile, MAX_ADRS, parseAdrHeader } from "@/server/brain/health/adr";
 import { listProjectActivity } from "@/server/services/activity";
-import { expectedBrainFiles, storeHealthInputs } from "@/server/services/brain-health";
+import { expectedBrainFiles, type HealthInputs } from "@/server/services/brain-health";
 import { nextTask } from "@/server/services/agent-work";
 import { conflict } from "@/server/services/errors";
 import { importPlan, PLAN_MAX_CHARS } from "@/server/services/plan-import";
@@ -186,38 +186,42 @@ export const projectEndpoints = [
           reason: "brain_on_github",
         });
       }
-      if (body.brain_files) {
-        // Saved first: the health run that ends the import reads them.
-        const expected = expectedBrainFiles(project);
-        const { files, adr_dir: adrDir, adrs } = body.brain_files;
-        await storeHealthInputs(svc, project.id, {
-          brain: {
-            source: "upload",
-            files: files.filter((f) => expected.includes(f.path)),
-            adrDir,
-            adrs: adrs
-              ? adrs
-                  .filter((a) => isAdrFile(a.path.split("/").pop() ?? ""))
-                  .map((a) => parseAdrHeader(a.path, a.head))
-              : null,
-          },
-        });
-      }
-      return out.planImport(
-        await importPlan(svc, project.id, {
-          markdown: body.plan,
+      // Saved inside the import's transaction (it fails, they aren't kept), before the health
+      // run that ends it reads them.
+      const expected = expectedBrainFiles(project);
+      const health: HealthInputs | undefined = body.brain_files && {
+        brain: {
           source: "upload",
-          commitSha: body.commit_sha ?? null,
-          planPath: project.planPath,
-          questions:
-            body.questions === undefined
-              ? null
-              : { markdown: body.questions, path: project.questionsPath },
-          decisions:
-            body.decisions === undefined
-              ? null
-              : { markdown: body.decisions, path: project.decisionsPath },
-        }),
+          repo: null,
+          files: body.brain_files.files.filter((f) => expected.includes(f.path)),
+          adrDir: body.brain_files.adr_dir,
+          adrs: body.brain_files.adrs
+            ? body.brain_files.adrs
+                .filter((a) => isAdrFile(a.path.split("/").pop() ?? ""))
+                .map((a) => parseAdrHeader(a.path, a.head))
+            : null,
+        },
+      };
+      return out.planImport(
+        await importPlan(
+          svc,
+          project.id,
+          {
+            markdown: body.plan,
+            source: "upload",
+            commitSha: body.commit_sha ?? null,
+            planPath: project.planPath,
+            questions:
+              body.questions === undefined
+                ? null
+                : { markdown: body.questions, path: project.questionsPath },
+            decisions:
+              body.decisions === undefined
+                ? null
+                : { markdown: body.decisions, path: project.decisionsPath },
+          },
+          { health },
+        ),
       );
     },
   }),

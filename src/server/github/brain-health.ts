@@ -60,6 +60,7 @@ export async function collectHealthInputs(
         });
         inputs.brain = {
           source: "github",
+          repo: repo.fullName,
           files: paths.map((path, i) => ({ path, exists: read.exists[i] ?? false })),
           adrs: read.adrs
             ? read.adrs

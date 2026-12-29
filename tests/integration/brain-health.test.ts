@@ -270,6 +270,44 @@ describe("after an import", () => {
     expect(result(after!, "plan_divergence").status).toBe("ok");
   });
 
+  it("an accepted note ('Ciente') is never proposed again", async () => {
+    const p = await healthProject();
+    await importPlan(svc(), p.id, upload());
+    const note = (await healthSuggestions(p.id)).find((s) =>
+      String(s.action.text).includes("critérios"),
+    )!;
+    await acceptSuggestion(svc(), note.id);
+    await runBrainHealth(svc(), p.id, { trigger: "manual" });
+    await importPlan(svc(), p.id, upload());
+    const same = (await healthSuggestions(p.id)).filter((s) => s.fingerprint === note.fingerprint);
+    expect(same.map((s) => s.state)).toEqual(["accepted"]);
+  });
+
+  it("caps each rule at 20 new suggestions, counted after the ones already known", async () => {
+    const p = await healthProject();
+    const many = [
+      "## FASE 1 — Muitas",
+      "",
+      ...Array.from({ length: 25 }, (_, i) => [
+        `### T1.${i + 1} — Tarefa ${i + 1}`,
+        "**Depende de:** —",
+        "**Prompt:**",
+        "> Faça.",
+        "",
+      ]).flat(),
+    ].join("\n");
+    await importPlan(svc(), p.id, { markdown: many, source: "upload" });
+    const first = await healthSuggestions(p.id);
+    expect(first).toHaveLength(20);
+    // Five dismissed: the next run proposes the five left, not the dismissed ones again.
+    for (const s of first.slice(0, 5)) await dismissSuggestion(svc(), s.id);
+    const run = (await runBrainHealth(svc(), p.id, { trigger: "manual" }))!;
+    expect(run.suggestionsCreated).toBe(5);
+    const all = await healthSuggestions(p.id);
+    expect(all).toHaveLength(25);
+    expect(new Set(all.map((s) => s.fingerprint)).size).toBe(25);
+  });
+
   it("skips archived projects and projects with neither brain nor app repo", async () => {
     const p = await healthProject();
     await archiveProject(svc(), p.id);
@@ -392,6 +430,51 @@ describe("GitHub inputs", () => {
       .where(eq(brainHealthInputs.projectId, p.id));
     expect(inputs.branches).toBeNull();
     expect(inputs.branchesRepo).toBeNull();
+  });
+
+  it("another brain repo's files don't count, and unlinking the brain forgets them and the run", async () => {
+    const p = await healthProject({ github: true });
+    await collectHealthInputs(svc(), p, stub().client);
+    await runBrainHealth(svc(), p.id, { trigger: "manual" });
+    expect(result(await runOf(p.id), "missing_files").status).toBe("error");
+
+    // Pointed at another repo behind the service's back: the stored files are the old repo's.
+    await testDb.db.execute(
+      sql`UPDATE projects SET brain_repo = 'Exemplo/outro-brain' WHERE id = ${p.id}`,
+    );
+    const moved = (await runBrainHealth(svc(), p.id, { trigger: "manual" }))!;
+    expect(result(moved, "missing_files").status).toBe("no_data");
+    expect(result(moved, "adr_proposed_stale").status).toBe("no_data");
+    // No project uses the old repo as its brain any more: the prune forgets its files.
+    await testDb.db.transaction((tx) => forgetOrphanRepos(tx));
+    const [pruned] = await testDb.db
+      .select()
+      .from(brainHealthInputs)
+      .where(eq(brainHealthInputs.projectId, p.id));
+    expect(pruned).toMatchObject({ files: null, adrs: null, filesRepo: null });
+
+    // Unlinking through the service drops the run too.
+    await testDb.db.execute(
+      sql`UPDATE projects SET brain_repo = ${p.brainRepoName} WHERE id = ${p.id}`,
+    );
+    await collectHealthInputs(svc(), p, stub().client);
+    await runBrainHealth(svc(), p.id, { trigger: "manual" });
+    await updateProjectLink(svc(), p.id, {
+      appRepo: null,
+      brainSource: null,
+      brainRepo: null,
+      planPath: null,
+      questionsPath: null,
+      decisionsPath: null,
+      brainLocalPath: null,
+      automationEnabled: true,
+    });
+    const [after] = await testDb.db
+      .select()
+      .from(brainHealthInputs)
+      .where(eq(brainHealthInputs.projectId, p.id));
+    expect(after).toMatchObject({ files: null, adrs: null, filesRepo: null, filesSource: null });
+    expect(await runOf(p.id)).toBeUndefined();
   });
 
   it("'Rodar agora' reads GitHub at most once per 5 minutes; the rules always run", async () => {

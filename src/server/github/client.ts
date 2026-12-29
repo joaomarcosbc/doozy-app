@@ -91,8 +91,8 @@ export interface GitHubAppClient {
     options: { paths: string[]; adrDir: string },
   ): Promise<{ exists: boolean[]; adrs: Array<{ path: string; text: string }> | null }>;
   /**
-   * The repo's branches (the first `MAX_BRANCHES`) with their last commit's time, in one GraphQL
-   * query (T3.2).
+   * The repo's branches (up to `MAX_BRANCH_PAGES` pages of 100) with their last commit's time, by
+   * GraphQL (T3.2).
    */
   readBranches(installationId: number, fullName: string): Promise<BranchesRead>;
 }
@@ -104,8 +104,8 @@ export type BranchesRead = {
   complete: boolean;
 };
 
-/** Branches a health read lists (one GraphQL page). */
-export const MAX_BRANCHES = 100;
+/** Pages of 100 branches a health read lists; more than that and the list is marked incomplete. */
+export const MAX_BRANCH_PAGES = 3;
 
 /** How many open PRs a sync reads the checks of (two calls each). */
 const MAX_SYNCED_PULLS = 20;
@@ -466,7 +466,10 @@ export function createGitHubAppClient({
     async readBrainHealth(installationId, fullName, { paths, adrDir }) {
       const [owner, name] = fullName.split("/");
       const octokit = await app.getInstallationOctokit(installationId);
-      // `HEAD:<path>` is the path on the default branch; each file is an aliased `object`.
+      // `HEAD:<path>` is the path on the default branch; each file is an aliased `object`. GraphQL
+      // can't filter a tree's entries, so every blob of the ADR folder comes with its text: the
+      // folder holds only ADRs (small Markdown files) by the brain pattern, and only the first
+      // `MAX_ADRS` Markdown files are kept, as headers.
       const vars: Record<string, string> = { owner, name, adr: `HEAD:${adrDir}` };
       const fields = paths.map((path, i) => {
         vars[`p${i}`] = `HEAD:${path}`;
@@ -512,35 +515,49 @@ export function createGitHubAppClient({
     async readBranches(installationId, fullName) {
       const [owner, name] = fullName.split("/");
       const octokit = await app.getInstallationOctokit(installationId);
-      const data = await octokit.graphql<{
+      type Page = {
         repository: {
           defaultBranchRef: { name: string } | null;
           refs: {
             totalCount: number;
+            pageInfo: { hasNextPage: boolean; endCursor: string | null };
             nodes: Array<{ name: string; target: { committedDate?: string } | null }>;
           };
         };
-      }>(
-        `query($owner: String!, $name: String!, $first: Int!) {
-          repository(owner: $owner, name: $name) {
-            defaultBranchRef { name }
-            refs(refPrefix: "refs/heads/", first: $first) {
-              totalCount
-              nodes { name target { ... on Commit { committedDate } } }
-            }
-          }
-        }`,
-        { owner, name, first: MAX_BRANCHES },
-      );
-      const { defaultBranchRef, refs } = data.repository;
-      return {
-        defaultBranch: defaultBranchRef?.name ?? null,
-        branches: refs.nodes.flatMap((n) => {
-          const at = timestampOf(n.target?.committedDate);
-          return at ? [{ name: n.name, committedAt: at }] : [];
-        }),
-        complete: refs.totalCount <= refs.nodes.length,
       };
+      // GitHub orders refs by commit date only under refs/tags/ (`RefOrderField.TAG_COMMIT_DATE`),
+      // so branches can't be asked stalest first: read pages of 100, up to `MAX_BRANCH_PAGES`.
+      let defaultBranch: string | null = null;
+      let after: string | null = null;
+      let complete = false;
+      const branches: BranchesRead["branches"] = [];
+      for (let page = 0; page < MAX_BRANCH_PAGES; page++) {
+        const data: Page = await octokit.graphql<Page>(
+          `query($owner: String!, $name: String!, $after: String) {
+            repository(owner: $owner, name: $name) {
+              defaultBranchRef { name }
+              refs(refPrefix: "refs/heads/", first: 100, after: $after) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes { name target { ... on Commit { committedDate } } }
+              }
+            }
+          }`,
+          { owner, name, after },
+        );
+        const { defaultBranchRef, refs } = data.repository;
+        defaultBranch = defaultBranchRef?.name ?? null;
+        for (const n of refs.nodes) {
+          const at = timestampOf(n.target?.committedDate);
+          if (at) branches.push({ name: n.name, committedAt: at });
+        }
+        if (!refs.pageInfo.hasNextPage || !refs.pageInfo.endCursor) {
+          complete = true;
+          break;
+        }
+        after = refs.pageInfo.endCursor;
+      }
+      return { defaultBranch, branches, complete };
     },
   };
 }
