@@ -10,6 +10,7 @@ import type { ProjectLinkInput } from "@/lib/schemas/project";
 import { userServiceContext } from "@/server/auth/service-context";
 import { saveProjectLink } from "@/server/github/brain-files";
 import { importPlanFromGitHub } from "@/server/github/brain-import";
+import { createBrain } from "@/server/github/brain-skeleton";
 import { syncRepoActivity } from "@/server/github/repo-sync";
 import { DomainError } from "@/server/services/errors";
 import { toFormState } from "@/server/http/form-errors";
@@ -259,4 +260,67 @@ export async function importPlanAction(ref: unknown): Promise<FormState> {
   }
   revalidatePath("/", "layout");
   return { ok: true, message };
+}
+
+const CREATE_BRAIN_REFUSALS: Record<string, string> = {
+  github_not_configured: "A GitHub App não está configurada neste servidor.",
+  no_access: "A GitHub App não tem acesso a esse repo. Confira a instalação em GitHub.",
+  brain_linked: "Este projeto já tem um brain vinculado.",
+  project_archived: "O projeto está arquivado. Desarquive para criar o brain.",
+  app_repo: "Esse é o repo do app do projeto. Escolha um repo vazio só para o brain.",
+  repo_in_use:
+    "Esse repo já é repo de app ou de brain de um projeto. Escolha um repo vazio só para o brain.",
+  not_empty:
+    "Esse repo não está vazio: só vale um repo novo (no máximo README, LICENSE, .gitignore e .github/). Nada foi vinculado.",
+  foreign_branch:
+    "Esse repo já tem uma branch doozy/brain-skeleton (ou um PR dela) que não é o esqueleto deste projeto. Apague a branch no GitHub ou escolha outro repo.",
+  no_write_permission:
+    "A GitHub App só lê esse repo. Dê a ela escrita em Contents e Pull requests (veja o passo a passo abaixo) e tente de novo. Nada foi vinculado.",
+};
+
+/** "Criar brain" (T3.7): opens the skeleton's PR on the chosen repo and links the project to it. */
+export async function createBrainAction(
+  ref: unknown,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const id = z.uuid().parse(ref);
+  const values = formValues(formData);
+  let key: string;
+  try {
+    const result = await createBrain(svc, id, { repo: values.repo ?? "" });
+    key = result.project.key;
+  } catch (error) {
+    if (error instanceof DomainError) {
+      const reason = error.details.reason as string | undefined;
+      const found = (error.details.found ?? []) as string[];
+      if (reason === "has_brain") {
+        return {
+          ok: false,
+          values,
+          message: `Esse repo já tem arquivos de brain (${found.join(", ")}). Escolha um repo vazio ou vincule esse no formulário acima.`,
+        };
+      }
+      if (reason === "not_empty" && found.length > 0) {
+        return {
+          ok: false,
+          values,
+          message: `Esse repo não está vazio (${found.join(", ")}…): só vale um repo novo, no máximo com README, LICENSE, .gitignore e .github/. Nada foi vinculado.`,
+        };
+      }
+      if (reason && CREATE_BRAIN_REFUSALS[reason]) {
+        return { ok: false, values, message: CREATE_BRAIN_REFUSALS[reason] };
+      }
+      return { ...toFormState(error), ok: false, values };
+    }
+    console.error("brain skeleton failed", error);
+    return {
+      ok: false,
+      values,
+      message: "Não deu para criar o brain no GitHub. Tente de novo: um PR aberto é reaproveitado.",
+    };
+  }
+  revalidatePath(`/projects/${key}`, "layout");
+  redirect(`/projects/${key}/settings?saved=brain`);
 }

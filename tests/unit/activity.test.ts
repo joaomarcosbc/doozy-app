@@ -36,6 +36,22 @@ describe("describeActivity", () => {
     ).toEqual({ summary: "brain.synced", changes: [{ field: "zeta", from: "1", to: "2" }] });
   });
 
+  it("reads a created brain with its PR (T3.7)", () => {
+    expect(
+      describeActivity({
+        action: "project.brain_created",
+        diff: {
+          brainRepo: { from: null, to: "acme/horta-brain" },
+          repo: "acme/horta-brain",
+          pull_request: { number: 4, url: "https://github.com/acme/horta-brain/pull/4" },
+        },
+      }),
+    ).toEqual({
+      summary: "criou o brain em acme/horta-brain (PR #4)",
+      changes: [{ field: "repo do brain", from: "vazio", to: "acme/horta-brain" }],
+    });
+  });
+
   it("names the project's link fields in PT-BR", () => {
     expect(
       describeActivity({
