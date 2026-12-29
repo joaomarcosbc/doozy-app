@@ -23,6 +23,7 @@ export type AiActionBlock =
   | "ai_not_enabled"
   | "ai_project_archived"
   | "ai_budget_reached"
+  | "ai_brain_shared"
   | "gap_no_sources";
 
 /** "O que está faltando" (T3.4) needs something to compare: a brain or an app repo. */
@@ -67,5 +68,7 @@ export const AI_ACTION_BLOCK_MESSAGES: Record<AiActionBlock, string> = {
   ai_not_enabled: "A análise por IA externa está desligada neste projeto.",
   ai_project_archived: "O projeto está arquivado.",
   ai_budget_reached: "O teto mensal de gasto com IA foi atingido.",
+  ai_brain_shared:
+    "Este cartão vem de um arquivo de plano que um projeto sem IA também usa: o texto dele não vai para a IA.",
   gap_no_sources: "Vincule um brain ou um repo do app nas configurações do projeto antes.",
 };

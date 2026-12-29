@@ -30,8 +30,12 @@ import { findTask } from "./tasks";
  * 3. checks the month's spend against the cap **before** the call: at or over it, nothing is sent
  *    and a `blocked_budget` run is written;
  * 4. writes an `ai_runs` row for every call, with tokens and cost, failed ones included;
- * 5. validates the structured output with zod: invalid output is an error run, never a result.
+ * 5. validates the structured output with zod: invalid output is an error run, never a result;
+ * 6. refuses a request over `maxInputChars` (an `error` run, nothing sent).
  */
+
+/** The default cap on a request's text (about 55K tokens): `runAi` refuses past it. */
+export const AI_MAX_INPUT_CHARS = 200_000;
 
 /** What `aiRuntime()` (src/server/ai) hands the services: no environment is read past it. */
 export type AiRuntime = {
@@ -54,8 +58,22 @@ export type RunAiInput<S extends z.ZodType> = {
    * the PRD, ADRs and the app repo's files). Escaped by the caller.
    */
   sources?: string;
-  /** The question, after the context. */
-  prompt: string;
+  /**
+   * The question, after the context. A function gets the context as built, so what it adds about
+   * the projects comes only from those in it (the general digest's week, T3.8).
+   */
+  prompt: string | ((context: AiContext) => string | Promise<string>);
+  /**
+   * Refuse (`ai_not_enabled`, nothing sent) when any asked project was left out of the context,
+   * instead of sending the others: for a call whose prompt was built about those projects.
+   */
+  strict?: boolean;
+  /**
+   * The most characters the request may carry (system, context, sources and question): over it,
+   * nothing is sent and an `error` run (`request_too_large`) is recorded. `AI_MAX_INPUT_CHARS`
+   * by default.
+   */
+  maxInputChars?: number;
   /** The structured output, validated with zod. */
   schema: S;
   context?: AiContextOptions;
@@ -136,6 +154,19 @@ export function buildAiRequest(input: {
   };
 }
 
+/** The characters of a request's text: system, then every block of the message. Pure. */
+export function requestChars(request: AiRequest): number {
+  const blocks = [
+    ...(request.system as Array<{ text?: string }>),
+    ...request.messages.flatMap((m) =>
+      typeof m.content === "string"
+        ? [{ text: m.content }]
+        : (m.content as Array<{ text?: string }>),
+    ),
+  ];
+  return blocks.reduce((n, b) => n + (b.text?.length ?? 0), 0);
+}
+
 function usageOf(response: AiResponse): TokenUsage {
   const u = response.usage;
   const write = u.cache_creation_input_tokens ?? 0;
@@ -207,6 +238,12 @@ export async function runAi<S extends z.ZodType>(
       excluded: context.excludedIds,
     });
   }
+  if (input.strict && context.excludedIds.length > 0) {
+    throw aiError("ai_not_enabled", "A project asked for doesn't allow AI analysis any more", {
+      excluded: context.excludedIds,
+    });
+  }
+  const prompt = typeof input.prompt === "function" ? await input.prompt(context) : input.prompt;
   const base = {
     projectId: context.projects.length === 1 ? context.projects[0].id : null,
     projectIds: context.projects.map((p) => p.id),
@@ -235,12 +272,23 @@ export async function runAi<S extends z.ZodType>(
     system: input.system,
     contextText: context.text,
     sources: input.sources,
-    prompt: input.prompt,
+    prompt,
     schema: input.schema,
     maxTokens: input.maxTokens,
     effort: input.effort,
     cache: input.cache,
   });
+
+  const chars = requestChars(request);
+  const maxChars = input.maxInputChars ?? AI_MAX_INPUT_CHARS;
+  if (chars > maxChars) {
+    const run = await recordAiRun(svc, { ...base, status: "error", error: "request_too_large" });
+    throw aiError(
+      "ai_request_too_large",
+      `The request has ${chars} characters, over the ${maxChars} cap: nothing was sent`,
+      { run_id: run.id, chars, max_chars: maxChars },
+    );
+  }
 
   let response: AiResponse;
   try {

@@ -27,7 +27,7 @@ import {
   text,
   type AiActionResult,
 } from "./ai-actions";
-import { closedRepos } from "./ai-context";
+import { aiBoundaries, brainShared, planShared, type AiBoundaries } from "./ai-context";
 import { monthSpend, type AiRun } from "./ai-usage";
 import { ADR_DIR } from "./brain-health";
 import { withTransaction, type ServiceContext } from "./context";
@@ -157,6 +157,27 @@ export type GapAnalysisResult = AiActionResult & {
 
 // ---- sources ----
 
+/** Health rules about the brain's content: a brain shared with a closed project drops them. */
+const BRAIN_RULES = [
+  "missing_files",
+  "adr_proposed_stale",
+  "decisions_stale",
+  "open_question_pendency",
+  "plan_missing_criteria",
+  "plan_unknown_dependency",
+  "plan_divergence",
+];
+/** …and when its plan file is that project's too, the rules that name plan cards. */
+const PLAN_RULES = ["done_without_pr"];
+
+/** What the sources relied on, to check again right before the call (`suggestGaps`). */
+export type GapSourcesBasis = {
+  /** Repos read, lowercase. */
+  repos: string[];
+  brainShared: boolean;
+  planShared: boolean;
+};
+
 const log = (part: string, project: Project, error: unknown) =>
   console.error(
     JSON.stringify({
@@ -179,9 +200,13 @@ export async function collectGapSources(
   svc: ServiceContext,
   project: Project,
   reader: GapReader | null,
-): Promise<GapSources> {
+): Promise<GapSources & { basis: GapSourcesBasis }> {
   const notes: string[] = [];
-  const closed = await closedRepos(svc.db);
+  const bounds = await aiBoundaries(svc.db);
+  const closed = bounds.repos;
+  const sharedBrain = brainShared(bounds, project);
+  const sharedPlan = sharedBrain && planShared(bounds, project);
+  const readRepos: string[] = [];
   const installed: Awaited<ReturnType<typeof listInstalledRepos>> = reader
     ? await listInstalledRepos(svc)
     : new Map();
@@ -206,6 +231,7 @@ export async function collectGapSources(
       notes.push(`${what} não está numa instalação ativa da GitHub App: não foi lido.`);
       return null;
     }
+    readRepos.push(repo.toLowerCase());
     const sha = await reader.headCommit(
       found.installationId,
       found.fullName,
@@ -233,8 +259,15 @@ export async function collectGapSources(
   };
 
   const appRepo = usable(project.appRepo, "O repo do app");
+  if (sharedBrain) {
+    notes.push(
+      "O brain é compartilhado com um projeto sem IA ou arquivado: PRD, ADRs, perguntas, decisões e as regras de saúde sobre o brain ficaram fora da análise.",
+    );
+  }
   const brainRepo =
-    project.brainSource === "github" ? usable(project.brainRepo, "O repo do brain") : null;
+    project.brainSource === "github" && !sharedBrain
+      ? usable(project.brainRepo, "O repo do brain")
+      : null;
 
   let app: GapSources["app"] = null;
   if (appRepo) {
@@ -273,7 +306,7 @@ export async function collectGapSources(
       log("brain", project, error);
       notes.push("Não foi possível ler o PRD e os ADRs do brain no GitHub agora.");
     }
-  } else if (project.brainSource === "upload") {
+  } else if (project.brainSource === "upload" && !sharedBrain) {
     notes.push(
       "O brain vem por upload (doozy sync-brain): o PRD e o texto dos ADRs não estão disponíveis, só o plano, as perguntas, as decisões e os cabeçalhos dos ADRs.",
     );
@@ -284,7 +317,7 @@ export async function collectGapSources(
   // ADR headers the health inputs keep, when the texts weren't read: an upload brain's (from
   // `brain-sync`), or a GitHub brain's that failed to read now, if it's still this brain's.
   let adrHeaders: GapSources["adrHeaders"] = null;
-  if (!brain && (project.brainSource === "upload" || brainRepo)) {
+  if (!brain && !sharedBrain && (project.brainSource === "upload" || brainRepo)) {
     const [inputs] = await svc.db
       .select({
         adrs: brainHealthInputs.adrs,
@@ -312,6 +345,8 @@ export async function collectGapSources(
     ...(project.brainSource === "github" && project.brainRepo && !brainRepo
       ? ["missing_files", "adr_proposed_stale"]
       : []),
+    ...(sharedBrain ? BRAIN_RULES : []),
+    ...(sharedPlan ? PLAN_RULES : []),
   ]);
   const health = run
     ? { ranAt: run.ranAt, results: run.results.filter((r) => !hidden.has(r.rule)) }
@@ -335,7 +370,31 @@ export async function collectGapSources(
     }
   }
 
-  return { app, brain, adrHeaders, health, ci, notes };
+  return {
+    app,
+    brain,
+    adrHeaders,
+    health,
+    ci,
+    notes,
+    basis: { repos: readRepos, brainShared: sharedBrain, planShared: sharedPlan },
+  };
+}
+
+/**
+ * Whether what the sources were read under still holds (T3.8): GitHub reads take seconds, and
+ * meanwhile a repo read may have become a closed project's, or the brain shared with one. Null
+ * when it holds, else why not.
+ */
+export function sourcesChanged(
+  basis: GapSourcesBasis,
+  bounds: AiBoundaries,
+  project: Project,
+): string | null {
+  if (basis.repos.some((r) => bounds.repos.has(r))) return "repo_closed";
+  if (!basis.brainShared && brainShared(bounds, project)) return "brain_shared";
+  if (!basis.planShared && planShared(bounds, project)) return "plan_shared";
+  return null;
 }
 
 // ---- the action ----
@@ -425,9 +484,22 @@ export async function suggestGaps(
     runtime.client !== null &&
     priceOf(runtime.model) !== null &&
     (await monthSpend(svc.db, options.now)) < runtime.budgetUsd;
-  const sources = callable
-    ? renderGapSources(await collectGapSources(svc, project, options.github ?? null))
-    : undefined;
+  let sources: string | undefined;
+  if (callable) {
+    const collected = await collectGapSources(svc, project, options.github ?? null);
+    // GitHub took a while: the project and the repos it read are checked again before the call.
+    const now = await findProject(svc.db, project.id);
+    if (!now) throw notFound("project", projectRef);
+    requireAiProject(now);
+    const changed = sourcesChanged(collected.basis, await aiBoundaries(svc.db), now);
+    if (changed) {
+      throw conflict(
+        `What ${project.key}'s analysis read can't go to the AI any more (${changed}): nothing was sent`,
+        { reason: "ai_sources_changed", cause: changed },
+      );
+    }
+    sources = renderGapSources(collected);
+  }
 
   const ids = pending.map((_, i) => `G${i + 1}`);
   const { output, run } = await runAi(svc, runtime, {
@@ -440,6 +512,8 @@ export async function suggestGaps(
     context: { maxChars: GAP_CONTEXT_MAX_CHARS },
     effort: AI_ACTIONS_EFFORT,
     maxTokens: MAX_OUTPUT_TOKENS,
+    strict: true,
+    maxInputChars: MAX_GAP_INPUT_CHARS,
     now: options.now,
   });
 

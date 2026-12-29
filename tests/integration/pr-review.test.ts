@@ -28,7 +28,8 @@ import {
   setProjectAiEnabled,
   setProjectReviewCommentOnPr,
 } from "@/server/services/projects";
-import { addChecklistItem, getTask, updateTask } from "@/server/services/tasks";
+import { REVIEW_CRITERIA_LIMIT } from "@/server/services/pr-reviews";
+import { addChecklistItem, createTask, getTask, updateTask } from "@/server/services/tasks";
 import { createAgentToken } from "@/server/services/tokens";
 
 import { apiClient } from "../helpers/api";
@@ -221,6 +222,10 @@ const reviewerComments = async (card: string) => {
 const runAll = async (later: Array<() => Promise<unknown>>) => {
   for (const task of later) await task();
 };
+
+async function linked(p: Awaited<ReturnType<typeof reviewProject>>) {
+  await deliver("pull_request", pull(p.app, { action: "synchronize" }), stub().deps);
+}
 
 describe("the webhook queues; the review runs after the answer", () => {
   it("a PR opened ready queues one review, with no GitHub or AI call in the delivery", async () => {
@@ -539,9 +544,6 @@ describe("the PR comment, only with the project's option on", () => {
 
 describe("on demand: Revisar critérios, the API and MCP", () => {
   /** Links PR #7 to the card as the webhook would (no review queued: it's a push). */
-  async function linked(p: Awaited<ReturnType<typeof reviewProject>>) {
-    await deliver("pull_request", pull(p.app, { action: "synchronize" }), stub().deps);
-  }
 
   it("reviews now; asked again for the same head, answers it without the AI", async () => {
     const p = await reviewProject();
@@ -729,5 +731,65 @@ describe("agent sessions (RF-49)", () => {
     expect(s.endedAt).toBeNull();
     expect(s.durations).toEqual({ toPullRequest: null, toMerge: null, total: null });
     expect(s.events.map((e) => e.kind)).toEqual(["claim", "comment"]);
+  });
+});
+
+describe("T3.8: what an automatic review may send", () => {
+  it("a manual card is reviewed only on demand: the webhook queues nothing for it", async () => {
+    const p = await reviewProject();
+    const manual = await createTask(svc(), {
+      project: p.id,
+      title: "Cerca manual",
+      descriptionMd: "Texto do cartão manual.",
+    });
+    await addChecklistItem(svc(), manual.id, { text: "Cerca firme" });
+    const ref = `${p.key}-${manual.number}`;
+    const s = stub({ reply: verdicts(1) });
+    const payload = pull(p.app);
+    payload.pull_request.title = `${ref} Cerca`;
+    payload.pull_request.head.ref = "cerca";
+    const { handled, later } = await deliver("pull_request", payload, s.deps);
+    expect(handled).not.toContain("reviews:");
+    await runAll(later);
+    expect(await reviewsOf(ref)).toHaveLength(0);
+    expect(s.ai.requests).toHaveLength(0);
+
+    // Asked for, it is reviewed.
+    const { review } = await requestPrReview(svc(), ref, {}, s.deps);
+    expect(review).toMatchObject({ status: "done", trigger: "manual" });
+    expect(JSON.stringify(s.ai.requests[0])).toContain("Cerca firme");
+  });
+
+  it("AI turned off after a review was queued: skipped, no GitHub read, no call", async () => {
+    const p = await reviewProject();
+    const s = stub();
+    const { later } = await deliver("pull_request", pull(p.app), s.deps);
+    const [queued] = await reviewsOf(p.card);
+    expect(queued.status).toBe("pending");
+    await setProjectAiEnabled(svc(), p.id, false);
+    await runAll(later);
+    await processPendingReviews(testDb.db, s.deps, 10);
+    const [after] = await reviewsOf(p.card);
+    expect(after).toMatchObject({ status: "skipped", error: "ai_not_enabled" });
+    expect(s.reads).toBe(0);
+    expect(s.ai.requests).toHaveLength(0);
+  });
+
+  it("sends at most 30 criteria; the comment says how many were left out", async () => {
+    const p = await reviewProject();
+    await linked(p);
+    const task = await getTask(svc(), p.card);
+    // Two from the plan, 33 from the checklist: 35 in all.
+    for (let i = 1; i <= 33; i++) await addChecklistItem(svc(), task.id, { text: `Item ${i}` });
+    const s = stub({ reply: verdicts(REVIEW_CRITERIA_LIMIT) });
+    const { review } = await requestPrReview(svc(), p.card, {}, s.deps);
+    expect(review.status).toBe("done");
+    expect(review.result?.criteria).toHaveLength(REVIEW_CRITERIA_LIMIT);
+    const sent = JSON.stringify(s.ai.requests[0]);
+    expect(sent).toContain(`Avalie os ${REVIEW_CRITERIA_LIMIT} critério(s)`);
+    expect(sent).toContain("Item 28");
+    expect(sent).not.toContain("Item 29");
+    const [comment] = await reviewerComments(p.card);
+    expect(comment.bodyMd).toContain("5 critério(s) além dos 30 primeiros ficaram fora");
   });
 });

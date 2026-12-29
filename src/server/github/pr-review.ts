@@ -18,6 +18,7 @@ import {
   getPrReview,
   pendingReviewIds,
   queuePrReview,
+  REVIEW_CRITERIA_LIMIT,
   recordPrComment,
   reviewablePullRequests,
   reviewBlocker,
@@ -71,6 +72,7 @@ const FINAL = new Set([
   "ai_budget_reached",
   "ai_invalid_output",
   "ai_not_enabled",
+  "ai_request_too_large",
 ]);
 
 /**
@@ -108,7 +110,10 @@ export async function processPrReview(
     if (pr.headSha !== review.headSha) return stop("skipped", "head_moved");
 
     const diff = buildReviewDiff(pr);
-    const { task, project, ref, criteria } = subject;
+    const { task, project, ref } = subject;
+    // Bounded (T3.8): the first criteria, in the card's order; the rest aren't reviewed.
+    const criteria = subject.criteria.slice(0, REVIEW_CRITERIA_LIMIT);
+    const leftOut = subject.criteria.length - criteria.length;
     const card = [
       `<card ref="${escapeContextAttribute(ref)}" title="${escapeContextAttribute(task.title.replace(/\s+/g, " "))}">`,
       task.planRef ? escapeContextText(`Tarefa do plano: ${task.planRef}`) : null,
@@ -116,7 +121,9 @@ export async function processPrReview(
         ? escapeContextText(`Prompt da tarefa:\n${task.planPrompt.slice(0, 4_000)}`)
         : null,
       "Critérios de aceite:",
-      ...criteria.map((c, i) => escapeContextText(`${i + 1}. ${c.replace(/\s+/g, " ")}`)),
+      ...criteria.map((c, i) =>
+        escapeContextText(`${i + 1}. ${c.replace(/\s+/g, " ").slice(0, 500)}`),
+      ),
       "</card>",
     ]
       .filter((l): l is string => l !== null)
@@ -129,6 +136,7 @@ export async function processPrReview(
       prompt: `${card}\n\n<diff>\n${escapeContextText(diff.text)}\n</diff>\n\nAvalie os ${criteria.length} critério(s) de ${ref} contra este diff.`,
       schema: reviewOutput,
       check: (o) => reviewOutputError(o, criteria.length),
+      strict: true,
     });
     const result = reviewResult(output, criteria, {
       truncated: diff.truncated,
@@ -157,11 +165,18 @@ export async function processPrReview(
       commentMd: reviewMarkdown({
         ...base,
         note:
-          prComment === "fork"
-            ? "Não comentei no PR: ele vem de um fork de alguém de fora do repo."
-            : prComment === "posting"
-              ? "Esta revisão também vai como comentário no PR."
+          [
+            leftOut > 0
+              ? `${leftOut} critério(s) além dos ${REVIEW_CRITERIA_LIMIT} primeiros ficaram fora desta revisão.`
               : null,
+            prComment === "fork"
+              ? "Não comentei no PR: ele vem de um fork de alguém de fora do repo."
+              : prComment === "posting"
+                ? "Esta revisão também vai como comentário no PR."
+                : null,
+          ]
+            .filter(Boolean)
+            .join(" ") || null,
       }),
       prComment,
     });

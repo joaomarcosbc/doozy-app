@@ -14,12 +14,19 @@ import {
   projects,
   repoPullRequests,
   suggestions,
+  taskLinks,
   tasks,
 } from "@/server/db/schema";
 import { notConfiguredMailer, type DigestMailer } from "@/server/email/mailer";
 import { digestJobResponse } from "@/server/jobs/digests";
-import type { AiRuntime } from "@/server/services/ai";
+import { AI_MAX_INPUT_CHARS, type AiRuntime } from "@/server/services/ai";
 import {
+  BRAIN_SHARED_NOTE,
+  CONTEXT_CUT_MARKER,
+  PLAN_SHARED_NOTE,
+} from "@/server/services/ai-context";
+import {
+  DIGEST_CONTEXT_MAX_CHARS,
   deliverDigests,
   DIGEST_CLAIM_TTL_MS,
   DIGEST_EMAIL_CLAIM_TTL_MS,
@@ -891,5 +898,99 @@ describe("API and MCP (read-only)", () => {
     expect(general.text).toContain(`General digest, week of ${WEEK.start} [ok]`);
     const mine = await callTool(client, "get_digest", { project: p.key });
     expect(mine.text).toContain("- Canteiro pronto.");
+  });
+});
+
+describe("T3.8: shared repos and brains, and each project's share", () => {
+  const weekOf = (r: AiRequest) => (r.messages[0].content as Array<{ text: string }>)[1].text;
+  const contextOf = (r: AiRequest) => (r.messages[0].content as Array<{ text: string }>)[0].text;
+
+  it("a repo shared with an AI-off project, and a PR of that repo citing a card, stay out", async () => {
+    const on = await project("REPOPARTILHA", true);
+    const off = await project("REPOFECHADO", false);
+    await onlyThese(on.id);
+    await testDb.db
+      .update(projects)
+      .set({ appRepo: "Cliente/Comum" })
+      .where(inArray(projects.id, [on.id, off.id]));
+    const inside = new Date(WEEK.startAt.getTime() + DAY);
+    await testDb.db.insert(repoPullRequests).values({
+      repo: "cliente/comum",
+      number: 3,
+      title: "Do repo comum SEGREDOPR",
+      url: "https://github.com/cliente/comum/pull/3",
+      state: "merged",
+      openedAt: inside,
+      closedAt: inside,
+    });
+    // A PR in the AI-off project's repo citing this project's card (`citedCards` links it).
+    await testDb.db.insert(taskLinks).values({
+      taskId: on.cards[0].id,
+      kind: "pr",
+      repo: "Cliente/Comum",
+      ref: "4",
+      url: "https://github.com/cliente/comum/pull/4",
+      title: `${on.ref(0)} citado SEGREDOLINK`,
+      state: "merged",
+      movesCard: true,
+      eventAt: inside,
+    });
+    const fake = fakeAiClient(output());
+    const view = await generateDigestNow(svc(), runtime(fake), { project: on.key }, { now: NOW });
+    const sent = body(fake.requests[0]);
+    for (const leak of ["SEGREDOPR", "SEGREDOLINK", "cliente/comum", "Cliente/Comum", off.key]) {
+      expect(sent).not.toContain(leak);
+    }
+    expect(weekOf(fake.requests[0])).toContain("PRs mergeados: nenhum");
+    expect(view.stats).toMatchObject({ pullsOpened: 0, pullsMerged: 0 });
+  });
+
+  it("a brain shared with an AI-off project on the same plan file: cards only counted, no questions", async () => {
+    const on = await project("BRAINPARTILHA", true);
+    const off = await project("BRAINFECHADO", false);
+    await onlyThese(on.id);
+    await testDb.db
+      .update(projects)
+      .set({ brainSource: "github", brainRepo: "cliente/brain", planPath: "produto/Plano.md" })
+      .where(inArray(projects.id, [on.id, off.id]));
+    await on.move(0, "todo");
+    const fake = fakeAiClient(output());
+    await generateDigestNow(svc(), runtime(fake), { project: on.key }, { now: NOW });
+    const week = weekOf(fake.requests[0]);
+    // The plan is the AI-off project's file: no title of it goes, in the week or the context.
+    expect(body(fake.requests[0])).not.toContain("canteiro BRAINPARTILHA");
+    expect(body(fake.requests[0])).not.toContain("sementes BRAINPARTILHA");
+    expect(week).toMatch(
+      /- \d+ cartões? \(texto omitido: brain compartilhado com projeto sem IA\)/,
+    );
+    expect(week).toContain("Perguntas do brain: omitidas");
+    expect(contextOf(fake.requests[0])).toContain(PLAN_SHARED_NOTE);
+    expect(contextOf(fake.requests[0])).toContain(BRAIN_SHARED_NOTE);
+  });
+
+  it("the general digest gives each project an even share of the context", async () => {
+    const big = await project("GRANDEX", true);
+    const small = await project("MIUDOX", true);
+    await onlyThese(big.id, small.id);
+    const long = Array.from(
+      { length: 150 },
+      (_, i) =>
+        `### T1.${i + 1} — ${"Título comprido ".repeat(25)}${i}\n**Critérios de aceite:**\n- [ ] ${"critério longo ".repeat(19)}\n- [ ] ${"outro critério ".repeat(19)}\n`,
+    ).join("\n");
+    await importPlan(svc(), big.id, {
+      markdown: `${PLAN("GRANDEX")}\n## FASE 1 — Muito\n\n${long}`,
+      source: "upload",
+    });
+    const fake = fakeAiClient(output());
+    await generateDigestNow(svc(), runtime(fake), { project: null }, { now: NOW });
+    const context = contextOf(fake.requests[0]);
+    const share = DIGEST_CONTEXT_MAX_CHARS / 2;
+    const sections = context.split("\n\n<project");
+    expect(sections).toHaveLength(2);
+    for (const s of sections) expect(s.length).toBeLessThanOrEqual(share + 20);
+    expect(context).toContain(CONTEXT_CUT_MARKER);
+    // The small project's section went whole.
+    expect(context).toContain("Comprar sementes MIUDOX");
+    expect(JSON.stringify(fake.requests[0]).length).toBeLessThan(AI_MAX_INPUT_CHARS);
   });
 });

@@ -38,6 +38,7 @@ import {
 import type { DigestStatus } from "@/lib/domain";
 import { aiSuggestionsOutput } from "@/lib/schemas/suggestion";
 import { escapeContextAttribute, escapeContextText } from "@/server/ai/escape";
+import { cutAtLine } from "@/server/ai/text";
 import type { DbOrTx } from "@/server/db/client";
 import {
   activity,
@@ -54,7 +55,13 @@ import type { DigestMailer } from "@/server/email/mailer";
 
 import { requireUserActor, requireWrite } from "./access";
 import { runAi, saveAiSuggestions, type AiRuntime } from "./ai";
-import { closedRepos } from "./ai-context";
+import {
+  aiBoundaries,
+  brainShared,
+  planShared,
+  type AiBoundaries,
+  type AiContext,
+} from "./ai-context";
 import { withTransaction, type ServiceContext } from "./context";
 import { conflict, isDomainError, notFound } from "./errors";
 import { findProject } from "./projects";
@@ -114,6 +121,13 @@ export const DIGEST_RUN_LIMIT_MS = 270_000;
 /** The most one digest call may take (and its retries, at most `DIGEST_MAX_RETRIES`). */
 export const DIGEST_CALL_TIMEOUT_MS = 120_000;
 const DIGEST_MAX_RETRIES = 1;
+
+/**
+ * The request's share (T3.8): the context and the `<week>` blocks each have a total, split evenly
+ * between the projects of a general digest; together they stay under `runAi`'s cap.
+ */
+export const DIGEST_CONTEXT_MAX_CHARS = 140_000;
+export const DIGEST_WEEK_MAX_CHARS = 40_000;
 
 const ITEM_LIMIT = 8;
 const SUGGESTION_LIMIT = 5;
@@ -220,30 +234,37 @@ async function projectWeek(
   db: DbOrTx,
   project: typeof projects.$inferSelect,
   week: DigestWeek,
-  closed: Set<string>,
+  bounds: AiBoundaries,
+  maxChars: number,
 ): Promise<ProjectWeek> {
   const own = new Set(
     [project.appRepo, project.brainRepo]
       .flatMap((r) => (r ? [r.toLowerCase()] : []))
-      .filter((r) => !closed.has(r)),
+      .filter((r) => !bounds.repos.has(r)),
   );
+  // A brain shared with a closed project (T3.8): no question counts; and when the plan file is
+  // that project's too, its cards go only as counts, like manual ones.
+  const sharedBrain = brainShared(bounds, project);
+  const hidePlan = sharedBrain && planShared(bounds, project);
   type Card = { source: string; planRemovedAt: Date | null; archivedAt: Date | null };
   // Plan cards still in the plan go by ref and title (they're in the context); manual cards only
   // as a count; plan cards archived or out of the plan as a count of their own.
-  const named = (t: Card) => t.source === "plan" && !t.planRemovedAt && !t.archivedAt;
-  const manual = (t: Card) => t.source !== "plan";
+  const named = (t: Card) => !hidePlan && t.source === "plan" && !t.planRemovedAt && !t.archivedAt;
+  const manual = (t: Card) => t.source !== "plan" || hidePlan;
 
-  const planCards = await db
-    .select({ id: tasks.id, number: tasks.number, title: tasks.title })
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.projectId, project.id),
-        eq(tasks.source, "plan"),
-        isNull(tasks.archivedAt),
-        isNull(tasks.planRemovedAt),
-      ),
-    );
+  const planCards = hidePlan
+    ? []
+    : await db
+        .select({ id: tasks.id, number: tasks.number, title: tasks.title })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.projectId, project.id),
+            eq(tasks.source, "plan"),
+            isNull(tasks.archivedAt),
+            isNull(tasks.planRemovedAt),
+          ),
+        );
   const known: Known = { cards: new Map(), pulls: new Map() };
   for (const c of planCards) {
     const ref = `${project.key}-${c.number}`;
@@ -330,7 +351,13 @@ async function projectWeek(
     lines.push(`${title}:`);
     for (const item of shown.slice(0, LIST_LIMIT)) lines.push(`- ${show(item)}`);
     if (shown.length > LIST_LIMIT) lines.push(`- e mais ${shown.length - LIST_LIMIT} do plano`);
-    if (manuals) lines.push(`- ${manuals} ${manuals === 1 ? "cartão manual" : "cartões manuais"}`);
+    if (manuals) {
+      lines.push(
+        hidePlan
+          ? `- ${manuals} ${manuals === 1 ? "cartão" : "cartões"} (texto omitido: brain compartilhado com projeto sem IA)`
+          : `- ${manuals} ${manuals === 1 ? "cartão manual" : "cartões manuais"}`,
+      );
+    }
     if (outOfPlan) {
       lines.push(
         `- ${outOfPlan} ${outOfPlan === 1 ? "cartão do plano arquivado ou removido" : "cartões do plano arquivados ou removidos"}`,
@@ -418,14 +445,18 @@ async function projectWeek(
     .from(questions)
     .where(eq(questions.projectId, project.id));
   lines.push(
-    `Perguntas do brain (estado na última importação; o brain não data as respostas): ${q.open} abertas, ${q.partial} parciais, ${q.answered} respondidas`,
+    sharedBrain
+      ? "Perguntas do brain: omitidas (brain compartilhado com projeto sem IA)"
+      : `Perguntas do brain (estado na última importação; o brain não data as respostas): ${q.open} abertas, ${q.partial} parciais, ${q.answered} respondidas`,
   );
 
-  const text = [
-    `<week project="${project.key}" name="${escapeContextAttribute(oneLine(project.name))}" start="${week.start}" end="${week.end}">`,
-    ...lines.map(escapeContextText),
-    "</week>",
-  ].join("\n");
+  const open = `<week project="${project.key}" name="${escapeContextAttribute(oneLine(project.name))}" start="${week.start}" end="${week.end}">`;
+  const body = cutAtLine(
+    lines.map(escapeContextText).join("\n"),
+    Math.max(0, maxChars - open.length - 10),
+    "[… semana cortada no limite de tamanho]",
+  );
+  const text = [open, body, "</week>"].join("\n");
   return {
     text,
     known,
@@ -435,7 +466,7 @@ async function projectWeek(
       cardsMoved: moved.length,
       pullsOpened: opened.length,
       pullsMerged: merged.length,
-      openQuestions: q.open + q.partial,
+      openQuestions: sharedBrain ? 0 : q.open + q.partial,
     },
   };
 }
@@ -645,28 +676,45 @@ async function generate(
   }
   if (options.blocked) return finish({ status: "blocked_budget", error: "ai_budget_reached" });
 
-  const closed = await closedRepos(svc.db);
-  const weeks = [];
-  for (const p of allowed) weeks.push(await projectWeek(svc.db, p, week, closed));
-  const known: Known = { cards: new Map(), pulls: new Map() };
-  for (const w of weeks) {
-    for (const [k, v] of w.known.cards) known.cards.set(k, v);
-    for (const [k, v] of w.known.pulls) known.pulls.set(k, v);
-  }
-  const stats = sumStats(weeks.map((w) => w.stats));
-  const keys = allowed.map((p) => p.key).join(", ");
-  const prompt = [
-    ...weeks.map((w) => w.text),
-    "",
-    general
-      ? `Escreva o resumo geral da semana de ${week.start} a ${week.end}, cobrindo os projetos ${keys}: o que importa no conjunto, sem repetir cada projeto inteiro.`
-      : `Escreva o resumo da semana de ${week.start} a ${week.end} do projeto ${keys}.`,
-  ].join("\n");
+  // The weeks are built from the context `runAi` assembled, never from `allowed`: a project turned
+  // off in between is in neither (T3.8). Each project gets an even share of the request.
+  const share = (total: number) => Math.floor(total / allowed.length);
+  let weeks: ProjectWeek[] = [];
+  const weeksOf = async (ids: string[]) => {
+    const bounds = await aiBoundaries(svc.db);
+    const out: ProjectWeek[] = [];
+    for (const p of allowed.filter((a) => ids.includes(a.id))) {
+      out.push(await projectWeek(svc.db, p, week, bounds, share(DIGEST_WEEK_MAX_CHARS)));
+    }
+    return out;
+  };
+  const prompt = async (context: AiContext) => {
+    weeks = await weeksOf(context.projects.map((p) => p.id));
+    const keys = context.projects.map((p) => p.key).join(", ");
+    return [
+      ...weeks.map((w) => w.text),
+      "",
+      general
+        ? `Escreva o resumo geral da semana de ${week.start} a ${week.end}, cobrindo os projetos ${keys}: o que importa no conjunto, sem repetir cada projeto inteiro.`
+        : `Escreva o resumo da semana de ${week.start} a ${week.end} do projeto ${keys}.`,
+    ].join("\n");
+  };
+  const knownOf = () => {
+    const known: Known = { cards: new Map(), pulls: new Map() };
+    for (const w of weeks) {
+      for (const [k, v] of w.known.cards) known.cards.set(k, v);
+      for (const [k, v] of w.known.pulls) known.pulls.set(k, v);
+    }
+    return known;
+  };
 
   try {
     const { output, run, context } = await runAi(svc, runtime, {
       purpose: "digest",
       projectIds: allowed.map((p) => p.id),
+      // A project's digest is about that project: refused if it went off meanwhile.
+      strict: !general,
+      context: { projectMaxChars: share(DIGEST_CONTEXT_MAX_CHARS) },
       system: DIGEST_SYSTEM,
       prompt,
       schema: digestOutput,
@@ -676,10 +724,11 @@ async function generate(
       maxRetries: DIGEST_MAX_RETRIES,
       now: options.now,
     });
-    const content = resolveDigestContent(output, known);
+    const content = resolveDigestContent(output, knownOf());
+    const stats = sumStats(weeks.map((w) => w.stats));
     return await withTransaction(svc, async ({ svc: inTx }) => {
       const saved = await saveAiSuggestions(inTx, output.suggestions, context, "digest", run);
-      const keyOf = new Map(allowed.map((p) => [p.id, p.key]));
+      const keyOf = new Map(context.projects.map((p) => [p.id, p.key]));
       const pendingRepeats = saved.repeats.filter((r) => r.state === "pending");
       const suggestions: DigestSuggestion[] = [...saved.created, ...pendingRepeats].map((s) => ({
         id: s.id,
@@ -700,6 +749,11 @@ async function generate(
     if (!isDomainError(error) || error.code !== "conflict") throw error;
     const reason = String(error.details?.reason ?? "ai_failed");
     const runId = error.details?.run_id;
+    // Stored numbers only, never sent: from the weeks built, else from the projects still allowed.
+    if (weeks.length === 0 && reason !== "ai_not_enabled") {
+      weeks = await weeksOf(allowed.map((p) => p.id));
+    }
+    const stats = sumStats(weeks.map((w) => w.stats));
     return finish({
       status: RUN_FAILURE[reason] ?? "error",
       error: reason,

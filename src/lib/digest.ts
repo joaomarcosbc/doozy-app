@@ -177,6 +177,8 @@ const ERROR_TEXT: Record<string, string> = {
     "Nenhum projeto com análise por IA ligada: o resumo geral só traz os projetos parados.",
   ai_invalid_output: "A resposta da IA veio inválida e foi descartada. Gere de novo.",
   ai_failed: "A chamada à IA falhou. Gere de novo.",
+  ai_request_too_large:
+    "O pedido à IA ficou grande demais (acima do limite de caracteres): este resumo não foi gerado.",
 };
 
 /** What the digest says about itself when it has no content (or is still being made). */

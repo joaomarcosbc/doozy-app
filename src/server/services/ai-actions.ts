@@ -9,6 +9,7 @@ import { checklistItems, epics, projects } from "@/server/db/schema";
 
 import { requireWrite } from "./access";
 import { runAi, type AiRuntime } from "./ai";
+import { aiBoundaries, brainShared, planShared } from "./ai-context";
 import { monthSpend, type AiRun } from "./ai-usage";
 import { readyTasks, type ReadyTask } from "./agent-work";
 import { withTransaction, type ServiceContext } from "./context";
@@ -60,6 +61,30 @@ export type AiActionResult = {
 /** "Próxima tarefa (IA)" chooses among this many of `next_task`'s ready cards. */
 export const NEXT_TASK_CANDIDATES = 5;
 
+/** Caps on the one card a split or criteria action sends (T3.8). */
+export const CARD_LIMITS = {
+  /** The plan's prompt and a manual card's description, each. */
+  text: 8_000,
+  /** Checklist items, plan criteria and pendencies, each list. */
+  items: 50,
+  /** One item. */
+  itemChars: 300,
+} as const;
+
+/**
+ * A plan card of a project whose plan file is also a closed project's (a shared brain, T3.8):
+ * its text is that project's plan, so no action sends it.
+ */
+async function sharedPlanCard(
+  svc: ServiceContext,
+  task: Pick<Task, "source">,
+  project: typeof projects.$inferSelect,
+): Promise<boolean> {
+  if (task.source !== "plan") return false;
+  const bounds = await aiBoundaries(svc.db);
+  return brainShared(bounds, project) && planShared(bounds, project);
+}
+
 type Options = { now?: Date };
 
 const blocked = (reason: AiActionBlock, message: string) => conflict(message, { reason });
@@ -99,10 +124,11 @@ export async function cardAiActionsBlock(
   options: Options = {},
 ): Promise<{ split: AiActionBlock | null; criteria: AiActionBlock | null }> {
   const project = task.projectId ? await findProject(svc.db, task.projectId) : undefined;
-  const shared = project ? await aiActionsBlock(svc, setup, project, options) : "task_in_inbox";
+  const common = project ? await aiActionsBlock(svc, setup, project, options) : "task_in_inbox";
+  const plan = project && (await sharedPlanCard(svc, task, project)) ? "ai_brain_shared" : null;
   return {
-    split: splitBlock(task) ?? shared,
-    criteria: criteriaBlock(task) ?? shared,
+    split: splitBlock(task) ?? plan ?? common,
+    criteria: criteriaBlock(task) ?? plan ?? common,
   };
 }
 
@@ -254,8 +280,19 @@ export async function suggestNextTask(
 
   const refOf = (t: Task) => `${project.key}-${t.number}`;
   const refs = ready.map((r) => refOf(r.task)) as [string, ...string[]];
+  // A plan whose file is a closed project's (shared brain): its cards go without their plan text.
+  const bounds = await aiBoundaries(svc.db);
+  const hidePlan = brainShared(bounds, project) && planShared(bounds, project);
   const lines = ready.map((r, i) => {
     const t = r.task;
+    if (hidePlan && t.source === "plan") {
+      const facts = [
+        t.status,
+        `prioridade ${PRIORITY_LABELS[t.priority].toLowerCase()}`,
+        t.dueDate ? `prazo ${t.dueDate}` : null,
+      ].filter(Boolean);
+      return `${i + 1}. ${refOf(t)} (cartão do plano; texto omitido: brain compartilhado com projeto sem IA) [${facts.join("; ")}]${dependencyText(r, project.id)}`;
+    }
     const facts = [
       t.status,
       `prioridade ${PRIORITY_LABELS[t.priority].toLowerCase()}`,
@@ -281,6 +318,7 @@ export async function suggestNextTask(
     prompt,
     schema: nextTaskOutput(refs),
     effort: EFFORT,
+    strict: true,
     now: options.now,
   });
 
@@ -338,6 +376,12 @@ async function cardFor(svc: ServiceContext, ref: string, check: (t: Task) => AiA
   const cardRef = formatTaskRef(task, project.key);
   if (why) throw blocked(why, `${cardRef} can't take this action (${why})`);
   requireAiProject(project);
+  if (await sharedPlanCard(svc, task, project)) {
+    throw blocked(
+      "ai_brain_shared",
+      `${cardRef} is a card of a plan file that a project without AI also uses`,
+    );
+  }
   return { task, project, cardRef };
 }
 
@@ -354,22 +398,24 @@ async function cardBlock(svc: ServiceContext, task: Task, cardRef: string): Prom
   const inPlan = task.planRef !== null && task.planRemovedAt === null;
   const body: string[] = [`Título: ${oneLine(task.title)}`, `Status: ${task.status}`];
   if (epic) body.push(`Fase: ${epic.planRef} — ${oneLine(epic.title)}`);
-  if (inPlan && task.planPrompt) body.push("Prompt do plano:", task.planPrompt);
+  if (inPlan && task.planPrompt) body.push("Prompt do plano:", clipText(task.planPrompt));
   if (inPlan && task.planCriteria?.length) {
     body.push("Critérios do plano:");
-    for (const c of task.planCriteria) body.push(`- [${c.done ? "x" : " "}] ${oneLine(c.text)}`);
+    body.push(
+      ...capList(task.planCriteria.map((c) => `- [${c.done ? "x" : " "}] ${clipItem(c.text)}`)),
+    );
   }
   if (inPlan && task.planPendencies?.length) {
     body.push("Pendências do plano:");
-    for (const p of task.planPendencies) body.push(`- ${oneLine(p)}`);
+    body.push(...capList(task.planPendencies.map((p) => `- ${clipItem(p)}`)));
   }
   // A manual card's own text: it's what the action is about (João asked for this card).
   if (task.source === "manual" && task.descriptionMd?.trim()) {
-    body.push("Descrição:", task.descriptionMd);
+    body.push("Descrição:", clipText(task.descriptionMd));
   }
   if (checklist.length) {
     body.push("Checklist:");
-    for (const i of checklist) body.push(`- [${i.done ? "x" : " "}] ${oneLine(i.text)}`);
+    body.push(...capList(checklist.map((i) => `- [${i.done ? "x" : " "}] ${clipItem(i.text)}`)));
   }
   const planAttr = task.planRef ? ` plan_ref="${escapeContextAttribute(task.planRef)}"` : "";
   return [`<card ref="${cardRef}"${planAttr}>`, ...body.map(escapeContextText), "</card>"].join(
@@ -404,6 +450,7 @@ async function runCardAction<S extends z.ZodType>(
     prompt,
     schema: input.schema,
     effort: EFFORT,
+    strict: true,
     now: input.now,
   });
 }
@@ -549,3 +596,14 @@ async function save(
 }
 
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const clipText = (s: string) =>
+  s.length <= CARD_LIMITS.text ? s : `${s.slice(0, CARD_LIMITS.text)}… [cortado]`;
+const clipItem = (s: string) => {
+  const line = oneLine(s);
+  return line.length <= CARD_LIMITS.itemChars ? line : `${line.slice(0, CARD_LIMITS.itemChars)}…`;
+};
+/** A list cut at `CARD_LIMITS.items`, saying how many were left out. */
+const capList = (lines: string[]) =>
+  lines.length <= CARD_LIMITS.items
+    ? lines
+    : [...lines.slice(0, CARD_LIMITS.items), `- e mais ${lines.length - CARD_LIMITS.items}`];
