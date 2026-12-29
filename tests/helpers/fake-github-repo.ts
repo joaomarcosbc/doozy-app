@@ -28,6 +28,13 @@ export type FakeRepoOptions = {
   noPullRequests?: boolean;
   /** Every request answers a rate-limited 403. */
   rateLimited?: boolean;
+  /**
+   * After the Contents API's first commit on an empty repo, this many Git Data calls still answer
+   * 409 "Git Repository is empty" (GitHub catching up).
+   */
+  emptyLag?: number;
+  /** The recursive tree is cut (too big): `truncated: true`. */
+  truncatedTree?: boolean;
 };
 
 export class FakeGitHubRepo {
@@ -67,6 +74,34 @@ export class FakeGitHubRepo {
     this.pulls.find((p) => p.number === number)!.state = "closed";
   }
 
+  /** João pushes a commit on top of `branch` (which must exist). */
+  pushCommit(branch: string, path: string, content: string, message: string) {
+    const files = new Map(this.filesAt(branch));
+    files.set(path, content);
+    this.refs.set(branch, this.putCommit(this.putTree(files), [this.refs.get(branch)!], message));
+  }
+
+  /** A PR someone else opened from `head`, which must exist. */
+  openPull(head: string, title: string, body: string) {
+    const number = this.pulls.length + 1;
+    this.pulls.push({
+      number,
+      html_url: `https://github.com/${this.fullName}/pull/${number}`,
+      head,
+      base: this.defaultBranch,
+      state: "open",
+      title,
+      body,
+    });
+  }
+
+  /** Creates `branch` at the default branch's tip. */
+  branchOff(branch: string) {
+    this.refs.set(branch, this.refs.get(this.defaultBranch)!);
+  }
+
+  private lag = 0;
+
   private nextSha(prefix: string) {
     return `${prefix}${String(++this.seq).padStart(39, "0")}`.slice(0, 40);
   }
@@ -83,8 +118,14 @@ export class FakeGitHubRepo {
     return sha;
   }
 
+  /** No commit yet, or (with `emptyLag`) GitHub's Git Data API not caught up with the first. */
   private get empty() {
-    return this.refs.size === 0;
+    if (this.refs.size === 0) return true;
+    if (this.lag > 0) {
+      this.lag--;
+      return true;
+    }
+    return false;
   }
 
   request: GitHubRequest = async (route, params = {}) => {
@@ -109,7 +150,7 @@ export class FakeGitHubRepo {
         const head = String(p.head ?? "");
         return this.pulls
           .filter((pr) => pr.state === p.state && `${this.owner}:${pr.head}` === head)
-          .map(({ number, html_url }) => ({ number, html_url }));
+          .map(({ number, html_url, title, body }) => ({ number, html_url, title, body }));
       }
       case "GET /repos/{owner}/{repo}/git/ref/{ref}": {
         if (this.empty) throw fail(409, "Git Repository is empty.");
@@ -126,6 +167,7 @@ export class FakeGitHubRepo {
         const tree = this.putTree(files);
         const parent = this.refs.get(branch);
         const sha = this.putCommit(tree, parent ? [parent] : [], String(p.message));
+        if (this.refs.size === 0) this.lag = this.options.emptyLag ?? 0;
         this.refs.set(branch, sha);
         return { content: { path }, commit: { sha, tree: { sha: tree } } };
       }
@@ -133,13 +175,21 @@ export class FakeGitHubRepo {
         if (this.empty) throw fail(409, "Git Repository is empty.");
         const commit = this.commits.get(String(p.commit_sha));
         if (!commit) throw fail(404, "Not Found");
-        return { sha: commit.sha, tree: { sha: commit.tree }, parents: commit.parents };
+        return {
+          sha: commit.sha,
+          message: commit.message,
+          tree: { sha: commit.tree },
+          parents: commit.parents,
+        };
       }
       case "GET /repos/{owner}/{repo}/git/trees/{tree_sha}": {
         if (this.empty) throw fail(409, "Git Repository is empty.");
         const tree = this.trees.get(String(p.tree_sha));
         if (!tree) throw fail(404, "Not Found");
-        return { tree: [...tree.keys()].map((path) => ({ path, type: "blob" })), truncated: false };
+        return {
+          tree: [...tree.keys()].map((path) => ({ path, type: "blob" })),
+          truncated: this.options.truncatedTree ?? false,
+        };
       }
       case "POST /repos/{owner}/{repo}/git/trees": {
         if (this.empty) throw fail(409, "Git Repository is empty.");

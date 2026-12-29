@@ -268,6 +268,12 @@ const CREATE_BRAIN_REFUSALS: Record<string, string> = {
   brain_linked: "Este projeto já tem um brain vinculado.",
   project_archived: "O projeto está arquivado. Desarquive para criar o brain.",
   app_repo: "Esse é o repo do app do projeto. Escolha um repo vazio só para o brain.",
+  repo_in_use:
+    "Esse repo já é repo de app ou de brain de um projeto. Escolha um repo vazio só para o brain.",
+  not_empty:
+    "Esse repo não está vazio: só vale um repo novo (no máximo README, LICENSE, .gitignore e .github/). Nada foi vinculado.",
+  foreign_branch:
+    "Esse repo já tem uma branch doozy/brain-skeleton (ou um PR dela) que não é o esqueleto deste projeto. Apague a branch no GitHub ou escolha outro repo.",
   no_write_permission:
     "A GitHub App só lê esse repo. Dê a ela escrita em Contents e Pull requests (veja o passo a passo abaixo) e tente de novo. Nada foi vinculado.",
 };
@@ -288,12 +294,19 @@ export async function createBrainAction(
   } catch (error) {
     if (error instanceof DomainError) {
       const reason = error.details.reason as string | undefined;
+      const found = (error.details.found ?? []) as string[];
       if (reason === "has_brain") {
-        const found = (error.details.found ?? []) as string[];
         return {
           ok: false,
           values,
           message: `Esse repo já tem arquivos de brain (${found.join(", ")}). Escolha um repo vazio ou vincule esse no formulário acima.`,
+        };
+      }
+      if (reason === "not_empty" && found.length > 0) {
+        return {
+          ok: false,
+          values,
+          message: `Esse repo não está vazio (${found.join(", ")}…): só vale um repo novo, no máximo com README, LICENSE, .gitignore e .github/. Nada foi vinculado.`,
         };
       }
       if (reason && CREATE_BRAIN_REFUSALS[reason]) {

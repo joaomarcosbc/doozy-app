@@ -61,15 +61,24 @@ export async function createBrain(
     commitMessage: `Esqueleto do brain (${project.key})`,
     title: `Esqueleto do brain — ${oneLine(project.name)}`,
     body: pullRequestBody(ctx, files),
+    marker: keyMarker(project.key),
   });
-  if (result.status === "has_brain") {
-    throw conflict("The repo already has brain files", {
-      reason: "has_brain",
-      found: result.found,
-    });
-  }
-  if (result.status === "no_permission") {
-    throw conflict("The GitHub App can't write to the repo", { reason: "no_write_permission" });
+  switch (result.status) {
+    case "has_brain":
+      throw conflict("The repo already has brain files", {
+        reason: "has_brain",
+        found: result.found,
+      });
+    case "not_empty":
+      throw conflict("The repo isn't empty", { reason: "not_empty", found: result.found });
+    case "foreign_branch":
+      throw conflict(`The repo's ${BRAIN_BRANCH} branch isn't this project's skeleton`, {
+        reason: "foreign_branch",
+      });
+    case "no_permission":
+      throw conflict("The GitHub App can't write to the repo", { reason: "no_write_permission" });
+    case "no_access":
+      throw conflict("The GitHub App can't reach that repo", { reason: "no_access" });
   }
   if (!/^https:\/\/github\.com\//.test(result.url)) {
     throw new Error(`Unexpected pull request URL for ${repo.fullName}`);
@@ -86,9 +95,12 @@ export async function createBrain(
   };
 }
 
+/** How the PR body cites the project; an open PR without it isn't this project's. */
+const keyMarker = (key: string) => `\`${key}\` no Doozy`;
+
 function pullRequestBody(ctx: BrainTemplateContext, files: SkeletonFile[]): string {
   return [
-    `Esqueleto do brain do projeto **${oneLine(ctx.name)}** (\`${ctx.key}\` no Doozy), criado em ${ctx.date} a partir dos modelos do Doozy (sem IA).`,
+    `Esqueleto do brain do projeto **${oneLine(ctx.name)}** (${keyMarker(ctx.key)}), criado em ${ctx.date} a partir dos modelos do Doozy (sem IA).`,
     "",
     "Arquivos:",
     "",

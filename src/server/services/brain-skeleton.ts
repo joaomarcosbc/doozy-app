@@ -47,7 +47,35 @@ export async function brainSkeletonTarget(
   if (project.appRepo?.toLowerCase() === repo.fullName.toLowerCase()) {
     throw conflict("That repo is the project's app repo", { reason: "app_repo" });
   }
+  if ((await reposInUse(svc)).has(repo.fullName.toLowerCase())) {
+    throw conflict("That repo is another project's app or brain repo", { reason: "repo_in_use" });
+  }
   return { project, repo };
+}
+
+/** Every repo some project (archived included) uses as app or brain repo, lowercase. */
+async function reposInUse(svc: ServiceContext): Promise<Set<string>> {
+  const rows = await svc.db
+    .select({ appRepo: projects.appRepo, brainRepo: projects.brainRepo })
+    .from(projects);
+  const used = new Set<string>();
+  for (const row of rows) {
+    if (row.appRepo) used.add(row.appRepo.toLowerCase());
+    if (row.brainRepo) used.add(row.brainRepo.toLowerCase());
+  }
+  return used;
+}
+
+/**
+ * The repos "Criar brain" offers: those the App reads that no project uses as app or brain repo,
+ * sorted. Whether one is empty is GitHub's to say, on submit.
+ */
+export async function listBrainSkeletonRepos(svc: ServiceContext): Promise<string[]> {
+  const used = await reposInUse(svc);
+  return [...(await listInstalledRepos(svc)).values()]
+    .map((r) => r.fullName)
+    .filter((name) => !used.has(name.toLowerCase()))
+    .sort();
 }
 
 export type CreatedBrain = { repo: string; number: number; url: string };

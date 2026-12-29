@@ -20,7 +20,9 @@ export default function GitHubSettingsPage() {
         <h1 className="text-2xl font-semibold tracking-tight">GitHub</h1>
         <p className="text-muted-foreground">
           A GitHub App do Doozy lê os repositórios em que está instalada: os brains (planos,
-          perguntas, decisões) e os repos de código (PRs e CI). Ela só lê; nada é escrito no GitHub.
+          perguntas, decisões) e os repos de código (PRs e CI). A única escrita é opcional: “Criar
+          brain”, nas configurações de um projeto sem brain, abre um PR com o esqueleto num repo
+          vazio, e só se você der à App a permissão de escrita.
         </p>
       </div>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Carregando…</p>}>

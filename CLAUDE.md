@@ -325,11 +325,13 @@ Rules:
 - Brain skeleton (T3.7, "Criar brain" on the settings of a project without a brain): templates in
   `src/server/brain/templates/` (pure, no AI; the generated plan, questions and decisions must parse
   cleanly, `tests/unit/brain-skeleton.test.ts`). `createBrain` (`src/server/github/brain-skeleton.ts`)
-  checks first (`brainSkeletonTarget`: user only, no brain, not the app repo), calls
+  checks first (`brainSkeletonTarget`: user only, no brain, not any project's app or brain repo), calls
   `GitHubAppClient.openBrainPullRequest`, then `linkCreatedBrain` links in one transaction and records
   `project.brain_created` with the PR. The PR logic (`brain-pr.ts`) runs on a bare `request`, tested on
-  `tests/helpers/fake-github-repo.ts`: an empty repo gets a placeholder README by the Contents API first
-  (the Git Data API answers 409), an open PR from `doozy/brain-skeleton` is returned, not duplicated. The
+  `tests/helpers/fake-github-repo.ts`: only an empty repo qualifies (blobs limited to `README*`,
+  `LICENSE*`, `.gitignore`, `.github/**`); a repo with no commit gets a placeholder README by the
+  Contents API first (the Git Data API answers 409); this project's open PR from `doozy/brain-skeleton`
+  is returned, and that branch is moved only when its tip is this project's skeleton commit. The
   App's only write: Contents and Pull requests write are optional and App-wide, so the client asks for a
   token scoped to the chosen repo (`docs/github-app.md`, "Create a brain").
 - Tests: `tests/integration/github-webhook.test.ts` signs synthetic payloads; `tests/e2e/github.spec.ts`

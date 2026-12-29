@@ -7,7 +7,11 @@ import type { BrainPullRequestInput, BrainPullRequestResult } from "@/server/git
 import { openBrainPullRequest } from "@/server/github/brain-pr";
 import { createBrain } from "@/server/github/brain-skeleton";
 import type { GitHubAppClient } from "@/server/github/client";
-import { BRAIN_CREATED, lastBrainCreation } from "@/server/services/brain-skeleton";
+import {
+  BRAIN_CREATED,
+  lastBrainCreation,
+  listBrainSkeletonRepos,
+} from "@/server/services/brain-skeleton";
 import { DomainError } from "@/server/services/errors";
 import { syncGitHubInstallations, type InstallationSnapshot } from "@/server/services/github";
 import { importPlan } from "@/server/services/plan-import";
@@ -162,9 +166,9 @@ describe("createBrain", () => {
   });
 
   it("is idempotent: a second click with the PR open links nothing new", async () => {
-    await install(["acme/horta-brain"]);
+    await install(["acme/brain-race"]);
     const p = await project();
-    const gh = new FakeGitHubRepo({ name: "horta-brain" });
+    const gh = new FakeGitHubRepo({ name: "brain-race" });
     // Two clicks racing: both pass the pre-check and reach GitHub before either links.
     let arrived = 0;
     let release!: () => void;
@@ -177,8 +181,8 @@ describe("createBrain", () => {
       },
     };
     const [a, b] = await Promise.all([
-      createBrain(svc(), p.key, { repo: "acme/horta-brain" }, client, NOW),
-      createBrain(svc(), p.key, { repo: "acme/horta-brain" }, client, NOW),
+      createBrain(svc(), p.key, { repo: "acme/brain-race" }, client, NOW),
+      createBrain(svc(), p.key, { repo: "acme/brain-race" }, client, NOW),
     ]);
     expect([a.status, b.status].sort()).toEqual(["existing", "opened"]);
     expect(gh.pulls).toHaveLength(1);
@@ -190,67 +194,108 @@ describe("createBrain", () => {
   });
 
   it("refuses before calling GitHub: linked brain, archived, unknown repo, app repo, agent", async () => {
-    await install(["acme/horta-brain", "acme/horta-app"]);
+    await install(["acme/brain-refuse", "acme/brain-free", "acme/refuse-app"]);
     const { client, calls } = stub(OPENED);
 
     const linked = await project();
-    await createBrain(svc(), linked.key, { repo: "acme/horta-brain" }, client, NOW);
+    await createBrain(svc(), linked.key, { repo: "acme/brain-refuse" }, client, NOW);
     calls.length = 0;
     const again = await failure(
-      createBrain(svc(), linked.key, { repo: "acme/horta-brain" }, client, NOW),
+      createBrain(svc(), linked.key, { repo: "acme/brain-refuse" }, client, NOW),
     );
     expect(again.details.reason).toBe("brain_linked");
 
     const archived = await project();
     await archiveProject(svc(), archived.key);
     expect(
-      (await failure(createBrain(svc(), archived.key, { repo: "acme/horta-brain" }, client)))
-        .details.reason,
+      (await failure(createBrain(svc(), archived.key, { repo: "acme/brain-free" }, client))).details
+        .reason,
     ).toBe("project_archived");
 
-    const p = await project({ appRepo: "acme/horta-app" });
+    const p = await project({ appRepo: "acme/refuse-app" });
     expect(
       (await failure(createBrain(svc(), p.key, { repo: "acme/other" }, client))).details.reason,
     ).toBe("no_access");
     expect(
-      (await failure(createBrain(svc(), p.key, { repo: "Acme/Horta-App" }, client))).details.reason,
+      (await failure(createBrain(svc(), p.key, { repo: "Acme/Refuse-App" }, client))).details
+        .reason,
     ).toBe("app_repo");
     expect((await failure(createBrain(svc(), p.key, { repo: "not a repo" }, client))).code).toBe(
       "validation_failed",
     );
     expect(
-      (await failure(createBrain(svc(WRITER), p.key, { repo: "acme/horta-brain" }, client))).code,
+      (await failure(createBrain(svc(WRITER), p.key, { repo: "acme/brain-free" }, client))).code,
     ).toBe("forbidden");
     expect(
-      (await failure(createBrain(svc(), p.key, { repo: "acme/horta-brain" }, null))).details.reason,
+      (await failure(createBrain(svc(), p.key, { repo: "acme/brain-free" }, null))).details.reason,
     ).toBe("github_not_configured");
 
     expect(calls).toEqual([]);
   });
 
-  it("links nothing when GitHub refuses: no write permission, or brain files there", async () => {
-    await install(["acme/horta-brain"]);
+  it("never offers nor takes a repo another project uses as app or brain repo", async () => {
+    await install(["acme/used-brain", "acme/used-app", "acme/spare"]);
+    const { client, calls } = stub(OPENED);
+    const owner = await project({ appRepo: "acme/used-app" });
+    await createBrain(svc(), owner.key, { repo: "acme/used-brain" }, client, NOW);
+    calls.length = 0;
+
+    expect(await listBrainSkeletonRepos(svc())).toEqual(["acme/spare"]);
     const p = await project();
+    for (const repo of ["ACME/used-brain", "acme/Used-App"]) {
+      expect((await failure(createBrain(svc(), p.key, { repo }, client, NOW))).details.reason).toBe(
+        "repo_in_use",
+      );
+    }
+    expect(calls).toEqual([]);
+    expect((await getProject(svc(), p.key)).brainSource).toBeNull();
+  });
 
-    const denied = await failure(
-      createBrain(
-        svc(),
-        p.key,
-        { repo: "acme/horta-brain" },
-        stub({ status: "no_permission" }).client,
-      ),
+  it("refuses a code repo on GitHub and links nothing", async () => {
+    await install(["acme/client-app"]);
+    const p = await project();
+    const gh = new FakeGitHubRepo({
+      name: "client-app",
+      files: { "README.md": "# app", "CLAUDE.md": "regras", "src/main.go": "package main" },
+    });
+    const client: Pick<GitHubAppClient, "openBrainPullRequest"> = {
+      openBrainPullRequest: (_id, fullName, input) =>
+        openBrainPullRequest(gh.request, fullName, input),
+    };
+    const refused = await failure(
+      createBrain(svc(), p.key, { repo: "acme/client-app" }, client, NOW),
     );
-    expect(denied.details.reason).toBe("no_write_permission");
+    expect(refused.details).toMatchObject({
+      reason: "not_empty",
+      found: ["CLAUDE.md", "src/main.go"],
+    });
+    expect(gh.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
+    expect(gh.filesAt("main").get("README.md")).toBe("# app");
+    expect((await getProject(svc(), p.key)).brainSource).toBeNull();
+  });
 
-    const full = await failure(
-      createBrain(
-        svc(),
-        p.key,
-        { repo: "acme/horta-brain" },
-        stub({ status: "has_brain", found: ["AGENTS.md"] }).client,
-      ),
-    );
-    expect(full.details).toMatchObject({ reason: "has_brain", found: ["AGENTS.md"] });
+  it("links nothing when GitHub refuses", async () => {
+    await install(["acme/brain-denied"]);
+    const p = await project();
+    const refusals: Array<[BrainPullRequestResult, Record<string, unknown>]> = [
+      [{ status: "no_permission" }, { reason: "no_write_permission" }],
+      [{ status: "no_access" }, { reason: "no_access" }],
+      [
+        { status: "has_brain", found: ["AGENTS.md"] },
+        { reason: "has_brain", found: ["AGENTS.md"] },
+      ],
+      [
+        { status: "not_empty", found: ["go.mod"] },
+        { reason: "not_empty", found: ["go.mod"] },
+      ],
+      [{ status: "foreign_branch" }, { reason: "foreign_branch" }],
+    ];
+    for (const [result, details] of refusals) {
+      const error = await failure(
+        createBrain(svc(), p.key, { repo: "acme/brain-denied" }, stub(result).client),
+      );
+      expect(error.details).toMatchObject(details);
+    }
 
     const after = await getProject(svc(), p.key);
     expect(after).toMatchObject({ brainSource: null, brainRepo: null, version: p.version });
@@ -258,24 +303,27 @@ describe("createBrain", () => {
   });
 
   it("refuses a PR URL that isn't GitHub's", async () => {
-    await install(["acme/horta-brain"]);
+    await install(["acme/brain-url"]);
     const p = await project();
     const { client } = stub({ ...OPENED, url: "javascript:alert(1)" });
     await expect(
-      createBrain(svc(), p.key, { repo: "acme/horta-brain" }, client, NOW),
+      createBrain(svc(), p.key, { repo: "acme/brain-url" }, client, NOW),
     ).rejects.toThrow(/Unexpected pull request URL/);
     expect((await getProject(svc(), p.key)).brainSource).toBeNull();
   });
 
-  it("sends the installation, the skeleton and the blockers to GitHub", async () => {
-    await install(["acme/horta-brain"]);
+  it("sends the installation, the skeleton, the blockers and the key marker to GitHub", async () => {
+    await install(["acme/brain-sends"]);
     const p = await project();
     const { client, calls } = stub(OPENED);
-    await createBrain(svc(), p.key, { repo: "acme/horta-brain" }, client, NOW);
+    await createBrain(svc(), p.key, { repo: "acme/brain-sends" }, client, NOW);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ installationId: 7, fullName: "acme/horta-brain" });
+    expect(calls[0]).toMatchObject({ installationId: 7, fullName: "acme/brain-sends" });
     expect(calls[0].input.blockers).toContain("AGENTS.md");
     expect(calls[0].input.initialFile.path).toBe("README.md");
+    expect(calls[0].input.commitMessage).toBe(`Esqueleto do brain (${p.key})`);
+    expect(calls[0].input.marker).toBe(`\`${p.key}\` no Doozy`);
+    expect(calls[0].input.body).toContain(calls[0].input.marker);
     expect(calls[0].input.body).toContain("produto/Plano-Implementacao.md");
   });
 });

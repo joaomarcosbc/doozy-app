@@ -251,8 +251,9 @@ export function createGitHubAppClient({
     },
     async openBrainPullRequest(installationId, fullName, input) {
       // A token for this one repo and only the permissions the PR needs: whatever the App was
-      // granted, this write can't reach another repo. GitHub answers 422 when the installation
-      // lacks a requested permission.
+      // granted, this write can't reach another repo. GitHub answers 422 both when the
+      // installation lacks a requested permission ("The permissions requested are not granted…")
+      // and when the repo left it ("…repository that does not exist or is not accessible…").
       let token: string;
       try {
         ({ token } = (await app.octokit.auth({
@@ -262,7 +263,8 @@ export function createGitHubAppClient({
           permissions: { metadata: "read", contents: "write", pull_requests: "write" },
         })) as { token: string });
       } catch (error) {
-        const status = (error as { status?: number }).status;
+        const { status, message = "" } = error as { status?: number; message?: string };
+        if (status === 422 && /repositor/i.test(message)) return { status: "no_access" };
         if (status === 422 || isMissingPermission(error)) return { status: "no_permission" };
         throw error;
       }

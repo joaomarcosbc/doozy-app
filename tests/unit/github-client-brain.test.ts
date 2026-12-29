@@ -21,11 +21,15 @@ const INPUT = {
   commitMessage: "m",
   title: "t",
   body: "b",
+  marker: "b",
 };
 
 type Seen = { url: string; method: string; body: unknown; auth: string | null };
 
-function stubGitHub(tokenStatus: number) {
+function stubGitHub(
+  tokenStatus: number,
+  tokenError = "The permissions requested are not granted to this installation.",
+) {
   const seen: Seen[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -49,9 +53,7 @@ function stubGitHub(tokenStatus: number) {
             permissions: { contents: "write", pull_requests: "write", metadata: "read" },
             repository_selection: "selected",
           })
-        : json(tokenStatus, {
-            message: "The permissions requested are not granted to this installation.",
-          });
+        : json(tokenStatus, { message: tokenError });
     }
     return json(500, { message: "stop here" });
   });
@@ -84,5 +86,16 @@ describe("GitHubAppClient.openBrainPullRequest", () => {
       status: "no_permission",
     });
     expect(seen.some((s) => s.url.includes("/repos/"))).toBe(false);
+  });
+
+  it("tells a repo that left the installation from a missing permission", async () => {
+    stubGitHub(
+      422,
+      "There is at least one repository that does not exist or is not accessible to the parent installation.",
+    );
+    const client = createGitHubAppClient({ appId: 1, privateKey });
+    expect(await client.openBrainPullRequest(7, "acme/horta-brain", INPUT)).toEqual({
+      status: "no_access",
+    });
   });
 });

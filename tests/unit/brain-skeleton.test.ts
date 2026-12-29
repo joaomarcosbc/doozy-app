@@ -98,8 +98,11 @@ const INPUT = {
   initialMessage: "Inicia o brain",
   commitMessage: "Esqueleto do brain (HORTA)",
   title: "Esqueleto do brain — Horta Comunitária",
-  body: "corpo",
+  body: "Esqueleto do projeto (`HORTA` no Doozy).",
+  marker: "`HORTA` no Doozy",
 };
+
+const writes = (gh: FakeGitHubRepo) => gh.calls.filter((c) => !c.startsWith("GET"));
 
 describe("openBrainPullRequest", () => {
   it("on an empty repo: commits a placeholder README, then opens the PR with every file", async () => {
@@ -142,7 +145,96 @@ describe("openBrainPullRequest", () => {
     });
     const result = await openBrainPullRequest(gh.request, gh.fullName, INPUT);
     expect(result).toEqual({ status: "has_brain", found: ["AGENTS.md", "decisoes.md"] });
-    expect(gh.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
+    expect(writes(gh)).toEqual([]);
+  });
+
+  it("refuses a code repo (a client's, with CLAUDE.md and src/), writing nothing", async () => {
+    const gh = new FakeGitHubRepo({
+      files: {
+        "README.md": "# app",
+        "CLAUDE.md": "regras",
+        "package.json": "{}",
+        "src/index.ts": "",
+        ".github/workflows/ci.yml": "",
+      },
+    });
+    const result = await openBrainPullRequest(gh.request, gh.fullName, INPUT);
+    expect(result).toEqual({
+      status: "not_empty",
+      found: ["CLAUDE.md", "package.json", "src/index.ts"],
+    });
+    expect(writes(gh)).toEqual([]);
+  });
+
+  it("accepts GitHub's generated files and .github/, and refuses a tree too big to list", async () => {
+    const generated = new FakeGitHubRepo({
+      files: {
+        "README.md": "x",
+        "LICENSE.txt": "MIT",
+        ".gitignore": "node_modules",
+        ".github/CODEOWNERS": "*",
+      },
+    });
+    expect(await openBrainPullRequest(generated.request, generated.fullName, INPUT)).toMatchObject({
+      status: "opened",
+    });
+    const huge = new FakeGitHubRepo({ files: { "README.md": "x" }, truncatedTree: true });
+    expect(await openBrainPullRequest(huge.request, huge.fullName, INPUT)).toEqual({
+      status: "not_empty",
+      found: [],
+    });
+    expect(writes(huge)).toEqual([]);
+  });
+
+  it("checks the repo before returning an open PR, and only returns one citing the project", async () => {
+    const gh = new FakeGitHubRepo({ files: { "README.md": "x" } });
+    gh.branchOff(BRAIN_BRANCH);
+    gh.openPull(BRAIN_BRANCH, "Outra coisa", "sem chave");
+    expect(await openBrainPullRequest(gh.request, gh.fullName, INPUT)).toEqual({
+      status: "foreign_branch",
+    });
+    expect(writes(gh)).toEqual([]);
+
+    // An open skeleton PR on a repo that has since stopped being empty isn't returned either.
+    const grown = new FakeGitHubRepo();
+    await openBrainPullRequest(grown.request, grown.fullName, INPUT);
+    grown.pushCommit("main", "src/app.ts", "", "código");
+    expect(await openBrainPullRequest(grown.request, grown.fullName, INPUT)).toMatchObject({
+      status: "not_empty",
+    });
+  });
+
+  it("never moves a branch holding someone else's commits", async () => {
+    const gh = new FakeGitHubRepo({ files: { "README.md": "x" } });
+    await openBrainPullRequest(gh.request, gh.fullName, INPUT);
+    gh.closePull(1);
+    gh.pushCommit(BRAIN_BRANCH, "AGENTS.md", "editado pelo João", "Ajusta o AGENTS");
+    const tip = gh.refs.get(BRAIN_BRANCH);
+    expect(await openBrainPullRequest(gh.request, gh.fullName, INPUT)).toEqual({
+      status: "foreign_branch",
+    });
+    expect(gh.refs.get(BRAIN_BRANCH)).toBe(tip);
+    expect(gh.pulls.filter((p) => p.state === "open")).toEqual([]);
+
+    // Another project's skeleton on the branch is someone else's too.
+    const other = new FakeGitHubRepo({ files: { "README.md": "x" } });
+    await openBrainPullRequest(other.request, other.fullName, {
+      ...INPUT,
+      commitMessage: "Esqueleto do brain (OUTRO)",
+    });
+    other.closePull(1);
+    expect(await openBrainPullRequest(other.request, other.fullName, INPUT)).toEqual({
+      status: "foreign_branch",
+    });
+  });
+
+  it("retries once when GitHub still sees the repo empty right after its first commit", async () => {
+    const gh = new FakeGitHubRepo({ emptyLag: 1 });
+    const result = await openBrainPullRequest(gh.request, gh.fullName, INPUT, {
+      retryDelayMs: 0,
+    });
+    expect(result).toMatchObject({ status: "opened", number: 1 });
+    expect(gh.filesAt(BRAIN_BRANCH).get("AGENTS.md")).toBeDefined();
   });
 
   it("returns the open PR on a second run, without a new commit", async () => {

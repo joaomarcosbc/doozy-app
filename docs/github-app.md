@@ -98,9 +98,10 @@ repo and to `contents: write`, `pull_requests: write` (`openBrainPullRequest` in
 permission stands, the App's private key could write anywhere the installation reaches. So grant it for
 the brain, and take it back afterwards:
 
-1. Create the repo on GitHub: empty (no README needed), private, e.g. `<project>-brain`. A repo with only
-   GitHub's README or LICENSE also works; one with `AGENTS.md`, `decisoes.md` or any other skeleton file
-   is refused. With **All repositories** it joins the installation on its own (with **Only select
+1. Create the repo on GitHub: empty (no README needed), private, e.g. `<project>-brain`. Only an empty
+   repo is accepted: no commit, or nothing but what GitHub's form adds (`README*`, `LICENSE*`,
+   `.gitignore`) and `.github/`. Anything else (code, `CLAUDE.md`, a brain's files) is refused, and so
+   is a repo some project already uses as app or brain repo (those aren't even offered). With **All repositories** it joins the installation on its own (with **Only select
    repositories**, add it: Settings → Applications → the App → Configure). In Doozy, `/settings/github`
    → **Atualizar lista** if it isn't listed yet.
 2. The App's page → **Permissions & events** → **Repository permissions**: **Contents** → **Read and
@@ -114,12 +115,17 @@ the brain, and take it back afterwards:
 5. Take the write access back: the App's page → **Permissions & events** → **Contents** and **Pull
    requests** → **Read-only** → **Save changes** (accept on the installation if GitHub asks).
 
-How it writes: on a repo with no commit (GitHub's Git Data API answers `409 Git Repository is empty`),
-the Contents API first commits a placeholder README to the default branch. The skeleton then goes on
-`doozy/brain-skeleton` as one commit (a tree with every file, its commit, the ref) and the PR targets
-the default branch. A second click while that PR is open returns it instead of opening another; a branch
-left from a closed PR is moved to the new commit. GitHub is called before the link's transaction, and
-a refusal (no permission, brain files present) links nothing.
+How it writes: the default branch's tree is checked first (a tree too big to list counts as not
+empty). On a repo with no commit (GitHub's Git Data API answers `409 Git Repository is empty`), the
+Contents API first commits a placeholder README to the default branch; a Git Data call that still sees
+the repo empty right after is retried once. The skeleton then goes on `doozy/brain-skeleton` as one
+commit (a tree with every file, its commit, the ref) and the PR targets the default branch. A second
+click while that PR is open returns it, if it cites the project's key; a branch left from a closed PR
+is moved to the new commit only when its tip is this project's skeleton commit
+(`Esqueleto do brain (KEY)`). Any other branch or PR by that name (João's commits) is left alone and
+the action is refused. GitHub is called before the link's transaction, and a refusal links nothing.
+A token refused with 422 means a missing permission, or (by GitHub's message) a repo that left the
+installation.
 
 ## How it works
 

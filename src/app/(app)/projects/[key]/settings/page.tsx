@@ -13,7 +13,11 @@ import { importCounts } from "@/lib/plan";
 import { aiStatus } from "@/server/ai";
 import { BRAIN_PATH_FIELDS, type BrainPathField } from "@/server/github/brain-files";
 import { githubAppCredentials } from "@/server/github/config";
-import { lastBrainCreation, type BrainCreation } from "@/server/services/brain-skeleton";
+import {
+  lastBrainCreation,
+  listBrainSkeletonRepos,
+  type BrainCreation,
+} from "@/server/services/brain-skeleton";
 import { listInstalledRepos } from "@/server/services/github";
 import { lastPlanImport, type PlanImport } from "@/server/services/plan-import";
 import { LINK_FIELDS } from "@/server/services/project-link";
@@ -102,7 +106,9 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
           initial={project}
           repos={repos}
         />
-        {!archived && !project.brainSource ? <CreateBrain project={project} repos={repos} /> : null}
+        {!archived && !project.brainSource ? (
+          <CreateBrain project={project} choices={await listBrainSkeletonRepos(svc)} />
+        ) : null}
       </section>
       <section className="grid max-w-xl gap-3 border-t pt-6" aria-labelledby="plan-heading">
         <h2 id="plan-heading" className="font-medium">
@@ -152,10 +158,10 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
 
 /**
  * "Criar brain" (T3.7), on a project without a brain. Never calls GitHub while rendering: the repos
- * come from the stored installations, and whether one is empty is checked on submit.
+ * come from the stored installations (minus every project's app and brain repos), and whether one
+ * is empty is checked on submit.
  */
-function CreateBrain({ project, repos }: { project: Project; repos: string[] }) {
-  const choices = repos.filter((r) => r.toLowerCase() !== project.appRepo?.toLowerCase());
+function CreateBrain({ project, choices }: { project: Project; choices: string[] }) {
   return (
     <section
       className="grid max-w-xl gap-3 rounded-lg border p-4"
@@ -176,11 +182,12 @@ function CreateBrain({ project, repos }: { project: Project; repos: string[] }) 
         </p>
       ) : choices.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          A GitHub App não lê nenhum repo vazio. Crie um repo no GitHub, dê acesso à App em{" "}
+          Nenhum repo disponível: todos os que a GitHub App lê já são repo de app ou de brain de
+          algum projeto. Crie um repo vazio no GitHub, confira em{" "}
           <Link href="/settings/github" className="underline underline-offset-2">
             GitHub
           </Link>{" "}
-          e volte aqui.
+          que ele aparece e volte aqui. Se ele está mesmo vazio, o Doozy confere ao criar.
         </p>
       ) : (
         <CreateBrainForm action={createBrainAction.bind(null, project.id)} repos={choices} />
