@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { previousWeek, renderDigestEmail, type DigestEmail } from "@/lib/digest";
 import type { Actor } from "@/server/auth/actor";
 import { SYSTEM_ACTOR } from "@/server/auth/actor";
-import type { AiRequest } from "@/server/ai/client";
+import type { AiClient, AiRequest } from "@/server/ai/client";
 import { fakeAiClient } from "@/server/ai/fake";
 import {
   activity,
@@ -31,7 +31,8 @@ import {
 import { DomainError } from "@/server/services/errors";
 import { importPlan } from "@/server/services/plan-import";
 import { archiveProject, createProject, setProjectAiEnabled } from "@/server/services/projects";
-import { moveTask } from "@/server/services/tasks";
+import { addComment } from "@/server/services/comments";
+import { archiveTask, createTask, moveTask } from "@/server/services/tasks";
 
 import { createAgentToken } from "@/server/services/tokens";
 
@@ -159,26 +160,18 @@ describe("what goes to the model", () => {
     expect(Object.keys(general!.stalled[0]).sort()).toEqual(["days", "key", "name"]);
   });
 
-  it("puts the brain context before the cache breakpoint and the week after it", async () => {
+  it("sends the brain context, then the week, with no cache breakpoint", async () => {
     const p = await project("CACHEZ", true);
     await onlyThese(p.id);
     const fake = fakeAiClient(output());
-    await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      {
-        now: NOW,
-        baseUrl: BASE,
-      },
-    );
+    await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     const content = fake.requests[0].messages[0].content as Array<{
       text: string;
       cache_control?: unknown;
     }>;
     expect(content[0].text).toContain("<context>");
-    expect(content[0].cache_control).toEqual({ type: "ephemeral" });
+    // A digest's prefix comes back a week later: a cache write would only cost more.
+    expect(content[0].cache_control).toBeUndefined();
     expect(content[1].cache_control).toBeUndefined();
     expect(content[1].text).toContain(`<week project="${p.key}"`);
     expect(content[1].text).toContain(`start="${WEEK.start}"`);
@@ -207,13 +200,7 @@ describe("the week", () => {
       .where(eq(activity.id, moves[1].id));
 
     const fake = fakeAiClient(output());
-    const view = await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      { now: NOW, baseUrl: BASE },
-    );
+    const view = await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     const week = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
     expect(week).toContain(`${p.ref(1)} (T0.2)`);
     expect(week).toMatch(/backlog → in_progress/);
@@ -221,6 +208,25 @@ describe("the week", () => {
     expect(view.stats?.cardsMoved).toBe(1);
     // São Paulo has no DST now: the week starts at 03:00 UTC on Monday.
     expect(WEEK.startAt.toISOString()).toBe(`${WEEK.start}T03:00:00.000Z`);
+  });
+
+  it("counts manual cards as manual and plan cards out of the plan apart, never by title", async () => {
+    const p = await project("CONTAGEM", true);
+    await onlyThese(p.id);
+    await createTask(svc(), { project: p.key, title: "Segredo MANUALQ" });
+    await archiveTask(svc(), p.cards[1].id);
+    const fake = fakeAiClient(output());
+    await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
+    const week = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+    const created = week.slice(
+      week.indexOf("Cartões criados:"),
+      week.indexOf("Cartões concluídos"),
+    );
+    expect(created).toContain(`- ${p.ref(0)} (T0.1)`);
+    expect(created).toContain("- 1 cartão manual\n");
+    expect(created).toContain("- 1 cartão do plano arquivado ou removido");
+    expect(created).not.toContain("Comprar sementes");
+    expect(week).not.toContain("MANUALQ");
   });
 
   it("names PRs merged in the week in the project's own repo", async () => {
@@ -256,19 +262,14 @@ describe("the week", () => {
         done: [
           {
             text: "Adubo entrou.",
-            cards: [p.ref(0), "SCA-1"],
-            pull_requests: ["joao/horta-prs#7", "outro/repo#1"],
+            cards: [p.ref(0), "ZZZ-1"],
+            // #6 is the app repo's but wasn't in the week sent: dropped too.
+            pull_requests: ["joao/horta-prs#7", "joao/horta-prs#6", "outro/repo#1"],
           },
         ],
       }),
     );
-    const view = await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      { now: NOW, baseUrl: BASE },
-    );
+    const view = await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     const week = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
     expect(week).toContain("joao/horta-prs#7 Adubo");
     expect(week).not.toContain("Antigo");
@@ -305,6 +306,14 @@ describe("stalled projects (data, no AI)", () => {
       days: 15,
     });
 
+    // Reimporting the plan (titles changed) and commenting aren't movement.
+    await importPlan(svc(), p.id, { markdown: PLAN("PARADO2"), source: "upload" });
+    await addComment(svc(), p.cards[0].id, { bodyMd: "Só um comentário." });
+    expect(mine(await at("2026-12-15T03:00:00Z"))).toMatchObject({ days: 15 });
+    // A card changing status is.
+    await p.move(0, "todo");
+    expect(mine(await at("2026-12-15T03:00:00Z"))).toBeUndefined();
+
     // Archived projects never count.
     await archiveProject(svc(), p.id);
     expect(mine(await at("2026-12-20T12:00:00Z"))).toBeUndefined();
@@ -334,9 +343,8 @@ describe("idempotency and resuming", () => {
     const replaced = await generateDigestNow(
       svc(),
       runtime(second),
-      notConfiguredMailer,
       { project: p.key },
-      { now: NOW, baseUrl: BASE },
+      { now: NOW },
     );
     const after = await listDigests(svc(), { week: WEEK.start });
     expect(after).toHaveLength(2);
@@ -391,16 +399,7 @@ describe("idempotency and resuming", () => {
     expect(busy.generated.map((g) => g.project)).toEqual([null]);
     expect(busy.remaining).toBe(1);
     await expect(
-      generateDigestNow(
-        svc(),
-        runtime(fake),
-        notConfiguredMailer,
-        { project: p.key },
-        {
-          now: NOW,
-          baseUrl: BASE,
-        },
-      ),
+      generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW }),
     ).rejects.toMatchObject({ details: { reason: "digest_running" } });
 
     const later = new Date(NOW.getTime() + DIGEST_CLAIM_TTL_MS + 1_000);
@@ -447,18 +446,73 @@ describe("budget", () => {
   });
 });
 
+describe("time limits", () => {
+  it("a call that outlives the invocation's time is aborted and recorded as ai_failed", async () => {
+    const p = await project("LENTO", true);
+    await onlyThese(p.id);
+    const seen: Array<{ timeoutMs?: number; maxRetries?: number; aborted: boolean }> = [];
+    const hanging: AiClient = {
+      createMessage: (_request, options = {}) =>
+        new Promise((_, reject) => {
+          const entry = {
+            timeoutMs: options.timeoutMs,
+            maxRetries: options.maxRetries,
+            aborted: false,
+          };
+          seen.push(entry);
+          options.signal?.addEventListener("abort", () => {
+            entry.aborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+    };
+    const started = Date.now();
+    const report = await runWeeklyDigests(
+      svc(SYSTEM_ACTOR),
+      runtime(hanging),
+      notConfiguredMailer,
+      {
+        now: NOW,
+        baseUrl: BASE,
+        runLimitMs: 200,
+      },
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(report.generated).toEqual([
+      { project: p.key, status: "error" },
+      { project: null, status: "error" },
+    ]);
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.timeoutMs).toBeLessThanOrEqual(200);
+      expect(call.maxRetries).toBe(1);
+      expect(call.aborted).toBe(true);
+    }
+    const views = await listDigests(svc(), { week: WEEK.start });
+    expect(views.map((v) => v.error)).toEqual(["ai_failed", "ai_failed"]);
+    const runs = await testDb.db
+      .select()
+      .from(aiRuns)
+      .where(
+        inArray(
+          aiRuns.id,
+          views.flatMap((v) => v.aiRunIds),
+        ),
+      );
+    expect(runs).toHaveLength(2);
+    for (const run of runs) {
+      expect(run.status).toBe("error");
+      expect(run.error).toMatch(/took longer than/);
+    }
+  });
+});
+
 describe("output", () => {
   it("invalid output: an error, no content and no suggestions", async () => {
     const p = await project("INVALIDO", true);
     await onlyThese(p.id);
     const fake = fakeAiClient({ summary: "", done: "não é lista" });
-    const view = await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      { now: NOW, baseUrl: BASE },
-    );
+    const view = await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     expect(view).toMatchObject({
       status: "error",
       error: "ai_invalid_output",
@@ -497,13 +551,7 @@ describe("output", () => {
         ],
       }),
     );
-    const view = await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      { now: NOW, baseUrl: BASE },
-    );
+    const view = await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     expect(view.suggestions).toEqual([
       { id: expect.any(String), kind: "move_task", rationale: "Parado.", projectKey: p.key },
     ]);
@@ -514,13 +562,7 @@ describe("output", () => {
     expect(row).toMatchObject({ origin: "digest", state: "pending", aiRunId: view.aiRunIds[0] });
 
     // The same proposal again: no new row (fingerprint), and the digest still lists it.
-    const again = await generateDigestNow(
-      svc(),
-      runtime(fake),
-      notConfiguredMailer,
-      { project: p.key },
-      { now: NOW, baseUrl: BASE },
-    );
+    const again = await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
     expect(again.suggestions.map((s) => s.id)).toEqual([view.suggestions[0].id]);
   });
 
@@ -528,24 +570,14 @@ describe("output", () => {
     const off = await project("RECUSA", false);
     const fake = fakeAiClient(output());
     await expect(
-      generateDigestNow(
-        svc(),
-        runtime(fake),
-        notConfiguredMailer,
-        { project: off.key },
-        {
-          now: NOW,
-          baseUrl: BASE,
-        },
-      ),
+      generateDigestNow(svc(), runtime(fake), { project: off.key }, { now: NOW }),
     ).rejects.toMatchObject({ code: "conflict", details: { reason: "ai_not_enabled" } });
     await expect(
       generateDigestNow(
         svc({ type: "agent", id: "t", name: "x", scope: "write" }),
         runtime(fake),
-        notConfiguredMailer,
         { project: null },
-        { now: NOW, baseUrl: BASE },
+        { now: NOW },
       ),
     ).rejects.toBeInstanceOf(DomainError);
     expect(fake.requests).toHaveLength(0);
@@ -613,14 +645,101 @@ describe("e-mail", () => {
         throw new Error("provider down");
       },
     };
-    const view = await generateDigestNow(
+    await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fakeAiClient(output())), failing, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    const views = await listDigests(svc(), { week: WEEK.start });
+    expect(views.map((v) => v.emailStatus)).toEqual(["failed", "failed"]);
+  });
+
+  it("overlapping runs send the week's e-mail once", async () => {
+    const p = await project("SOBREPOSTO", true);
+    await onlyThese(p.id);
+    const fake = fakeAiClient(output());
+    // Every digest already made (on demand, which never e-mails), so both runs reach the e-mail.
+    await generateDigestNow(svc(), runtime(fake), { project: p.key }, { now: NOW });
+    const general = await generateDigestNow(svc(), runtime(fake), { project: null }, { now: NOW });
+    expect(general.emailStatus).toBeNull();
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const inSend = new Promise<void>((resolve) => (entered = resolve));
+    const sent: DigestEmail[] = [];
+    const blocking: DigestMailer = {
+      configured: true,
+      async send(message) {
+        sent.push(message);
+        entered();
+        await gate;
+      },
+    };
+    const first = runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), blocking, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    await inSend;
+    // The first run is inside send(): the rows are `pending`, and the second claims nothing.
+    const second = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), blocking, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    expect(second.emailed).toBe(0);
+    release();
+    expect((await first).emailed).toBe(2);
+    // And after it: the week's e-mail went.
+    const third = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), blocking, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    expect(third.emailed).toBe(0);
+    expect(sent).toHaveLength(1);
+    const rows = await testDb.db.select().from(digests).where(eq(digests.periodStart, WEEK.start));
+    expect(rows.map((r) => r.emailStatus)).toEqual(["sent", "sent"]);
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it("on demand never e-mails; generating again after the e-mail doesn't send it again", async () => {
+    const p = await project("REENVIO", true);
+    await onlyThese(p.id);
+    const { mailer, sent } = recording();
+    const fake = fakeAiClient(output({ summary: "Primeira REENVIO." }));
+    await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, { now: NOW, baseUrl: BASE });
+    expect(sent).toHaveLength(1);
+
+    const again = await generateDigestNow(
       svc(),
-      runtime(fakeAiClient(output())),
-      failing,
+      runtime(fakeAiClient(output({ summary: "Segunda REENVIO." }))),
       { project: p.key },
-      { now: NOW, baseUrl: BASE },
+      { now: NOW },
     );
-    expect(view.emailStatus).toBe("failed");
+    expect(again.content?.summary).toBe("Segunda REENVIO.");
+    expect(again.emailStatus).toBe("sent");
+    await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, { now: NOW, baseUrl: BASE });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("the weekly e-mail carries the content the rows have when it goes", async () => {
+    const p = await project("ATUAL", true);
+    await onlyThese(p.id);
+    // Made on demand before the schedule's run: the run only e-mails, with that content.
+    await generateDigestNow(
+      svc(),
+      runtime(fakeAiClient(output({ summary: "Feito à mão ATUAL." }))),
+      { project: p.key },
+      { now: NOW },
+    );
+    const { mailer, sent } = recording();
+    const fake = fakeAiClient(output({ summary: "Geral ATUAL." }));
+    const report = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime(fake), mailer, {
+      now: NOW,
+      baseUrl: BASE,
+    });
+    expect(report.generated).toEqual([{ project: null, status: "ok" }]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toContain("Feito à mão ATUAL.");
+    expect(sent[0].text).toContain("Geral ATUAL.");
   });
 });
 

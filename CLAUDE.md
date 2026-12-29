@@ -386,8 +386,9 @@ Rules:
   `POST /projects/{key}/suggestions/next-task`, `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP
   `suggest_*` (write scope). Endpoints get the AI as `ctx.ai()` (`ApiDeps.ai`; absent = off);
   `apiClient(db, { ai })` and `mcpClient(db, token, { ai })` take a fake.
-- Caching: `cache_control` on the `<context>` block. The three actions share `AI_ACTIONS_SYSTEM` and one
-  effort; anything that varies goes in the prompt, after the context.
+- Caching: `cache_control` on the `<context>` block (`runAi`'s `cache: false` drops it, for the weekly
+  digest). The three actions share `AI_ACTIONS_SYSTEM` and one effort; anything that varies goes in the
+  prompt, after the context.
 - Brain health (T3.2, no AI, every live project with a brain or app repo): rules are pure
   `(snapshot, now)` functions in `src/server/brain/health/rules.ts` (one per PRD 5.15 / RF-43 row, plus the
   plan divergence); a rule without data answers `no_data`, never ok. `buildHealthSnapshot`
@@ -420,14 +421,18 @@ Rules:
 - Weekly digest (T3.3, RF-44, `docs/ai.md`): `src/server/services/digests.ts`; shape and the one renderer
   (screen and e-mail) in `src/lib/digest.ts`. One digest per AI-on project and one general per week
   (`previousWeek`: Monday–Sunday, São Paulo), one `digests` row per (project, week), general = null
-  (`unique nulls not distinct`); on demand replaces it. Context before the breakpoint, the `<week>` delta after
-  (plan cards by ref, manual cards only counted, own-repo PRs, question counts). Stalled projects (> 14 days,
-  `stalledProjects`, all active projects) come from data and are **never sent**. Output suggestions go
+  (`unique nulls not distinct`); on demand replaces it. Context, then the `<week>` delta (plan cards by ref,
+  manual cards only counted, own-repo PRs, question counts), **no cache breakpoint** (`runAi` `cache: false`:
+  nothing reads it again within the cache's lifetime). Each call has a timeout inside the invocation's time
+  (`timeoutMs`, 1 retry). Stalled projects (> 14 days without a card created or changing status, a commit or a
+  PR; `stalledProjects`, all active projects) come from data and are **never sent**. Output suggestions go
   through `saveAiSuggestions` (origin `digest`); citations outside what was sent are dropped. Schedule
   `weekly-digest` (`POST /api/digests/run` + `CRON_SECRET`, `src/server/jobs/digests.ts`) runs every 15 min on
   Monday 08–10h, in sequence with a 150 s budget, resumable (`running` rows older than 10 min are taken
-  over); once the week is complete it e-mails it through `DigestMailer` (`src/server/email/mailer.ts`, only
-  the "not configured" one for now). A cap refusal marks the rest `blocked_budget` without more calls.
+  over); once the week is complete it e-mails it once through `DigestMailer` (`src/server/email/mailer.ts`,
+  only the "not configured" one for now): `deliverDigests` claims the rows first (`email_status` null →
+  `pending`, none `running`), so overlapping runs send once. "Gerar agora" never e-mails, and a digest made
+  again after the e-mail keeps its `email_status`. A cap refusal marks the rest `blocked_budget` without more calls.
   `/digests`, `GET /api/v1/digests`, MCP `get_digest`.
 - Agent sessions (RF-49): `listAgentSessions` (`agent-sessions.ts`) builds them from the database only:
   a session starts at an agent's `task.claimed` and holds its comments, the PR links made while it ran,

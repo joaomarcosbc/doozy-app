@@ -1,4 +1,20 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { daysBetween, todayISO } from "@/lib/dates";
@@ -46,8 +62,7 @@ import { parseInput } from "./validation";
  * archived) and one general, per week (Monday to Sunday in São Paulo, the week before the run).
  *
  * - **What goes to the model** (ADR-0004): the projects' AI context (`assembleAiContext`, through
- *   `runAi`: brain and GitHub only, before the cache breakpoint) and, after it, the week of those
- *   projects: plan cards created, moved and done (by ref and title), manual cards only as counts,
+ *   `runAi`: brain and GitHub only) and, after it, the week of those projects: plan cards created, moved and done (by ref and title), manual cards only as counts,
  *   PRs opened and merged in their own repos, and the questions' counts. The general digest sends
  *   every AI-on project. A project with AI off never goes, not even its key.
  * - **Stalled projects** (more than `STALLED_DAYS` days without movement) are computed from data,
@@ -62,8 +77,12 @@ import { parseInput } from "./validation";
  * - **Cost**: each digest keeps its `ai_runs` ids and their cost. The cap is checked before every
  *   call (`runAi`); once a call is refused, the rest of the batch is marked `blocked_budget`
  *   without asking again.
- * - **E-mail**: once every scope of the week is done, the week's digests go to `DigestMailer` in
- *   one message rendered from the same data as the screen. No provider yet: `not_configured`.
+ * - **E-mail**: once a week, from the schedule only: when every scope of the week is done, the
+ *   week's digests go to `DigestMailer` in one message rendered from the same data as the screen,
+ *   with whatever content they have then. The rows are claimed first (`email_status` from null to
+ *   `pending` in one statement), so overlapping runs send it once. "Gerar agora" never e-mails,
+ *   and a digest generated again after the e-mail went keeps its `email_status` (not sent again).
+ *   No provider yet: `not_configured`.
  */
 
 export type Digest = typeof digests.$inferSelect;
@@ -74,6 +93,16 @@ export const DIGEST_CLAIM_TTL_MS = 10 * 60_000;
 /** The schedule starts no new model call after this much time in one invocation (300 s limit). */
 export const DIGEST_TIME_BUDGET_MS = 150_000;
 
+/**
+ * What one invocation may take in all, under the route's `maxDuration` (300 s) with room to write
+ * the rows: a call started at `elapsed` gets at most `DIGEST_RUN_LIMIT_MS - elapsed`.
+ */
+export const DIGEST_RUN_LIMIT_MS = 270_000;
+
+/** The most one digest call may take (and its retries, at most `DIGEST_MAX_RETRIES`). */
+export const DIGEST_CALL_TIMEOUT_MS = 120_000;
+const DIGEST_MAX_RETRIES = 1;
+
 const ITEM_LIMIT = 8;
 const SUGGESTION_LIMIT = 5;
 const LIST_LIMIT = 20;
@@ -82,32 +111,73 @@ const LIST_LIMIT = 20;
 
 /**
  * Active projects without movement for more than `STALLED_DAYS` days (RF-44, D7). Movement is the
- * newest of: any history entry on one of its cards (created, moved, edited, commented, linked),
- * a commit on its app repo's default branch, or the project's creation. Days are whole days
+ * newest of: a card created (or triaged into the project), a card changing status (moved, done,
+ * claimed), a commit on its app repo's default branch, a PR opened or closed on it, or the
+ * project's creation. Edits, comments, links and plan reimports (`task.plan_updated`) don't
+ * count: a brain push touching every card doesn't make a project move. Days are whole days
  * between those dates in São Paulo. All projects count, AI on or off: only data, no model.
  */
 export async function stalledProjects(
   db: DbOrTx,
   now: Date = new Date(),
 ): Promise<StalledProject[]> {
-  const rows = await db
+  // Separate grouped queries: a correlated subquery in select fields would get its columns
+  // unqualified (and resolve them against the wrong table).
+  const active = await db
     .select({
+      id: projects.id,
       key: projects.key,
       name: projects.name,
       createdAt: projects.createdAt,
-      lastCard: sql<
-        string | null
-      >`(select max(${activity.createdAt}) from ${activity} where ${activity.projectId} = ${projects.id} and ${activity.taskId} is not null)`,
-      lastCommit: sql<
-        string | null
-      >`(select max(${repoCommits.committedAt}) from ${repoCommits} where ${repoCommits.repo} = lower(${projects.appRepo}))`,
+      appRepo: projects.appRepo,
     })
     .from(projects)
     .where(isNull(projects.archivedAt));
+  const cardMoves = await db
+    .select({ projectId: activity.projectId, at: sql<string>`max(${activity.createdAt})` })
+    .from(activity)
+    .where(
+      and(
+        isNotNull(activity.taskId),
+        or(
+          inArray(activity.action, ["task.created", "task.triaged"]),
+          and(
+            inArray(activity.action, ["task.moved", "task.updated"]),
+            sql`${activity.diff} -> 'status' is not null`,
+          ),
+        ),
+      ),
+    )
+    .groupBy(activity.projectId);
+  const commits = await db
+    .select({ repo: repoCommits.repo, at: sql<string>`max(${repoCommits.committedAt})` })
+    .from(repoCommits)
+    .groupBy(repoCommits.repo);
+  const pulls = await db
+    .select({
+      repo: repoPullRequests.repo,
+      at: sql<string>`max(greatest(${repoPullRequests.openedAt}, ${repoPullRequests.closedAt}))`,
+    })
+    .from(repoPullRequests)
+    .groupBy(repoPullRequests.repo);
+  const lastCard = new Map(cardMoves.map((r) => [r.projectId, r.at]));
+  const lastCommit = new Map(commits.map((r) => [r.repo, r.at]));
+  const lastPull = new Map(pulls.map((r) => [r.repo, r.at]));
+  const rows = active.map((p) => {
+    const repo = p.appRepo?.toLowerCase();
+    return {
+      key: p.key,
+      name: p.name,
+      createdAt: p.createdAt,
+      lastCard: lastCard.get(p.id) ?? null,
+      lastCommit: repo ? (lastCommit.get(repo) ?? null) : null,
+      lastPull: repo ? (lastPull.get(repo) ?? null) : null,
+    };
+  });
   const today = todayISO(now);
   const out: StalledProject[] = [];
   for (const r of rows) {
-    const last = [r.createdAt, r.lastCard, r.lastCommit]
+    const last = [r.createdAt, r.lastCard, r.lastCommit, r.lastPull]
       .filter((d): d is Date | string => d !== null)
       .map((d) => new Date(d))
       .reduce((a, b) => (a > b ? a : b));
@@ -145,8 +215,11 @@ async function projectWeek(
       .flatMap((r) => (r ? [r.toLowerCase()] : []))
       .filter((r) => !closed.has(r)),
   );
-  const named = (t: { source: string; planRemovedAt: Date | null; archivedAt: Date | null }) =>
-    t.source === "plan" && !t.planRemovedAt && !t.archivedAt;
+  type Card = { source: string; planRemovedAt: Date | null; archivedAt: Date | null };
+  // Plan cards still in the plan go by ref and title (they're in the context); manual cards only
+  // as a count; plan cards archived or out of the plan as a count of their own.
+  const named = (t: Card) => t.source === "plan" && !t.planRemovedAt && !t.archivedAt;
+  const manual = (t: Card) => t.source !== "plan";
 
   const planCards = await db
     .select({ id: tasks.id, number: tasks.number, title: tasks.title })
@@ -236,7 +309,8 @@ async function projectWeek(
     show: (item: T) => string,
   ) => {
     const shown = items.filter(named);
-    const hidden = items.length - shown.length;
+    const manuals = items.filter(manual).length;
+    const outOfPlan = items.length - shown.length - manuals;
     if (items.length === 0) {
       lines.push(`${title}: nenhum`);
       return;
@@ -244,7 +318,12 @@ async function projectWeek(
     lines.push(`${title}:`);
     for (const item of shown.slice(0, LIST_LIMIT)) lines.push(`- ${show(item)}`);
     if (shown.length > LIST_LIMIT) lines.push(`- e mais ${shown.length - LIST_LIMIT} do plano`);
-    if (hidden) lines.push(`- ${hidden} ${hidden === 1 ? "cartão manual" : "cartões manuais"}`);
+    if (manuals) lines.push(`- ${manuals} ${manuals === 1 ? "cartão manual" : "cartões manuais"}`);
+    if (outOfPlan) {
+      lines.push(
+        `- ${outOfPlan} ${outOfPlan === 1 ? "cartão do plano arquivado ou removido" : "cartões do plano arquivados ou removidos"}`,
+      );
+    }
   };
   list("Cartões criados", [...created.values()], label);
   list("Cartões concluídos (entraram em done)", done, label);
@@ -266,7 +345,6 @@ async function projectWeek(
       .where(eq(repoPullRequests.repo, project.appRepo.toLowerCase()));
     for (const p of rows) {
       const ref = pullRef(p.repo, p.number);
-      known.pulls.set(ref, { ref, href: p.url, title: p.title });
       const opened = !!p.openedAt && p.openedAt >= week.startAt && p.openedAt < week.endAt;
       const merged =
         p.state === "merged" &&
@@ -292,7 +370,6 @@ async function projectWeek(
     for (const l of links) {
       if (!own.has(l.repo.toLowerCase())) continue;
       const ref = pullRef(l.repo, l.ref);
-      if (!known.pulls.has(ref)) known.pulls.set(ref, { ref, href: l.url, title: l.title ?? ref });
       const merged =
         l.state === "merged" && !!l.eventAt && l.eventAt >= week.startAt && l.eventAt < week.endAt;
       if (merged && !pulls.get(ref)?.merged) {
@@ -308,10 +385,17 @@ async function projectWeek(
   }
   const opened = [...pulls.values()].filter((p) => p.opened);
   const merged = [...pulls.values()].filter((p) => p.merged);
-  lines.push(opened.length ? "PRs abertos:" : "PRs abertos: nenhum");
-  for (const p of opened.slice(0, LIST_LIMIT)) lines.push(`- ${p.ref} ${oneLine(p.title)}`);
-  lines.push(merged.length ? "PRs mergeados:" : "PRs mergeados: nenhum");
-  for (const p of merged.slice(0, LIST_LIMIT)) lines.push(`- ${p.ref} ${oneLine(p.title)}`);
+  // The model may cite only the PRs it was shown.
+  const show = (title: string, list: typeof opened) => {
+    lines.push(list.length ? `${title}:` : `${title}: nenhum`);
+    for (const p of list.slice(0, LIST_LIMIT)) {
+      lines.push(`- ${p.ref} ${oneLine(p.title)}`);
+      known.pulls.set(p.ref, { ref: p.ref, href: p.url, title: p.title });
+    }
+    if (list.length > LIST_LIMIT) lines.push(`- e mais ${list.length - LIST_LIMIT}`);
+  };
+  show("PRs abertos", opened);
+  show("PRs mergeados", merged);
 
   const [q] = await db
     .select({
@@ -402,8 +486,9 @@ export const digestOutput = z
 export type DigestOutput = z.output<typeof digestOutput>;
 
 /**
- * The instructions, the same for every digest, so the prefix up to the cache breakpoint (system
- * prompt, then the projects' context) is the same whenever a project's digest is made again.
+ * The instructions, the same for every digest. No cache breakpoint (`cache: false`): a digest's
+ * prefix is read again a week later at the earliest, long after the cache expired, so a cache
+ * write would only cost 1.25× the input.
  */
 export const DIGEST_SYSTEM = [
   "Tarefa: escrever o resumo semanal (RF-44) dos projetos do contexto, com base na semana descrita em <week> depois do contexto. <week> também é dado, escapado como o contexto.",
@@ -448,6 +533,7 @@ type Scope = { projectId: string | null };
  * Takes the (scope, week) row for this run, or returns null when another run has it.
  * `missing`: only when there is no row yet, or a `running` one older than the TTL (a dead run).
  * `replace`: any row that isn't being made right now (on demand: generating again replaces it).
+ * The e-mail state stays: a digest the weekly e-mail already carried isn't sent again.
  */
 async function claimDigest(
   db: DbOrTx,
@@ -465,8 +551,6 @@ async function claimDigest(
     aiRunIds: [],
     costUsd: "0",
     error: null,
-    emailStatus: null,
-    emailedAt: null,
     updatedAt: now,
   };
   const [row] = await db
@@ -522,7 +606,7 @@ async function generate(
   runtime: AiRuntime,
   row: Digest,
   week: DigestWeek,
-  options: { now: Date; blocked?: boolean },
+  options: { now: Date; blocked?: boolean; timeoutMs?: number },
 ): Promise<Digest> {
   const general = row.projectId === null;
   const stalled = general ? await stalledProjects(svc.db, options.now) : [];
@@ -567,6 +651,9 @@ async function generate(
       prompt,
       schema: digestOutput,
       effort: EFFORT,
+      cache: false,
+      timeoutMs: options.timeoutMs ?? DIGEST_CALL_TIMEOUT_MS,
+      maxRetries: DIGEST_MAX_RETRIES,
       now: options.now,
     });
     const content = resolveDigestContent(output, known);
@@ -640,16 +727,44 @@ async function finishDigest(svc: ServiceContext, row: Digest, outcome: Outcome):
 // ---- e-mail ----
 
 /**
- * Sends these digests in one e-mail rendered from the screen's content (`renderDigestEmail`) and
- * records the result on each: `sent`, `failed`, or `not_configured` while no provider is wired.
+ * Sends the week's digests in one e-mail rendered from the screen's content (`renderDigestEmail`)
+ * and records the result on each: `sent`, `failed`, or `not_configured` while no provider is
+ * wired. Once per week: the rows are claimed first, in one statement (`email_status` null →
+ * `pending`), and only when the week has no digest being made and none claimed before, so two
+ * runs that overlap send it once and a digest never goes out half made. Returns what was sent.
  */
 export async function deliverDigests(
   svc: ServiceContext,
   mailer: DigestMailer,
-  ids: string[],
+  week: string,
   baseUrl: string,
 ): Promise<DigestView[]> {
+  const other = alias(digests, "other");
+  const claimed = await svc.db
+    .update(digests)
+    .set({ emailStatus: "pending" })
+    .where(
+      and(
+        eq(digests.periodStart, week),
+        isNull(digests.emailStatus),
+        ne(digests.status, "running"),
+        notExists(
+          svc.db
+            .select({ id: other.id })
+            .from(other)
+            .where(
+              and(
+                eq(other.periodStart, week),
+                or(eq(other.status, "running"), isNotNull(other.emailStatus)),
+              ),
+            ),
+        ),
+      ),
+    )
+    .returning({ id: digests.id });
+  const ids = claimed.map((r) => r.id);
   if (ids.length === 0) return [];
+
   const views = await digestViews(svc.db, inArray(digests.id, ids));
   let status: "sent" | "failed" | "not_configured" = "not_configured";
   if (mailer.configured) {
@@ -668,7 +783,7 @@ export async function deliverDigests(
     await record({
       action: "digest.emailed",
       entityType: "digest",
-      diff: { status, count: ids.length, week: views[0]?.periodStart ?? null },
+      diff: { status, count: ids.length, week },
     });
   });
   return views.map((v) => ({ ...v, emailStatus: status }));
@@ -688,20 +803,28 @@ export type DigestRunReport = {
  * The Monday job (Vercel Schedules, `/api/digests/run`): fills the previous week's digests that
  * don't exist yet, projects first (by key), the general one last, one model call at a time,
  * starting no new call after `timeBudgetMs`. Run again (the schedule repeats every 15 minutes on
- * Monday morning), it continues where the last one stopped. When every scope is done, the week's
- * digests not e-mailed yet go out in one message.
+ * Monday morning), it continues where the last one stopped. Each call gets a timeout that ends
+ * it before `runLimitMs`. When every scope is done, the week's digests go out in one message,
+ * once (`deliverDigests`).
  */
 export async function runWeeklyDigests(
   svc: ServiceContext,
   runtime: AiRuntime,
   mailer: DigestMailer,
-  options: { now?: Date; baseUrl: string; timeBudgetMs?: number; clock?: () => number },
+  options: {
+    now?: Date;
+    baseUrl: string;
+    timeBudgetMs?: number;
+    runLimitMs?: number;
+    clock?: () => number;
+  },
 ): Promise<DigestRunReport> {
   requireWrite(svc);
   const now = options.now ?? new Date();
   const clock = options.clock ?? Date.now;
   const started = clock();
   const budget = options.timeBudgetMs ?? DIGEST_TIME_BUDGET_MS;
+  const limit = options.runLimitMs ?? DIGEST_RUN_LIMIT_MS;
   const week = previousWeek(now);
 
   const scopes: Array<{ projectId: string | null; key: string | null }> = [
@@ -724,27 +847,22 @@ export async function runWeeklyDigests(
     }
     const row = await claimDigest(svc.db, scope, week, "missing", now);
     if (!row) continue;
-    const done = await generate(svc, runtime, row, week, { now, blocked });
+    const timeoutMs = Math.min(DIGEST_CALL_TIMEOUT_MS, limit - (clock() - started));
+    const done = await generate(svc, runtime, row, week, { now, blocked, timeoutMs });
     if (done.status === "blocked_budget") blocked = true;
     report.generated.push({ project: scope.key, status: done.status });
   }
 
-  // Every scope has a finished row: e-mail what hasn't gone yet.
+  // Every scope has a finished row: the week's e-mail (once; `deliverDigests` claims it).
   const rows = await svc.db
-    .select({
-      id: digests.id,
-      projectId: digests.projectId,
-      status: digests.status,
-      email: digests.emailStatus,
-    })
+    .select({ projectId: digests.projectId, status: digests.status })
     .from(digests)
     .where(eq(digests.periodStart, week.start));
   const finished = new Set(rows.filter((r) => r.status !== "running").map((r) => r.projectId));
   const pending = scopes.filter((s) => !finished.has(s.projectId)).length;
   report.remaining = Math.max(report.remaining, pending);
   if (pending === 0) {
-    const ids = rows.filter((r) => r.email === null).map((r) => r.id);
-    report.emailed = (await deliverDigests(svc, mailer, ids, options.baseUrl)).length;
+    report.emailed = (await deliverDigests(svc, mailer, week.start, options.baseUrl)).length;
   }
   return report;
 }
@@ -753,15 +871,15 @@ export async function runWeeklyDigests(
 
 /**
  * "Gerar agora" (João only): makes the previous week's digest of one project (`project`: id or
- * key) or the general one (`project: null`) again, replacing the row, and e-mails it. Refused
+ * key) or the general one (`project: null`) again, replacing the row. It doesn't e-mail: the
+ * weekly e-mail goes from the schedule, once, with the content the rows have then. Refused
  * (`conflict`) for a project with AI off or archived, and while that digest is being made.
  */
 export async function generateDigestNow(
   svc: ServiceContext,
   runtime: AiRuntime,
-  mailer: DigestMailer,
   input: { project: string | null },
-  options: { now?: Date; baseUrl: string },
+  options: { now?: Date } = {},
 ): Promise<DigestView> {
   requireUserActor(svc);
   const now = options.now ?? new Date();
@@ -781,7 +899,7 @@ export async function generateDigestNow(
   const row = await claimDigest(svc.db, { projectId }, week, "replace", now);
   if (!row) throw conflict("This digest is being generated now", { reason: "digest_running" });
   const done = await generate(svc, runtime, row, week, { now });
-  const [view] = await deliverDigests(svc, mailer, [done.id], options.baseUrl);
+  const [view] = await digestViews(svc.db, eq(digests.id, done.id));
   return view;
 }
 

@@ -224,7 +224,7 @@ export const formatUsd = (usd: number) =>
   `US$ ${usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 
 export const EMAIL_STATUS_LABELS: Record<DigestEmailStatus, string> = {
-  pending: "E-mail na fila",
+  pending: "Enviando e-mail",
   sent: "E-mail enviado",
   failed: "E-mail falhou",
   not_configured: "E-mail não configurado",

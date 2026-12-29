@@ -61,6 +61,18 @@ export type RunAiInput<S extends z.ZodType> = {
   check?: (output: z.output<S>) => string | null;
   /** Claude Opus 5.5 defaults to `medium`; set here so the request says it. */
   effort?: Effort;
+  /**
+   * `false` sends no cache breakpoint: for a call whose prefix won't be read again within the
+   * cache's lifetime (the weekly digest), a cache write would only cost more.
+   */
+  cache?: boolean;
+  /**
+   * The most the call may take: past it the call is aborted and the run is an `error`
+   * (`ai_failed`, cause `timeout`). For callers with a time budget (the digest schedule).
+   */
+  timeoutMs?: number;
+  /** Overrides the client's retries (the SDK's 2) for this call. */
+  maxRetries?: number;
   now?: Date;
 };
 
@@ -84,6 +96,7 @@ export function buildAiRequest(input: {
   schema: z.ZodType;
   maxTokens?: number;
   effort?: Effort;
+  cache?: boolean;
 }): AiRequest {
   return {
     model: input.model,
@@ -95,11 +108,12 @@ export function buildAiRequest(input: {
         // The context is the stable part (the same project, the same brain): cached up to the end
         // of it, so the next action on the project reads it from the cache (T3.5). The question
         // after it varies. A context under the model's minimum cacheable size just isn't cached.
+        // `cache: false` (a call nothing reads again in time) sends no breakpoint.
         content: [
           {
             type: "text",
             text: `<context>\n${input.contextText}\n</context>`,
-            cache_control: { type: "ephemeral" },
+            ...(input.cache === false ? {} : { cache_control: { type: "ephemeral" as const } }),
           },
           { type: "text", text: input.prompt },
         ],
@@ -127,6 +141,42 @@ function usageOf(response: AiResponse): TokenUsage {
 
 const aiError = (reason: string, message: string, details: Record<string, unknown> = {}) =>
   new DomainError("conflict", message, { reason, ...details });
+
+/**
+ * The call, bounded by `timeoutMs` when given: the client gets the limit (and a signal it can
+ * abort on), and the call is abandoned at the limit even if the client ignores both.
+ */
+async function callWithin(
+  client: AiClient,
+  request: AiRequest,
+  input: { timeoutMs?: number; maxRetries?: number },
+): Promise<AiResponse> {
+  if (input.timeoutMs === undefined) {
+    return client.createMessage(request, { maxRetries: input.maxRetries });
+  }
+  const timeoutMs = Math.max(1, Math.floor(input.timeoutMs));
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Rejected first, so the race ends with the timeout, not with the client's abort error.
+      reject(new AiCallError("timeout", `The API call took longer than ${timeoutMs} ms`));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      client.createMessage(request, {
+        timeoutMs,
+        maxRetries: input.maxRetries,
+        signal: controller.signal,
+      }),
+      expired,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function runAi<S extends z.ZodType>(
   svc: ServiceContext,
@@ -178,11 +228,12 @@ export async function runAi<S extends z.ZodType>(
     schema: input.schema,
     maxTokens: input.maxTokens,
     effort: input.effort,
+    cache: input.cache,
   });
 
   let response: AiResponse;
   try {
-    response = await runtime.client.createMessage(request);
+    response = await callWithin(runtime.client, request, input);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const run = await recordAiRun(svc, { ...base, status: "error", error: message });

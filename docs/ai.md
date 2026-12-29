@@ -208,17 +208,22 @@ PRD RF-44, ideas D1, D2, D7. `src/server/services/digests.ts`; the stored shape 
   projects only. Each is one `runAi` call (purpose `digest`, effort `medium`).
 - **Week**: Monday 00:00 to Sunday 23:59:59 in `America/Sao_Paulo`, the last complete week before the run
   (`previousWeek`). `digests.period_start` is that Monday (a check constraint enforces it).
-- **What goes**: the projects' usual context (`assembleAiContext`) before the cache breakpoint, and after it
-  a `<week>` block per project: plan cards created, moved (status at the start → at the end of the week) and
-  done, by ref and title; **manual cards only as counts** (the T3.1 rule: their titles never go); PRs
+- **What goes**: the projects' usual context (`assembleAiContext`), and after it a `<week>` block per
+  project: plan cards created, moved (status at the start → at the end of the week) and
+  done, by ref and title; **manual cards only as counts** (the T3.1 rule: their titles never go), and plan
+  cards archived or out of the plan as a count of their own; PRs
   opened and merged in the week in the project's own repos (the app repo's `repo_pull_requests`, plus the
   plan cards' PR links), never a repo an AI-off or archived project uses; and the questions' counts by
   state. The brain doesn't date answers, so "answered this week" can't be told; the questions themselves are
-  in the context. The instructions are in the system prompt (`DIGEST_SYSTEM`), the same for every digest,
-  so the prefix up to the breakpoint repeats whenever a project's digest is made again.
+  in the context. The instructions are in the system prompt (`DIGEST_SYSTEM`). **No cache breakpoint**
+  (`runAi`'s `cache: false`): a digest's prefix comes back a week later at the earliest, after the cache
+  expired, so a cache write would only cost 1.25× the input. The model may cite only the cards in the
+  context and the PRs listed in `<week>`.
 - **Stalled projects** (more than 14 days without movement): computed from data for every active
-  project, AI on or off. Movement is the newest of any history entry on one of its cards, a commit on its
-  app repo's default branch, or the project's creation; days are whole São Paulo days (`14` is not
+  project, AI on or off. Movement is the newest of: a card created (or triaged into the project), a card
+  changing status (moved, done, claimed), a commit on its app repo's default branch, a PR opened or closed
+  on it, or the project's creation. Edits, comments, links and plan reimports don't count (a brain push
+  rewrites every plan card without anything moving); days are whole São Paulo days (`14` is not
   stalled, `15` is). **The list is never sent to the model**: only key, name and days are stored with the
   general digest and shown after the model's output, on screen and in the e-mail. An AI-off project's key
   appears there and nowhere else.
@@ -235,20 +240,29 @@ PRD RF-44, ideas D1, D2, D7. `src/server/services/digests.ts`; the stored shape 
 - **Schedule**: `weekly-digest` in `vercel.ts`, `*/15 8-10 * * 1` in `America/Sao_Paulo`, a `path` target
   (`POST /api/digests/run`, `Authorization: Bearer $CRON_SECRET`, 503 without it, 401 with a wrong one; same
   pattern as `github-redeliver` and `brain-health`). Each invocation goes in sequence (projects by key,
-  the general last) and starts no new call after 150 s, well inside the 300 s limit (`maxDuration`). The
-  next invocation, 15 minutes later, does the rest. A row left `running` by a run that died is taken over
+  the general last) and starts no new call after 150 s, well inside the 300 s limit (`maxDuration`). Each
+  call has a timeout of at most 120 s that also ends it before 270 s into the invocation, with at most 1
+  retry (`DIGEST_CALL_TIMEOUT_MS`, `DIGEST_RUN_LIMIT_MS`): a call that runs out is aborted and the digest is
+  an `error` (`ai_failed`, cause `timeout`) with its `error` run recorded. The next invocation, 15 minutes later, does the rest. A row left `running` by a run that died is taken over
   after 10 minutes. Once every scope of the week has a finished row, the week's digests go out in one
-  e-mail; later invocations then do nothing. A digest that failed (`error`) is not retried by the schedule
+  e-mail, **once a week**: `deliverDigests` first claims the rows in one statement (`email_status` null →
+  `pending`, only while no digest of the week is `running` and none was claimed before), then renders and
+  sends only what it claimed and records the result. Two overlapping invocations send one e-mail; a
+  `running` digest is never in it. Later invocations then do nothing. A digest that failed (`error`) is not retried by the schedule
   (it would spend again); "Gerar agora" makes it again.
 - **On demand**: "Gerar agora" / "Gerar de novo" on `/digests` (the general one and each AI-on project; João's
-  session only, `generateDigestNow`), always for the previous week. It also e-mails that one digest.
+  session only, `generateDigestNow`), always for the previous week. It **never e-mails**: the weekly e-mail
+  is the schedule's and carries whatever content the rows have when it goes (a digest made again before it
+  goes out is sent with the new content). Made again after the e-mail went, a digest keeps its
+  `email_status` and isn't sent again.
 - **Cost**: each digest stores its `ai_runs` ids (failed and refused ones too) and their summed cost; the
   screen and the API show it. The cap is checked before each call. When a call is refused for the cap, the
   rest of the batch is marked `blocked_budget` without asking again (no more `ai_runs`), and the screen and
   the e-mail say "Teto mensal de IA atingido".
 - **Statuses**: `running`, `ok`, `error` (`ai_invalid_output`, `ai_failed`), `blocked_budget`, `skipped`
   (`ai_not_configured`, `ai_model_unpriced`, `ai_not_enabled`, or `no_ai_projects` for a general digest
-  with no AI project: it still lists the stalled projects and is e-mailed).
+  with no AI project: it still lists the stalled projects and is e-mailed). E-mail: `pending` (claimed,
+  being sent), `sent`, `failed`, `not_configured`.
 - **Read**: `/digests` (newest 8 weeks; the database only, never the model), `GET /api/v1/digests`
   (`project` = key or `general`, `week` = a Monday, `weeks`), MCP `get_digest` (the newest general digest, or
   a project's). Read scope.
@@ -257,11 +271,11 @@ PRD RF-44, ideas D1, D2, D7. `src/server/services/digests.ts`; the stored shape 
 
 ### E-mail (pending: João provisions the provider)
 
-Every digest goes by e-mail with the same content as the screen: `renderDigestEmail` (`src/lib/digest.ts`)
+The week's digests go in one weekly e-mail with the same content as the screen: `renderDigestEmail` (`src/lib/digest.ts`)
 builds the subject, HTML and text from the stored digests, with the same sections, links and notices the
 screen renders (`tests/unit/digest.test.tsx` checks they match). Sending goes through the `DigestMailer` port
 (`src/server/email/mailer.ts`: `{ configured, send({ subject, html, text }) }`). **No provider is wired**:
-`digestMailer()` returns the "not configured" mailer, so every digest records
+`digestMailer()` returns the "not configured" mailer, so the week's digests record
 `email_status = 'not_configured'` and nothing is sent. `sent` and `failed` are recorded once an adapter
 exists.
 
@@ -322,3 +336,7 @@ database (`pnpm db:up`), never production:
    run's `ai_runs.cache_read_tokens` (the API's `cache_read_input_tokens`) should be above 0. Then run
    "Quebrar em subtarefas" and check the same field: that tells whether a different action shares the
    cache. If both stay at 0, something before the breakpoint is changing.
+8. Weekly digest (T3.3): on `/digests`, "Gerar agora" on the AI-on project and then on the general digest.
+   Check that the request had no `cache_control` (the digest sends no breakpoint), that `/settings/ai` shows
+   two `digest` runs with their cost, that the digest cites only cards and PRs that exist, and that the
+   AI-off project's key appears only in "Projetos parados" (if it's stalled). Nothing is e-mailed on demand.

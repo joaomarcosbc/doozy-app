@@ -336,6 +336,15 @@ describe("repo rules (RF-43)", () => {
     await testDb.db.insert(repoPullRequests).values([
       { repo, number: 3, title: "Sem cartão", url: "https://github.com/x/3", state: "merged" },
       { repo, number: 4, title: "Com cartão", url: "https://github.com/x/4", state: "merged" },
+      // Merged 8 days ago: still kept (closed PRs stay 10 days), but outside the rule's 7 days.
+      {
+        repo,
+        number: 5,
+        title: "Antigo",
+        url: "https://github.com/x/5",
+        state: "merged",
+        closedAt: new Date(Date.now() - 8 * DAY),
+      },
     ]);
     const other = await cardOf(p.id, "T1.1");
     await testDb.db.insert(taskLinks).values({

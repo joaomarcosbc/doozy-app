@@ -15,11 +15,20 @@ export type AiResponse = Pick<Anthropic.Message, "content" | "stop_reason" | "mo
   > & { cache_creation?: Anthropic.CacheCreation | null };
 };
 
-export type AiClient = { createMessage(request: AiRequest): Promise<AiResponse> };
+/**
+ * Per-call limits. `timeoutMs` bounds the call (the caller also aborts through `signal` when it
+ * runs out); `maxRetries` overrides the client's default.
+ */
+export type AiCallOptions = { timeoutMs?: number; maxRetries?: number; signal?: AbortSignal };
+
+export type AiClient = {
+  createMessage(request: AiRequest, options?: AiCallOptions): Promise<AiResponse>;
+};
 
 /** Why a call failed, from the SDK's typed errors. The message never carries the key. */
 export class AiCallError extends Error {
-  readonly reason: "authentication" | "rate_limited" | "bad_request" | "api_error" | "connection";
+  readonly reason:
+    "authentication" | "rate_limited" | "bad_request" | "api_error" | "connection" | "timeout";
 
   constructor(reason: AiCallError["reason"], message: string) {
     super(message);
@@ -38,6 +47,12 @@ function callError(error: unknown): AiCallError {
   if (error instanceof Anthropic.BadRequestError) {
     return new AiCallError("bad_request", `Bad request: ${error.message}`);
   }
+  if (
+    error instanceof Anthropic.APIConnectionTimeoutError ||
+    error instanceof Anthropic.APIUserAbortError
+  ) {
+    return new AiCallError("timeout", "The API call took too long");
+  }
   if (error instanceof Anthropic.APIConnectionError) {
     return new AiCallError("connection", "Could not reach the API");
   }
@@ -51,9 +66,13 @@ export function anthropicClient(apiKey: string): AiClient {
   // The SDK retries what can help (429, 5xx, connection) twice on its own.
   const client = new Anthropic({ apiKey, maxRetries: 2 });
   return {
-    async createMessage(request) {
+    async createMessage(request, options = {}) {
       try {
-        return await client.messages.create(request);
+        return await client.messages.create(request, {
+          timeout: options.timeoutMs,
+          maxRetries: options.maxRetries,
+          signal: options.signal,
+        });
       } catch (error) {
         throw callError(error);
       }

@@ -7,7 +7,6 @@ import { digestNotice } from "@/lib/digest";
 import type { FormState } from "@/lib/form-state";
 import { aiRuntime } from "@/server/ai";
 import { userServiceContext } from "@/server/auth/service-context";
-import { appBaseUrl, digestMailer } from "@/server/email/mailer";
 import { toFormState } from "@/server/http/form-errors";
 import { generateDigestNow } from "@/server/services/digests";
 
@@ -20,19 +19,15 @@ const projectKey = z
 
 /**
  * "Gerar agora" on `/digests` (T3.3): the previous week's digest of one project (`key`) or the
- * general one (`null`), made again and e-mailed. One model call.
+ * general one (`null`), made again. One model call. It doesn't e-mail: the weekly e-mail is the
+ * schedule's, once a week.
  */
 export async function generateDigestAction(key: string | null): Promise<FormState> {
-  const svc = await userServiceContext();
-  const project = projectKey.parse(key);
   try {
-    const view = await generateDigestNow(
-      svc,
-      aiRuntime(),
-      digestMailer(),
-      { project },
-      { baseUrl: appBaseUrl() },
-    );
+    const parsed = projectKey.safeParse(key);
+    if (!parsed.success) return { ok: false, message: "Projeto inválido." };
+    const svc = await userServiceContext();
+    const view = await generateDigestNow(svc, aiRuntime(), { project: parsed.data });
     revalidatePath("/digests");
     const notice = digestNotice(view);
     return notice ? { ok: false, message: notice } : { ok: true, message: "Resumo gerado." };
