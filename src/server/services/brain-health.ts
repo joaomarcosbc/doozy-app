@@ -336,7 +336,15 @@ async function runInTx(
   trigger: HealthTrigger,
   now: Date,
 ): Promise<BrainHealthRun | null> {
-  const project = await findProject(tx, projectId);
+  // KEY SHARE on the project row: a relink (`updateProjectLink` locks it FOR UPDATE) waits for this
+  // run, or this run waits for it and reads the new link, so stale findings are never written
+  // after the relink cleared them. Card moves (FOR SHARE) and numbering (an UPDATE that touches no
+  // key) don't conflict with it.
+  const [project] = await tx
+    .select()
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .for("key share");
   if (!project) throw notFound("project", projectId);
   if (!isHealthApplicable(project)) return null;
 
