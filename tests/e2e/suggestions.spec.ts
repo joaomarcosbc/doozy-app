@@ -102,3 +102,52 @@ test.describe("suggestions on a 375 px phone", () => {
     ).toContainText("Urgente");
   });
 });
+
+// T3.5: no AI in E2E. The project's AI is off, so nothing could reach the model: the buttons are
+// off with the reason, and the API refuses before any call.
+test("AI actions are off, with the reason, when the project's AI is off", async ({
+  page,
+  playwright,
+  baseURL,
+}) => {
+  const key = uniqueKey();
+  await withToken(async (token) => {
+    const api = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: { authorization: `Bearer ${token}` },
+    });
+    expect(
+      (await api.post("/api/v1/projects", { data: { key, name: `IA ${key}` } })).status(),
+    ).toBe(201);
+    expect(
+      (
+        await api.post("/api/v1/tasks", { data: { project: key, title: "Cartão manual" } })
+      ).status(),
+    ).toBe(201);
+    for (const path of [
+      `/api/v1/projects/${key}/suggestions/next-task`,
+      `/api/v1/tasks/${key}-1/suggestions/split`,
+      `/api/v1/tasks/${key}-1/suggestions/criteria`,
+    ]) {
+      const res = await api.post(path);
+      expect(res.status()).toBe(409);
+      // No key on the server, or the project's AI off: either way nothing was sent.
+      expect(["ai_not_configured", "ai_not_enabled"]).toContain(
+        (await res.json()).error.details.reason,
+      );
+    }
+  });
+
+  // The project's AI is off by default; without a key the server says that first.
+  const why = /A IA não está configurada|análise por IA externa está desligada/;
+  await page.goto(`/projects/${key}`);
+  const next = page.getByRole("button", { name: "Próxima tarefa (IA)" });
+  await expect(next).toBeDisabled();
+  await expect(page.getByText(why)).toBeVisible();
+
+  await page.goto(`/projects/${key}/tasks/1`);
+  const panel = page.getByRole("complementary");
+  await expect(panel.getByRole("button", { name: "Quebrar em subtarefas" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Escrever critérios" })).toBeDisabled();
+  await expect(panel.getByText(why)).toHaveCount(2);
+});

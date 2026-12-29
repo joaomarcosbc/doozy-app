@@ -1,8 +1,8 @@
 # AI
 
 Doozy can ask Claude (Anthropic API) for **suggestions**. João accepts, edits or dismisses each one. Nothing
-is ever applied on its own (PRD, ADR-0004 in the brain). This is the base (T3.1): client, context, cost,
-budget and the suggestions screens. The features that generate suggestions come in later tasks.
+is ever applied on its own (PRD, ADR-0004 in the brain). The base (T3.1) is the client, context, cost,
+budget and the suggestions screens. T3.5 adds the card and project actions (next task, split, criteria).
 
 ## Setup
 
@@ -35,8 +35,8 @@ with AI off (or archived) uses as its app or brain repo. This matters because a 
 `src/server/ai/escape.ts`), so it can't close the context's tags. The model is told so, and `runAi`
 decodes those entities in its output before validating it.
 
-Manual cards, descriptions, comments and checklists never go. A project that is off is never part of a
-request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
+Manual cards, descriptions, comments and checklists never go in the context. The card actions (below) add
+only the cards João (or an agent) asked about. A project that is off is never part of a request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
 is on, nothing is sent and no run is recorded.
 
 ### Known limits
@@ -89,12 +89,70 @@ They show on `/me`, on `/projects/KEY/suggestions`, through `GET /api/v1/suggest
 - **Deleted card**: the suggestion stays (`task_id` becomes null), so the history keeps its link. A pending
   one about that card can only be dismissed.
 
+## Card and project actions (T3.5)
+
+Three actions (PRD RF-46, RF-47), in `src/server/services/ai-actions.ts`. Each one only creates pending
+suggestions. Each needs the project's AI on and the project active, and runs under the same budget and
+`ai_runs` rules as everything else.
+
+| Action                         | Where                                                                               | Purpose     | Suggestion                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------- |
+| Próxima tarefa (IA)            | board header; `POST /projects/{key}/suggestions/next-task`; MCP `suggest_next_task` | `next_task` | `move_task` to `todo` if the pick is in the backlog, otherwise a `note`       |
+| Quebrar em subtarefas          | card panel; `POST /tasks/{ref}/suggestions/split`; MCP `suggest_split`              | `split`     | one `split_task`, 2–6 parts (title, prompt as description, criteria)          |
+| Escrever critérios (de aceite) | card panel; `POST /tasks/{ref}/suggestions/criteria`; MCP `suggest_criteria`        | `split`     | one `add_criteria`, 1–10 criteria (manual cards, or a plan card without them) |
+
+- **Next task**: the candidates are `next_task`'s first five ready cards, in its order. The model must
+  answer with one of their refs: the output schema is an enum of them, so any other card is invalid output
+  (an `error` run, no suggestion). It weighs priority, due date, risk, dependencies and the brain's
+  questions, and says why. No ready card: refused before anything is sent.
+- **Split**: accepting creates the parts in the card's project (each ends with `Parte de KEY-N.` and gets
+  its criteria as checklist) and comments on the card with their refs. The card stays as it is. No
+  dependency is added between them.
+- **Criteria**: refused (`criteria_in_plan`) on a card still in the plan whose plan has criteria. Those
+  belong to the brain.
+- **What goes**, besides the project's context (above), which every action sends:
+  - **Next task**: for each candidate (at most five, all from the same project), its ref, plan ref,
+    phase, title, status, priority, due date and done dependencies. **Manual candidates' titles go too**,
+    never their descriptions. A dependency on a card of a project the AI may not see (AI off or
+    archived) goes only as a count ("1 dependência externa feita"), never its key or title.
+  - **Split and criteria**: the one card asked about: title, status, phase, the plan's prompt, criteria
+    and pendencies, **its checklist and, for a manual card, its description**.
+  - Comments never go.
+- **Who can trigger them**: João's session (the buttons) and **any agent with a write token** (API and
+  MCP). The calls count in the rate limit. Accepting stays João's, in the app.
+- **No repeat spend**: a pending suggestion from the same action that still applies is returned instead
+  (`reused`) and the model isn't called. "Still applies" means:
+  - next task: the card it names is still among the candidates, in the same state (backlog for a move,
+    past it for a note), and unchanged;
+  - split and criteria: the card is unchanged since the suggestion, its checklist included (checklist
+    edits don't bump the card's version, so its `checklist.*` history counts).
+- **Obsolete suggestions**: a pending one that no longer applies is closed when the action runs again,
+  before the new one is saved: `dismissed` by the `system` actor, with `result.obsolete` (the screens say
+  "Obsoleta") and its fingerprint freed, so the same proposal can come back. Accepting a split or criteria
+  suggestion also closes the other pending ones of that kind on the card, so the same work can't be
+  applied twice. A proposal equal to a pending one returns that one; equal to one João dismissed, it is
+  not saved (`skipped`).
+- **Accepting later**: a split of a card that was archived or done since is refused (`card_archived`,
+  `card_done`); criteria for an archived card too. A card changed since, checklist included, asks first.
+- **Buttons off**: without a key, with a model that has no price, with the project's AI off or archived,
+  or with the month's cap reached, the buttons are disabled and the reason shows next to them
+  (`src/lib/ai-actions.ts`). Rendering reads the database only; it never calls the model.
+- **Prompt caching**: the three actions use the same system prompt and effort, and the request puts
+  `cache_control` at the end of `<context>`. What each action asks (candidates, card, instructions) comes
+  after it. So the prefix up to the breakpoint is the same for every action on a project. The output
+  schema differs per action; if the API counts it in the prefix, a different action misses the cache, and
+  only the same action reads it. A context under the model's minimum cacheable size isn't cached.
+
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
   price per run.
 - Sensitive-content marking (ADR-0004) is not implemented (see Known limits above).
 - The fingerprint blocks pending and dismissed duplicates only; accepted suggestions may return.
+- T3.5: writing criteria uses the `split` purpose and origin (PRD 5.14 lists no other, and a new enum value
+  would need a migration). The kind (`add_criteria`) tells them apart.
+- T3.5: the card actions send the asked card's own text (for a manual card, its description and checklist),
+  which the T3.1 context never sends. Without it there is nothing to write criteria for.
 
 ## Manual test with the real key (pendency P5)
 
@@ -113,3 +171,8 @@ database (`pnpm db:up`), never production:
    - the run's `project_ids` doesn't contain the project that was off.
 6. Set `AI_MONTHLY_BUDGET_USD` below the month's spend and run again: the call is refused,
    `/settings/ai` shows "Teto mensal de IA atingido" and a `blocked_budget` run.
+7. Caching (T3.5): on the same AI-on project, with a plan large enough to pass the model's minimum
+   cacheable size, run "Escrever critérios" on one card and then on another within 5 minutes. The second
+   run's `ai_runs.cache_read_tokens` (the API's `cache_read_input_tokens`) should be above 0. Then run
+   "Quebrar em subtarefas" and check the same field: that tells whether a different action shares the
+   cache. If both stay at 0, something before the breakpoint is changing.

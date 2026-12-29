@@ -1,5 +1,6 @@
 import type { z } from "zod";
 
+import type { AiRuntime } from "@/server/services/ai";
 import type { ServiceContext } from "@/server/services/context";
 
 import type { Serializers } from "./serialize";
@@ -16,6 +17,8 @@ export type EndpointContext<Q, B> = {
   expectedVersion?: number;
   /** Shapes service results for the wire, with links from this request's origin. */
   out: Serializers;
+  /** The server's AI (T3.5); read only by the endpoints that call the model. */
+  ai: () => AiRuntime;
 };
 
 /**

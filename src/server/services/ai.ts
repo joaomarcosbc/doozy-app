@@ -87,7 +87,17 @@ export function buildAiRequest(input: {
     messages: [
       {
         role: "user",
-        content: `<context>\n${input.contextText}\n</context>\n\n${input.prompt}`,
+        // The context is the stable part (the same project, the same brain): cached up to the end
+        // of it, so the next action on the project reads it from the cache (T3.5). The question
+        // after it varies. A context under the model's minimum cacheable size just isn't cached.
+        content: [
+          {
+            type: "text",
+            text: `<context>\n${input.contextText}\n</context>`,
+            cache_control: { type: "ephemeral" },
+          },
+          { type: "text", text: input.prompt },
+        ],
       },
     ],
     output_config: {
@@ -255,7 +265,7 @@ export async function runAiSuggestions(
   }
   const saved = accepted.length
     ? await createSuggestions(svc, accepted, { aiRunId: run.id })
-    : { created: [], skipped: 0 };
+    : { created: [], skipped: 0, repeats: [] };
   return { ...saved, run, rejected };
 }
 

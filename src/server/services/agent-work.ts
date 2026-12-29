@@ -198,6 +198,97 @@ const MAX_SKIPPED = 50;
  * Read-only: it doesn't claim the card; call `claimTask` for that.
  */
 export async function nextTask(svc: ServiceContext, projectRef: string): Promise<NextTask> {
+  const { project, rows, deps } = await evaluateOpenCards(svc, projectRef);
+  const skipped: NextTaskSkip[] = [];
+  for (const { task, phase, why } of rows) {
+    const ref = `${project.key}-${task.number}`;
+    if (why.length === 0) {
+      const done = deps
+        .filter((d) => d.taskId === task.id && !d.archivedAt)
+        .map((d) => d.planRef ?? formatTaskRef(d, d.key));
+      const name = task.planRef ? `${task.planRef} (${ref})` : ref;
+      const order = phase
+        ? `in plan order (lowest phase, ${phase}, then lowest task number)`
+        : task.planRef
+          ? "in plan order (no phase: after every phase, by task number)"
+          : "by card number (not from the plan: after the plan's cards)";
+      const facts = [
+        done.length ? `every dependency is done (${done.join(", ")})` : "it has no dependencies",
+        task.planPendencies?.length ? "its pendencies are answered" : "no open pendency",
+      ];
+      if (task.status === "in_progress" && sameActor(task, svc.actor)) {
+        facts.push("you already claimed it");
+      }
+      const before = skipped.length
+        ? ` ${skipped.length} card${skipped.length === 1 ? "" : "s"} before it ${skipped.length === 1 ? "isn't" : "aren't"} ready (see skipped).`
+        : "";
+      const reason = `${name} is the first ready card ${order}: ${facts.join("; ")}.${before}`;
+      return { task: await getTask(svc, task.id), reason, skipped };
+    }
+    if (skipped.length < MAX_SKIPPED) {
+      skipped.push({ ref, planRef: task.planRef, title: task.title, why });
+    }
+  }
+  return {
+    task: null,
+    reason:
+      rows.length === 0
+        ? `${project.key} has no open cards.`
+        : `No card of ${project.key} is ready: each open one is blocked, waits on a dependency, has an open pendency, is in review or is taken (see skipped).`,
+    skipped,
+  };
+}
+
+/** A card `next_task` would give, in its order (T3.5's candidates). */
+export type ReadyTask = {
+  task: Task;
+  /** The epic's plan ref (`FASE 2`), if any. */
+  phase: string | null;
+  /**
+   * The cards it depends on, all done (archived ones left out), with their project: a card may
+   * depend on another project's card, which the AI may not be allowed to see.
+   */
+  dependencies: Array<{
+    /** Plan ref, else `KEY-N`. */
+    name: string;
+    projectId: string | null;
+    /** Its project allows AI analysis and isn't archived. */
+    projectAiOpen: boolean;
+  }>;
+};
+
+/**
+ * The first `limit` ready cards of a project, in `next_task`'s order and by its rule: the first
+ * one is `next_task`'s pick. "Próxima tarefa (IA)" (T3.5) lets the model choose among them.
+ */
+export async function readyTasks(
+  svc: ServiceContext,
+  projectRef: string,
+  limit: number,
+): Promise<{ project: { id: string; key: string }; ready: ReadyTask[] }> {
+  const { project, rows, deps } = await evaluateOpenCards(svc, projectRef);
+  const ready = rows
+    .filter((r) => r.why.length === 0)
+    .slice(0, limit)
+    .map(({ task, phase }) => ({
+      task,
+      phase,
+      dependencies: deps
+        .filter((d) => d.taskId === task.id && !d.archivedAt)
+        .map((d) => ({
+          name: d.planRef ?? formatTaskRef(d, d.key),
+          projectId: d.projectId,
+          projectAiOpen: d.projectAiEnabled === true && d.projectArchivedAt === null,
+        })),
+    }));
+  return { project: { id: project.id, key: project.key }, ready };
+}
+
+/**
+ * Every open card of the project in `next_task`'s order, each with why it isn't ready (empty:
+ * ready). Read-only.
+ */
+async function evaluateOpenCards(svc: ServiceContext, projectRef: string) {
   const project = await findProject(svc.db, projectRef);
   if (!project) throw notFound("project", projectRef);
 
@@ -236,6 +327,9 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
             planDone: tasks.planDone,
             archivedAt: tasks.archivedAt,
             key: projects.key,
+            projectId: tasks.projectId,
+            projectAiEnabled: projects.aiEnabled,
+            projectArchivedAt: projects.archivedAt,
           })
           .from(taskDependencies)
           .innerJoin(tasks, eq(tasks.id, taskDependencies.dependsOnTaskId))
@@ -266,7 +360,7 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
     rows.map((r) => r.task).filter((t) => t.status === "in_progress"),
   );
 
-  const skipped: NextTaskSkip[] = [];
+  const evaluated: Array<{ task: Task; phase: string | null; why: string[] }> = [];
   for (const { task, phase } of rows) {
     const why: string[] = [];
     if (task.planDone === true) {
@@ -298,43 +392,9 @@ export async function nextTask(svc: ServiceContext, projectRef: string): Promise
     } else if (task.status === "in_progress" && !task.assigneeType) {
       why.push("in progress, with no claim (someone is on it)");
     }
-
-    const ref = `${project.key}-${task.number}`;
-    if (why.length === 0) {
-      const done = deps
-        .filter((d) => d.taskId === task.id && !d.archivedAt)
-        .map((d) => d.planRef ?? formatTaskRef(d, d.key));
-      const name = task.planRef ? `${task.planRef} (${ref})` : ref;
-      const order = phase
-        ? `in plan order (lowest phase, ${phase}, then lowest task number)`
-        : task.planRef
-          ? "in plan order (no phase: after every phase, by task number)"
-          : "by card number (not from the plan: after the plan's cards)";
-      const facts = [
-        done.length ? `every dependency is done (${done.join(", ")})` : "it has no dependencies",
-        task.planPendencies?.length ? "its pendencies are answered" : "no open pendency",
-      ];
-      if (task.status === "in_progress" && sameActor(task, svc.actor)) {
-        facts.push("you already claimed it");
-      }
-      const before = skipped.length
-        ? ` ${skipped.length} card${skipped.length === 1 ? "" : "s"} before it ${skipped.length === 1 ? "isn't" : "aren't"} ready (see skipped).`
-        : "";
-      const reason = `${name} is the first ready card ${order}: ${facts.join("; ")}.${before}`;
-      return { task: await getTask(svc, task.id), reason, skipped };
-    }
-    if (skipped.length < MAX_SKIPPED) {
-      skipped.push({ ref, planRef: task.planRef, title: task.title, why });
-    }
+    evaluated.push({ task, phase, why });
   }
-  return {
-    task: null,
-    reason:
-      rows.length === 0
-        ? `${project.key} has no open cards.`
-        : `No card of ${project.key} is ready: each open one is blocked, waits on a dependency, has an open pendency, is in review or is taken (see skipped).`,
-    skipped,
-  };
+  return { project, rows: evaluated, deps };
 }
 
 /** A pendency on one line, without its bold lead-in. */

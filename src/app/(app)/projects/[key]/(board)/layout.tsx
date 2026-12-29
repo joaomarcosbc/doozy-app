@@ -9,12 +9,16 @@ import {
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { AiActionButton } from "@/components/ai/ai-action-button";
 import { AddColumnForm } from "@/components/board/add-column-form";
 import { BoardColumns } from "@/components/board/board-columns";
 import { BoardFilters } from "@/components/board/board-filters";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
+import { AI_ACTION_BLOCK_MESSAGES } from "@/lib/ai-actions";
 import { todayISO } from "@/lib/dates";
+import { aiStatus } from "@/server/ai";
+import { aiActionsBlock } from "@/server/services/ai-actions";
 import { loadBoard } from "../load";
 
 /** The board (T1.2). `children` is the open card's panel, if any (tasks/[n]). */
@@ -30,9 +34,11 @@ export default function BoardLayout({ params, children }: LayoutProps<"/projects
 }
 
 async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">) {
-  const { board } = await loadBoard((await params).key);
+  const { svc, board } = await loadBoard((await params).key);
   const { project } = board;
   const today = todayISO();
+  // Reads the database only: no AI call while rendering.
+  const aiBlock = await aiActionsBlock(svc, aiStatus(), project);
   const total = board.columns.reduce((n, c) => n + c.tasks.length, 0);
 
   return (
@@ -102,6 +108,12 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           </Link>
         </nav>
       </div>
+      <AiActionButton
+        action="next_task"
+        targetId={project.id}
+        projectKey={project.key}
+        disabledReason={aiBlock ? AI_ACTION_BLOCK_MESSAGES[aiBlock] : null}
+      />
       {board.epics.length > 0 ? <BoardFilters epics={board.epics} /> : null}
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">

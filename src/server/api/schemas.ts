@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   ACTOR_TYPES,
+  AI_RUN_STATUSES,
   BRAIN_SOURCES,
   QUESTION_STATES,
   SUGGESTION_KINDS,
@@ -508,3 +509,30 @@ export const suggestionResponse = z
   })
   .strict()
   .meta({ id: "Suggestion" });
+
+export const aiActionResponse = z
+  .object({
+    suggestions: z.array(suggestionResponse).meta({
+      description:
+        "The pending suggestions the action left (usually one): new, or an earlier pending one the same. Empty when the model only repeated a dismissed suggestion (`skipped`).",
+    }),
+    reused: z.boolean().meta({
+      description:
+        "true: a pending suggestion from an earlier run still applies; it is returned and the model wasn't called",
+    }),
+    created: z.int().meta({ description: "How many of `suggestions` this call created" }),
+    skipped: z.int().meta({
+      description: "Proposals not saved because João already dismissed the same one",
+    }),
+    run: z
+      .object({
+        id,
+        status: z.enum(AI_RUN_STATUSES),
+        cost_usd: z.number(),
+      })
+      .strict()
+      .nullable()
+      .meta({ description: "The AI call (ai_runs); null when reused" }),
+  })
+  .strict()
+  .meta({ id: "AiActionResult" });

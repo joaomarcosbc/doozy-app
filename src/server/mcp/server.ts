@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 
 import type { ApiDeps } from "@/server/api/handle";
-import { rateLimit } from "@/server/api/handle";
+import { aiOf, rateLimit } from "@/server/api/handle";
 import { toSnake } from "@/server/api/case";
 import { serializers } from "@/server/api/serialize";
 import type { ServiceContext } from "@/server/services/context";
@@ -117,7 +117,7 @@ export async function handleMcp(req: Request, deps: ApiDeps): Promise<Response> 
     const db = deps.db();
     await rateLimit(db, actor.id);
     const svc: ServiceContext = { db, actor };
-    const ctx: ToolContext = { svc, out: serializers(new URL(req.url).origin) };
+    const ctx: ToolContext = { svc, out: serializers(new URL(req.url).origin), ai: aiOf(deps) };
     const handler = createMcpHandler(
       (server) => {
         for (const tool of toolsFor(actor.scope ?? "read")) {

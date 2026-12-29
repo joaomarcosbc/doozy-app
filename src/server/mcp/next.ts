@@ -1,5 +1,6 @@
 import "server-only";
 
+import { aiRuntime } from "@/server/ai";
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import { getDb } from "@/server/db/client";
 
@@ -10,4 +11,5 @@ export const mcpRoute = (req: Request) =>
   handleMcp(req, {
     db: getDb,
     actor: (headers) => actorFromHeaders(headers, { db: getDb, sessionUser: async () => null }),
+    ai: aiRuntime,
   });

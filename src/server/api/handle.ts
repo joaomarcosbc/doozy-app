@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import type { Actor } from "@/server/auth/actor";
 import type { DbOrTx } from "@/server/db/client";
+import type { AiRuntime } from "@/server/services/ai";
 import { apiRateLimits, idempotencyKeys } from "@/server/db/schema";
 import { requireWrite } from "@/server/services/access";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
@@ -25,7 +26,13 @@ export type ApiDeps = {
   db: () => DbOrTx;
   /** Who is calling: an agent token, João's session, or null (→ 401). */
   actor: (headers: Headers) => Promise<Actor | null>;
+  /** The AI (`aiRuntime()` in production, a fake in tests). Absent: AI is off. */
+  ai?: () => AiRuntime;
 };
+
+/** Without `deps.ai`: no client, so every AI endpoint answers `ai_not_configured`. */
+export const NO_AI: AiRuntime = { client: null, model: "none", budgetUsd: 0 };
+export const aiOf = (deps: Pick<ApiDeps, "ai">) => deps.ai ?? (() => NO_AI);
 
 /** PRD 5.6: 600 requests per minute per token. */
 export const RATE_LIMIT_PER_MINUTE = 600;
@@ -273,6 +280,7 @@ export async function handle(
         body: body as never,
         expectedVersion,
         out,
+        ai: aiOf(deps),
       });
       return ep.response === null
         ? { status: 204, body: null }

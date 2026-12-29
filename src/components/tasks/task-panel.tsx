@@ -11,6 +11,7 @@ import {
   triageTaskAction,
   updateTaskAction,
 } from "@/app/(app)/task-actions";
+import { AiActionButton } from "@/components/ai/ai-action-button";
 import { PlanDivergenceNotice } from "@/components/tasks/plan-divergence";
 import { ChecklistEditor } from "@/components/tasks/checklist-editor";
 import { CopyPromptButton } from "@/components/tasks/copy-prompt-button";
@@ -54,8 +55,11 @@ export function TaskPanel({
   history,
   plan,
   agentPrompt,
+  ai,
 }: {
   task: TaskDetail;
+  /** The AI actions (T3.5): why each is off (PT-BR), or null when it can run. Project cards. */
+  ai?: { split: string | null; criteria: string | null };
   /** Phase, dependencies and brain of a project card (T2.5). */
   plan?: TaskPlanContext;
   /** "Copiar prompt para agente" (PRD 5.13); project cards only. */
@@ -167,6 +171,23 @@ export function TaskPanel({
         />
 
         {agentPrompt ? <CopyPromptButton prompt={agentPrompt} /> : null}
+
+        {ai && task.project ? (
+          <div className="flex flex-wrap items-start gap-3" aria-label="Ações com IA" role="group">
+            <AiActionButton
+              action="split"
+              targetId={task.id}
+              projectKey={task.project.key}
+              disabledReason={ai.split}
+            />
+            <AiActionButton
+              action="criteria"
+              targetId={task.id}
+              projectKey={task.project.key}
+              disabledReason={ai.criteria}
+            />
+          </div>
+        ) : null}
 
         <dl className="grid grid-cols-[7rem_1fr] items-center gap-x-4 gap-y-3 text-sm">
           {task.project ? (

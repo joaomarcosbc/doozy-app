@@ -78,7 +78,7 @@ describe("aiConfig", () => {
 });
 
 describe("buildAiRequest", () => {
-  it("puts the rules and the feature's instructions in system, the context in the message", () => {
+  it("puts the rules and the feature's instructions in system, the context (cached) in the message", () => {
     const request = buildAiRequest({
       model: "claude-opus-5-5",
       system: "Ache lacunas.",
@@ -93,7 +93,14 @@ describe("buildAiRequest", () => {
       messages: [
         {
           role: "user",
-          content: '<context>\n<project key="ABC">…</project>\n</context>\n\nO que falta?',
+          content: [
+            {
+              type: "text",
+              text: '<context>\n<project key="ABC">…</project>\n</context>',
+              cache_control: { type: "ephemeral" },
+            },
+            { type: "text", text: "O que falta?" },
+          ],
         },
       ],
       output_config: { effort: "medium", format: { type: "json_schema" } },
@@ -136,7 +143,7 @@ describe("suggestion schemas", () => {
     );
   });
 
-  it("card kinds need a card; others can't have one", () => {
+  it("card kinds need a card; others can't have one (a note may name one)", () => {
     const base = { origin: "digest", rationale: "r" } as const;
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "move_task", action: { status: "done" } })
@@ -145,6 +152,14 @@ describe("suggestion schemas", () => {
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "note", task: "ABC-1", action: { text: "x" } })
         .success,
+    ).toBe(true);
+    expect(
+      newSuggestionInput.safeParse({
+        ...base,
+        kind: "create_task",
+        task: "ABC-1",
+        action: { title: "x" },
+      }).success,
     ).toBe(false);
     expect(
       newSuggestionInput.safeParse({ ...base, kind: "update_task", task: "ABC-1", action: {} })
