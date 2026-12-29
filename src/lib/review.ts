@@ -13,6 +13,11 @@ export const REVIEW_REASON_MESSAGES: Record<string, string> = {
   repo_closed:
     "O repo também é usado por um projeto sem IA (ou arquivado): nada dele vai para a IA.",
   no_criteria: "O cartão não tem critérios de aceite (do plano ou do checklist).",
+  manual_card:
+    'Cartão manual: a revisão automática só roda em cartões do plano. Peça "Revisar critérios" para revisá-lo.',
+  brain_shared:
+    "O cartão vem de um arquivo de plano que um projeto sem IA também usa: o texto dele não vai para a IA.",
+  ai_request_too_large: "O pedido à IA ficou grande demais (acima do limite de caracteres).",
   no_pull_request: "O cartão não tem PR ligado (pelo título, pela branch ou à mão).",
   ai_not_configured: "A IA não está configurada neste servidor (falta ANTHROPIC_API_KEY).",
   github_not_configured: "A GitHub App não está configurada neste servidor.",

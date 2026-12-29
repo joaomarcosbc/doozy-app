@@ -3,7 +3,7 @@
 Doozy can ask Claude (Anthropic API) for **suggestions**. João accepts, edits or dismisses each one. Nothing
 is ever applied on its own (PRD, ADR-0004 in the brain). The base (T3.1) is the client, context, cost,
 budget and the suggestions screens. T3.5 adds the card and project actions (next task, split, criteria);
-T3.4, "O que está faltando".
+T3.4, "O que está faltando". T3.8 checks what each path sends (below) and bounds it.
 
 ## Setup
 
@@ -27,7 +27,7 @@ with `ai_enabled` that aren't archived, and only:
 
 - plan cards (source `plan`): ref, title, phase, status, blocked flag, acceptance criteria, pendencies,
   linked PRs and branches, and the plan prompt when a feature asks for it;
-- the brain's questions and decisions (newest 40);
+- the brain's questions and decisions;
 - GitHub metadata: open PRs, recent default-branch commits, latest deployments.
 
 GitHub data comes only from the project's own app and brain repos, and never from a repo that a project
@@ -38,18 +38,104 @@ decodes those entities in its output before validating it.
 
 Manual cards, descriptions, comments and checklists never go in the context. The card actions (below) add
 only the cards João (or an agent) asked about, and the criteria review the reviewed card's checklist and the
-PR's diff (below). A project that is off is never part of a request: `tests/integration/ai.test.ts` inspects
-the request body to prove it. If no project in the request
-is on, nothing is sent and no run is recorded.
+PR's diff (below). A project that is off is never part of a request. If no project in the request is on,
+nothing is sent and no run is recorded.
+
+### Each path
+
+Every path goes through `runAi`, with the context above for the projects it names, and then adds:
+
+| Path (purpose)                                          | Context                              | Added after the context                                                                                                                                                                            |
+| ------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Próxima tarefa (`next_task`)                            | the project                          | up to 5 ready cards: ref, plan ref, phase, title (manual ones too), status, priority, due date, done dependencies (another project's only as a count if its AI is off or it's archived)            |
+| Quebrar, Escrever critérios (`split`)                   | the project                          | the one card: title, status, phase, plan prompt, plan criteria and pendencies, checklist, and a manual card's description                                                                          |
+| O que está faltando (`gap_analysis`)                    | the project, cut at 80,000           | `<sources>`: the app repo's tree and key files, a GitHub brain's PRD and ADRs, the latest health run, the CI of the last commits, ADR headers of an upload brain; then the earlier gap suggestions |
+| Resumo semanal (`digest`), per project and general      | the projects, each with its share    | a `<week>` per project in the context: plan cards created, moved and done, manual cards as counts, PRs opened and merged in the project's own repos, question counts                               |
+| Revisor de critérios (`review`), automatic or on demand | only the reviewed card (`onlyCards`) | the card's ref, title, plan prompt (4,000), its first 30 criteria (plan criteria, then checklist), and the PR's diff                                                                               |
+
+Comments never go. The automatic review (the `pull_request` webhook) takes **plan cards only**: a manual
+card's checklist is reviewed only when someone asks ("Revisar critérios", the API, MCP).
+
+### Caps
+
+A big project can't grow a request without bound:
+
+- `runAi` refuses a request over `maxInputChars` characters (system, context, sources and question): the
+  default is `AI_MAX_INPUT_CHARS` = 200,000; "O que está faltando" passes its own `MAX_GAP_INPUT_CHARS` =
+  225,000. Over it, nothing is sent and an `error` run (`request_too_large`, cost 0) is recorded; the reason is
+  `ai_request_too_large`.
+- The context (`CONTEXT_LIMITS`): 150 plan cards (open ones first; the done ones past it only as a count), 5
+  PR or branch links per card, 60 questions (open and partial first, newest first), 40 decisions, 30 open
+  PRs, 15 commits, 10 deployments. Each brain field is cut at 1,500 characters (criteria, pendencies and
+  questions at 300–500).
+- The card of a split or criteria action (`CARD_LIMITS`): the plan prompt and a manual description at 8,000
+  characters each, 50 items per list (checklist, plan criteria, pendencies) at 300 characters each.
+- The review: 30 criteria (`REVIEW_CRITERIA_LIMIT`; the comment says how many were left out), the diff as
+  in T3.6 (60 files, 60,000 characters, 12,000 per file).
+- The digest: the context gets `DIGEST_CONTEXT_MAX_CHARS` = 140,000 and the `<week>` blocks
+  `DIGEST_WEEK_MAX_CHARS` = 40,000, split evenly between the projects of the general digest (each project's
+  section is cut at its share, with a marker).
+
+### Shared brains (strict, T3.8)
+
+Several projects may share a brain (one client brain, two products). When a project's brain is also the
+brain of a project the AI may not see (AI off or archived), that brain's questions and decisions **are the
+closed project's**, so they never go, in any path. The context says "Perguntas e decisões omitidas: brain
+compartilhado com projeto sem IA" instead.
+
+- "Shared" means the same `brain_repo` (case-insensitive), or the same `brain_local_path` after
+  normalization (`src/lib/brain-path.ts`: `~` and a home folder like `/Users/x` or `/home/x` are the same,
+  `.` and `..` resolved, slashes and case folded). So an upload brain on the same folder counts.
+- If the closed project also has the same `plan_path` in that brain, the plan is its plan too: **no plan card
+  text goes** either. The context says "Plano omitido"; the digest's `<week>` counts those cards without
+  titles and leaves out the question counts; "Próxima tarefa" lists them by `KEY-N` and status only;
+  "Quebrar" and "Escrever critérios" on such a card are refused (`ai_brain_shared`, the buttons say so); the
+  reviewer skips it (`brain_shared`). Manual cards of that project are its own and still go when asked for.
+- A plan card from a **different** plan file in that brain still goes: it's the AI-on project's own plan.
+- "O que está faltando" on such a project reads neither the brain repo nor its PRD and ADRs (nor an upload
+  brain's ADR headers), and drops the health rules about the brain (files, ADRs, decisions, questions, plan
+  criteria, dependencies, divergence; also "feito sem PR" when the plan file is shared). A line in "Limites
+  desta análise" says so.
+
+`aiBoundaries` reads the closed projects' repos, brains and plan files in one query; every path uses it.
+
+### Races
+
+What the AI may see is decided when the context is built, inside `runAi`, right before the call:
+
+- **Digest**: the `<week>` blocks are built by a `prompt` function from the projects in the returned
+  context, never from the list read earlier, so a project turned off meanwhile is in neither. A project's own
+  digest is `strict` (refused if its project went off); so are the T3.5 actions, the review and the gap
+  analysis.
+- **O que está faltando**: GitHub reads take seconds. Right before `runAi`, the project and `aiBoundaries`
+  are read again; if a repo it read became a closed project's, or its brain or plan became shared, nothing is
+  sent (`ai_sources_changed`). If the project itself went off, `runAi` refuses.
+- **Reviews**: a review queued while the AI was on is `skipped` (`ai_not_enabled`) when its project is off by
+  the time it runs, before GitHub is read.
+
+### The isolation test
+
+`tests/integration/ai-isolation.test.ts` seeds a project with AI off and an archived one, each with a marker
+in every field (key, name, epics, plan and manual cards, prompts, criteria, pendencies, checklists,
+comments, questions, decisions, repo names, PRs, commits, deployments, branches, links, health findings, ADR
+headers, leftover suggestions and digests, a queued review), cross-links them to AI-on projects (a
+dependency, a PR citing a card, a shared app repo, a shared brain on GitHub and by upload), and runs every
+entry point (services, webhook queue, API and MCP) against one capturing fake model and a GitHub stub. No
+request may carry the marker, their keys, ids or repos, and their repos are never read. It also covers a
+project turned off mid-read and before the general digest's call. It iterates over `AI_PURPOSES`: **a new
+AI entry point must be added there**, or the test fails.
 
 ### Known limits
 
 - Content marked as sensitive (ADR-0004) is not filtered: the brains have no marking convention yet.
 - An upload-sourced brain (`brain-sync`) sends whatever the local files held, including uncommitted text.
-- A shared brain: an AI-on project's own imported rows (plan, questions, decisions) are its data and go,
-  even when an AI-off project uses the same brain repo.
+- A shared brain is recognized only by the same repo or the same folder. The same brain under two names (a
+  fork, a renamed repo, a copied folder) isn't, and a home folder elsewhere than `/Users/x` or `/home/x`
+  only matches when spelled the same.
 - A repo shared with an AI-off project is left out entirely. A repo that only a project not in Doozy uses
   can't be recognized, so its PRs linked to an AI-on project's card still go.
+- The window between building the context and the call is a few database reads: a project turned off in
+  that window can still go once.
 
 ## Cost and budget
 
@@ -157,7 +243,7 @@ schedule (every 15 minutes, `POST /api/reviews/run`, `CRON_SECRET`) picks up wha
 
 Only reviewed when all hold: the project has AI on and isn't archived, the PR is in the project's own app
 repo (not a repo an AI-off project uses), it moves the card (cited by title or branch, or linked by hand),
-and the card has criteria. **Fork PRs**: the app repo is public, so anyone can open a fork PR citing a
+and the card has criteria. The automatic (webhook) review takes only plan cards (T3.8): a manual card is reviewed only when asked for, and a plan card of a plan file shared with an AI-off project never. **Fork PRs**: the app repo is public, so anyone can open a fork PR citing a
 card. Its diff would go to the model next to the card's plan, so a fork PR is queued only when its author
 is the repo's owner, a member or a collaborator (`author_association`). Anyone else's is reviewed only when
 João asks, and is never commented on the PR. One review per (card, PR, head commit): a redelivery or a second "ready" adds
@@ -377,6 +463,9 @@ Needs the real key (pendency P5); tests use a fake model and a GitHub stub. Once
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
   price per run.
 - Sensitive-content marking (ADR-0004) is not implemented (see Known limits above).
+- T3.8: a brain shared with a project with AI off is strict (its questions and decisions never go, and
+  neither does the plan text when the plan file is the same), decided by João's agent in the data-sending
+  review. Before, an AI-on project's own imported rows went even when the brain was shared.
 - The fingerprint blocks pending and dismissed duplicates only; accepted suggestions may return.
 - T3.5: writing criteria uses the `split` purpose and origin (PRD 5.14 lists no other, and a new enum value
   would need a migration). The kind (`add_criteria`) tells them apart.

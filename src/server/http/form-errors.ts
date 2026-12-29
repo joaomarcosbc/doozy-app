@@ -29,6 +29,12 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   criteria_in_plan: "Os critérios deste cartão vêm do plano do brain; edite-os lá.",
   digest_running: "Este resumo já está sendo gerado. Espere um pouco e recarregue.",
   digest_emailed: "O e-mail desta semana já levou este resumo: ele fica como foi enviado.",
+  ai_brain_shared:
+    "Este cartão vem de um arquivo de plano que um projeto sem IA também usa. Nada foi enviado à IA.",
+  ai_request_too_large:
+    "O pedido ficou grande demais para a IA (acima do limite de caracteres). Nada foi enviado.",
+  ai_sources_changed:
+    "Um repo ou projeto deixou de poder ir para a IA enquanto a análise lia o GitHub. Nada foi enviado; rode de novo.",
   gap_no_sources:
     "O projeto não tem brain nem repo do app vinculados: não há o que analisar. Nada foi enviado à IA.",
 };

@@ -432,11 +432,12 @@ describe("suggestGaps", () => {
 
   it("keeps the request bounded: tree, files, ADRs and context cut, all under the max", async () => {
     const g = await gapProject();
-    // A long plan: every card's title is long, so the context passes its limit.
+    // A long plan: every card's title and criteria are long, so even the context's first 150 plan
+    // cards pass its limit.
     const tasks = Array.from(
       { length: 600 },
       (_, i) =>
-        `### T1.${i + 1} — ${"Tarefa comprida ".repeat(10)}${i}\n**Depende de:** —\n**Prompt:**\n> Faça.\n\n**Critérios de aceite:**\n- [ ] ${"critério longo ".repeat(15)}\n`,
+        `### T1.${i + 1} — ${"Tarefa comprida ".repeat(20)}${i}\n**Depende de:** —\n**Prompt:**\n> Faça.\n\n**Critérios de aceite:**\n- [ ] ${"critério longo ".repeat(19)}\n- [ ] ${"outro critério ".repeat(19)}\n`,
     ).join("\n");
     await importPlan(svc(), g.project.id, {
       markdown: `# Plano\n\n## FASE 1 — Muito\n\n${tasks}`,

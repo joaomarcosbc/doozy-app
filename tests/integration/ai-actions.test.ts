@@ -5,10 +5,19 @@ import { SUGGESTION_ACTIONS } from "@/lib/schemas/suggestion";
 import type { Actor } from "@/server/auth/actor";
 import type { AiRequest } from "@/server/ai/client";
 import { fakeAiClient } from "@/server/ai/fake";
-import { activity, aiRuns, checklistItems, comments, suggestions, tasks } from "@/server/db/schema";
+import {
+  activity,
+  aiRuns,
+  checklistItems,
+  comments,
+  projects,
+  suggestions,
+  tasks,
+} from "@/server/db/schema";
 import type { AiRuntime } from "@/server/services/ai";
 import {
   aiActionsBlock,
+  CARD_LIMITS,
   cardAiActionsBlock,
   NEXT_TASK_CANDIDATES,
   suggestCriteria,
@@ -802,5 +811,52 @@ describe("API and MCP", () => {
     } finally {
       await agent.close();
     }
+  });
+});
+
+describe("T3.8: the one card is bounded, and a shared plan's cards don't go", () => {
+  it("caps the description, the plan prompt and the checklist of the card sent", async () => {
+    const g = await gardenProject();
+    await updateTask(svc(), g.manualRef, { descriptionMd: `Início ${"d".repeat(9_000)} FIMDESC` });
+    for (let i = 1; i <= CARD_LIMITS.items + 5; i++) {
+      await addChecklistItem(svc(), g.manual.id, { text: `Passo ${i} ${"p".repeat(400)}` });
+    }
+    const fake = fakeAiClient({ rationale: "r", criteria: ["Cerca firme"] });
+    await suggestCriteria(svc(), runtime(fake), g.manualRef);
+    const question = questionOf(fake.requests[0]);
+    const card = question.slice(question.indexOf("<card"), question.indexOf("</card>"));
+    expect(card).toContain("Início");
+    expect(card).not.toContain("FIMDESC");
+    expect(card).toContain("[cortado]");
+    // "Comprar arame" plus 55: the first 50 go, the rest as a count.
+    expect(card.match(/^- \[ \] /gm)).toHaveLength(CARD_LIMITS.items);
+    expect(card).toContain("- e mais 6");
+    expect(card).not.toContain("p".repeat(CARD_LIMITS.itemChars + 1));
+    expect(card.length).toBeLessThan(CARD_LIMITS.text + CARD_LIMITS.items * 320 + 1_000);
+  });
+
+  it("a plan card whose plan file an AI-off project shares: the buttons say so, nothing goes", async () => {
+    const g = await gardenProject();
+    const closed = await createProject(svc(), { key: "IAFECH", name: "Fechado" });
+    const brain = { brainSource: "github" as const, brainRepo: "exemplo/horta-brain" };
+    await testDb.db
+      .update(projects)
+      .set({ ...brain, planPath: "produto/Plano.md" })
+      .where(inArray(projects.id, [g.project.id, closed.id]));
+    const plan = await g.ref("T1.1");
+    const task = (await getTask(svc(), plan)) as never;
+    const setup = { configured: true, modelPriced: true, budgetUsd: 10 };
+    expect(await cardAiActionsBlock(svc(), setup, task)).toEqual({
+      split: "ai_brain_shared",
+      criteria: "ai_brain_shared",
+    });
+    const fake = fakeAiClient({});
+    const error = await domainError(suggestSplit(svc(), runtime(fake), plan));
+    expect(error.details.reason).toBe("ai_brain_shared");
+    // A manual card of the same project still may: it's its own text.
+    const manual = (await getTask(svc(), g.manualRef)) as never;
+    expect((await cardAiActionsBlock(svc(), setup, manual)).split).toBeNull();
+    expect(fake.requests).toHaveLength(0);
+    await testDb.db.update(projects).set({ planPath: null }).where(eq(projects.id, closed.id));
   });
 });

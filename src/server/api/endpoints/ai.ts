@@ -12,7 +12,7 @@ import * as S from "../schemas";
 const tag = "AI";
 
 const COMMON =
-  " Creates pending suggestions only: nothing changes until João accepts one in the app. Needs a write token and the project's AI analysis on (`conflict` with `details.reason`: `ai_not_enabled`, `ai_project_archived`, `ai_not_configured`, `ai_model_unpriced`, `ai_budget_reached`, `ai_invalid_output`, `ai_failed`). A pending suggestion from an earlier run that still applies is returned instead (`reused`, no cost); one that no longer applies is closed as obsolete and the model asked again. Sends the project's brain and GitHub context plus the cards asked about (see docs/ai.md).";
+  " Creates pending suggestions only: nothing changes until João accepts one in the app. Needs a write token and the project's AI analysis on (`conflict` with `details.reason`: `ai_not_enabled`, `ai_project_archived`, `ai_not_configured`, `ai_model_unpriced`, `ai_budget_reached`, `ai_invalid_output`, `ai_failed`, `ai_request_too_large`, `ai_brain_shared` for a plan card whose plan file a project with AI off also uses, `ai_sources_changed` when what the gap analysis read stopped being allowed while it read). A pending suggestion from an earlier run that still applies is returned instead (`reused`, no cost); one that no longer applies is closed as obsolete and the model asked again. Sends the project's brain and GitHub context plus the cards asked about (see docs/ai.md).";
 
 const resultOf = (r: AiActionResult, out: Serializers) => ({
   suggestions: r.suggestions.map(out.suggestion),

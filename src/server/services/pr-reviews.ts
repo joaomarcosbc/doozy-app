@@ -13,7 +13,7 @@ import {
 } from "@/server/db/schema";
 import { isTrustedPullRequest, pullRequestAuthor } from "@/server/github/trust";
 
-import { closedRepos } from "./ai-context";
+import { aiBoundaries, brainShared, planShared, type AiBoundaries } from "./ai-context";
 import { addComment } from "./comments";
 import { withTransaction, type ServiceContext, type TxContext } from "./context";
 import { notFound } from "./errors";
@@ -52,26 +52,37 @@ export async function cardCriteria(db: DbOrTx, task: Task): Promise<string[]> {
 
 type ProjectRow = typeof projects.$inferSelect;
 
+/** The most criteria one review sends (T3.8); the rest are left out, and the comment says so. */
+export const REVIEW_CRITERIA_LIMIT = 30;
+
 /**
  * Why this card's PR can't be reviewed, or null. The diff is GitHub content of the project's own
  * app repo, so it goes only for a project with AI on (ADR-0004), from that app repo, and not from a
- * repo an AI-off or archived project also uses (the T3.1 context rule).
+ * repo an AI-off or archived project also uses (the T3.1 context rule). A plan card whose plan
+ * file a closed project also reads (a shared brain, T3.8) isn't reviewed: its text is that
+ * project's. `trigger: "webhook"` (an automatic review) takes only plan cards: a manual card's
+ * text goes only when asked for (T3.8).
  */
 export async function reviewBlocker(
   db: DbOrTx,
   task: Task,
   project: ProjectRow | null,
   repo: string,
-  closed?: Set<string>,
+  options: { bounds?: AiBoundaries; trigger?: "webhook" | "manual" } = {},
 ): Promise<string | null> {
   if (!project) return "no_project";
   if (task.archivedAt) return "archived";
   if (project.archivedAt) return "project_archived";
   if (!project.aiEnabled) return "ai_not_enabled";
+  if (options.trigger === "webhook" && task.source !== "plan") return "manual_card";
   if (!project.appRepo || project.appRepo.toLowerCase() !== repo.toLowerCase()) {
     return "not_app_repo";
   }
-  if ((closed ?? (await closedRepos(db))).has(repo.toLowerCase())) return "repo_closed";
+  const bounds = options.bounds ?? (await aiBoundaries(db));
+  if (bounds.repos.has(repo.toLowerCase())) return "repo_closed";
+  if (task.source === "plan" && brainShared(bounds, project) && planShared(bounds, project)) {
+    return "brain_shared";
+  }
   if ((await cardCriteria(db, task)).length === 0) return "no_criteria";
   return null;
 }
@@ -216,10 +227,14 @@ export async function queueWebhookReviews(
     )
     .orderBy(asc(tasks.id));
   if (rows.length === 0) return 0;
-  const closed = await closedRepos(ctx.tx);
+  const bounds = await aiBoundaries(ctx.tx);
   let queued = 0;
   for (const row of rows) {
-    if (await reviewBlocker(ctx.tx, row.task, row.project, row.repo, closed)) continue;
+    const blocker = await reviewBlocker(ctx.tx, row.task, row.project, row.repo, {
+      bounds,
+      trigger: "webhook",
+    });
+    if (blocker) continue;
     const { created } = await queueInTx(ctx, {
       taskId: row.task.id,
       repo: row.repo,
@@ -478,7 +493,9 @@ export async function reviewSubject(db: DbOrTx, review: PrReview) {
     project: row.project,
     ref: formatTaskRef(row.task, row.project?.key),
     criteria: await cardCriteria(db, row.task),
-    blocker: await reviewBlocker(db, row.task, row.project, review.repo),
+    blocker: await reviewBlocker(db, row.task, row.project, review.repo, {
+      trigger: review.trigger === "webhook" ? "webhook" : "manual",
+    }),
   };
 }
 

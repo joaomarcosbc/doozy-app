@@ -350,17 +350,28 @@ Rules:
   (`AiClient`, the SDK behind it), `fake.ts` (`fakeAiClient`), `index.ts` (`aiRuntime()`, `aiStatus()`).
   Without a key the AI is off and the screens say so.
 - **Tests never call the real API**: pass `fakeAiClient(...)` in the `AiRuntime`; it records the requests.
-- `runAi` (`src/server/services/ai.ts`) is the one way to call the model: context → budget → call → zod.
-  Every outcome but "nothing to send" writes an `ai_runs` row (`ok`, `error` with the cost of what came back,
-  `blocked_budget` with cost 0). The cap is checked before the call against the month's spend
-  (`America/Sao_Paulo`, `ai-usage.ts`); a single call may overshoot it. Errors are `conflict` with
-  `details.reason` (`ai_not_configured`, `ai_budget_reached`, …; PT-BR in `form-errors.ts`).
+- `runAi` (`src/server/services/ai.ts`) is the one way to call the model: context → budget → size → call →
+  zod. Every outcome but "nothing to send" writes an `ai_runs` row (`ok`, `error` with the cost of what came
+  back, `blocked_budget` with cost 0). The cap is checked before the call against the month's spend
+  (`America/Sao_Paulo`, `ai-usage.ts`); a single call may overshoot it. A request over `maxInputChars`
+  (`AI_MAX_INPUT_CHARS` = 200k characters by default) is an `error` run (`request_too_large`), nothing sent.
+  `strict: true` refuses when any asked project left the context (single-project features use it); a
+  `prompt` function gets the context, so what it adds is only about projects in it (the general digest).
+  Errors are `conflict` with `details.reason` (`ai_not_configured`, `ai_budget_reached`, …; PT-BR in
+  `form-errors.ts`).
 - Context (`ai-context.ts`): only projects with `ai_enabled` (off by default, user-only toggle in the
   project's settings) and not archived; only plan cards, questions, decisions and GitHub metadata. Never
   manual cards, descriptions, comments or checklists. GitHub data (links, PRs, commits, deploys) only from
   the project's own app/brain repos, minus any repo an AI-off or archived project uses: `citedCards` links
-  a `KEY-N` cited in any repo. Text inside `<project>` is escaped and the output decoded (`ai/escape.ts`). `tests/integration/ai.test.ts` inspects
-  the request.
+  a `KEY-N` cited in any repo. Text inside `<project>` is escaped and the output decoded (`ai/escape.ts`).
+  **Shared brain, strict (T3.8)**: `aiBoundaries` (one query) holds the closed projects' repos, brains (by
+  `brain_repo`, or `brain_local_path` normalized in `src/lib/brain-path.ts`) and plan files. A project whose
+  brain is a closed project's sends no questions or decisions, in any path; if the plan file is the same too,
+  no plan card text either (context, `<week>`, card actions, reviews, gap health). Lists are capped
+  (`CONTEXT_LIMITS`). `tests/integration/ai.test.ts` inspects the request.
+- **`tests/integration/ai-isolation.test.ts` is the test every AI entry point must join**: a closed project
+  with a marker in every field, cross-linked every way, and every entry point run against one capturing
+  fake; it iterates over `AI_PURPOSES`, so a new purpose fails until it's exercised there.
 - Suggestions (`suggestions.ts`): `createSuggestions` needs no AI. The fingerprint (kind + target +
   normalized action) is unique among `pending` and `dismissed` rows (partial unique index): running twice
   adds nothing, a dismissed one never returns, an accepted one may be proposed again.

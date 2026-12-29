@@ -4,15 +4,20 @@ import { z } from "zod";
 
 import type { Actor } from "@/server/auth/actor";
 import { fakeAiClient } from "@/server/ai/fake";
-import { aiRuns, projects, repoPullRequests, taskLinks, tasks } from "@/server/db/schema";
-import { runAi, runAiSuggestions, type AiRuntime } from "@/server/services/ai";
+import { aiRuns, columns, projects, repoPullRequests, taskLinks, tasks } from "@/server/db/schema";
+import { AI_MAX_INPUT_CHARS, runAi, runAiSuggestions, type AiRuntime } from "@/server/services/ai";
+import {
+  assembleAiContext,
+  CONTEXT_CUT_MARKER,
+  CONTEXT_LIMITS,
+} from "@/server/services/ai-context";
 import { aiMonth, getAiUsage, monthSpend } from "@/server/services/ai-usage";
 import { addComment } from "@/server/services/comments";
 import { DomainError } from "@/server/services/errors";
 import { importPlan } from "@/server/services/plan-import";
 import { archiveProject, createProject, setProjectAiEnabled } from "@/server/services/projects";
 import { listSuggestions } from "@/server/services/suggestions";
-import { createTask } from "@/server/services/tasks";
+import { createTask, moveTask } from "@/server/services/tasks";
 
 import { setupTestDb } from "../helpers/db";
 
@@ -523,5 +528,162 @@ describe("runAiSuggestions: structured output → suggestions", () => {
       .from(aiRuns)
       .where(and(eq(aiRuns.projectId, p.id), eq(aiRuns.purpose, "split")));
     expect(run).toMatchObject({ actorType: "agent", actorName: "claude-code", status: "ok" });
+  });
+});
+
+describe("strict calls and request caps (T3.8)", () => {
+  it("strict: refuses when an asked project was left out; a prompt function sees the context", async () => {
+    const on = await brainProject("ESTRITO", true);
+    const off = await brainProject("FORA", false);
+    const fake = fakeAiClient({ suggestions: [] });
+    const error = await domainError(
+      runAi(svc(), runtime(fake), {
+        purpose: "digest",
+        projectIds: [on.id, off.id],
+        system: "",
+        prompt: "?",
+        schema: SUGGESTIONS,
+        strict: true,
+      }),
+    );
+    expect(error.details).toMatchObject({ reason: "ai_not_enabled", excluded: [off.id] });
+    expect(fake.requests).toHaveLength(0);
+
+    let seen: string[] = [];
+    await runAi(svc(), runtime(fake), {
+      purpose: "digest",
+      projectIds: [on.id, off.id],
+      system: "",
+      prompt: (context) => {
+        seen = context.projects.map((p) => p.key);
+        return `Sobre ${seen.join(", ")}`;
+      },
+      schema: SUGGESTIONS,
+    });
+    expect(seen).toEqual([on.key]);
+    expect(JSON.stringify(fake.requests[0])).toContain(`Sobre ${on.key}`);
+  });
+
+  it("a request over the cap is refused: an error run, nothing sent", async () => {
+    const p = await brainProject("GRANDE", true);
+    const fake = fakeAiClient({ suggestions: [] });
+    const input = {
+      purpose: "digest" as const,
+      projectIds: [p.id],
+      system: "",
+      prompt: "x".repeat(AI_MAX_INPUT_CHARS),
+      schema: SUGGESTIONS,
+    };
+    const error = await domainError(runAi(svc(), runtime(fake), input));
+    expect(error.details).toMatchObject({
+      reason: "ai_request_too_large",
+      max_chars: AI_MAX_INPUT_CHARS,
+    });
+    expect(fake.requests).toHaveLength(0);
+    const [run] = await runsOf(p.id);
+    expect(run).toMatchObject({ status: "error", error: "request_too_large" });
+    expect(Number(run.costUsd)).toBe(0);
+
+    // A caller with its own bound (T3.4) may go over the default.
+    await runAi(svc(), runtime(fake), { ...input, maxInputChars: AI_MAX_INPUT_CHARS * 2 });
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("the context caps its lists: questions, plan cards, open PRs and links per card", async () => {
+    const p = await createProject(svc(), { key: "AICAP", name: "Limites" });
+    const plan = [
+      "## FASE 0 — Base",
+      ...Array.from({ length: 155 }, (_, i) => `### T0.${i + 1} — Cartão ${i + 1} fim`),
+    ].join("\n\n");
+    const questionsMd = [
+      "| # | Pergunta | Quem | Resposta |",
+      "|---|---|---|---|",
+      ...Array.from(
+        { length: 80 },
+        (_, i) => `| P${i + 1} | Pergunta ${i + 1} fim? | J | ${i < 40 ? "Sim." : ""} |`,
+      ),
+    ].join("\n");
+    await importPlan(svc(), p.id, {
+      markdown: plan,
+      source: "upload",
+      questions: { markdown: questionsMd },
+    });
+    await testDb.db.update(projects).set({ appRepo: "joao/limites" }).where(eq(projects.id, p.id));
+    await setProjectAiEnabled(svc(), p.id, true);
+    const cards = await testDb.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.projectId, p.id))
+      .orderBy(tasks.number);
+    // The first five done: past the cap, the done ones go only as a count.
+    const [done] = await testDb.db
+      .select()
+      .from(columns)
+      .where(and(eq(columns.projectId, p.id), eq(columns.status, "done")));
+    for (const c of cards.slice(0, 5)) await moveTask(svc(), c.id, { columnId: done.id });
+    await testDb.db.insert(repoPullRequests).values(
+      Array.from({ length: 35 }, (_, i) => ({
+        repo: "joao/limites",
+        number: i + 1,
+        title: `Aberto ${i + 1} fim`,
+        url: `https://github.com/joao/limites/pull/${i + 1}`,
+        state: "open",
+      })),
+    );
+    await testDb.db.insert(taskLinks).values(
+      Array.from({ length: 7 }, (_, i) => ({
+        taskId: cards[10].id,
+        kind: "pr" as const,
+        repo: "joao/limites",
+        ref: String(100 + i),
+        url: `https://github.com/joao/limites/pull/${100 + i}`,
+        title: `Ligado ${i}`,
+        state: "open",
+      })),
+    );
+
+    const fake = fakeAiClient({ suggestions: [] });
+    await runAi(svc(), runtime(fake), {
+      purpose: "digest",
+      projectIds: [p.id],
+      system: "",
+      prompt: "?",
+      schema: SUGGESTIONS,
+    });
+    const sent = (fake.requests[0].messages[0].content as Array<{ text: string }>)[0].text;
+    expect(CONTEXT_LIMITS).toMatchObject({ planCards: 150, questions: 60, openPulls: 30 });
+    // Plan cards: the 150 open ones; the 5 done ones only counted.
+    expect(sent).toContain("Cartão 155 fim");
+    expect(sent).toContain("Cartão 6 fim");
+    expect(sent).not.toContain("Cartão 5 fim");
+    expect(sent).toContain("e mais 5 cartões do plano já feitos");
+    // Questions: the 40 open ones (newest first), then the newest answered ones, 60 in all.
+    expect(sent.match(/- P\d+ \[/g)).toHaveLength(60);
+    expect(sent.indexOf("Pergunta 80 fim")).toBeLessThan(sent.indexOf("Pergunta 41 fim"));
+    expect(sent).toContain("Pergunta 21 fim");
+    expect(sent).not.toContain("Pergunta 20 fim");
+    // Open PRs and a card's links.
+    expect(sent.match(/- PR aberto #/g)).toHaveLength(30);
+    expect(sent).toContain("e mais 5 PRs abertos");
+    expect(sent.match(/ {2}- PR #10\d Ligado/g)).toHaveLength(5);
+    expect(sent).toContain("e mais 2 PRs ou branches");
+  });
+
+  it("a section per project can be capped (the general digest's share)", async () => {
+    const big = await brainProject("ENORME", true);
+    const small = await brainProject("PEQUENO", true);
+    const long = Array.from(
+      { length: 120 },
+      (_, i) => `### T1.${i + 1} — ${"Título longo ".repeat(10)}${i}`,
+    ).join("\n\n");
+    await importPlan(svc(), big.id, { markdown: `## FASE 1 — Muito\n\n${long}`, source: "upload" });
+    const context = await assembleAiContext(svc(), [big.id, small.id], { projectMaxChars: 5_000 });
+    const sections = context.text.split("\n\n<project");
+    expect(sections).toHaveLength(2);
+    for (const section of sections) expect(section.length).toBeLessThanOrEqual(5_000);
+    const bigFirst = context.projects[0].id === big.id;
+    expect(sections[bigFirst ? 0 : 1]).toContain(CONTEXT_CUT_MARKER);
+    expect(context.text).toContain("Preparar o canteiro PEQUENO");
+    expect(context.text.match(/<\/project>/g)).toHaveLength(2);
   });
 });
