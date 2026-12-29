@@ -1,0 +1,433 @@
+import { createHash } from "node:crypto";
+
+import { and, count, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+
+import type { SuggestionKind } from "@/lib/domain";
+import {
+  listSuggestionsInput,
+  newSuggestionInput,
+  SUGGESTION_ACTIONS,
+  TASK_KINDS,
+  type ListSuggestionsInput,
+  type NewSuggestionInput,
+  type SuggestionAction,
+} from "@/lib/schemas/suggestion";
+import { SYSTEM_ACTOR } from "@/server/auth/actor";
+import { projects, suggestions, tasks } from "@/server/db/schema";
+
+import { requireUserActor } from "./access";
+import { withTransaction, type ServiceContext } from "./context";
+import { conflict, notFound, validationFailed } from "./errors";
+import { findProject } from "./projects";
+import {
+  addChecklistItem,
+  createTask,
+  findTask,
+  formatTaskRef,
+  lockTask,
+  updateTask,
+  type Task,
+} from "./tasks";
+import { parseInput } from "./validation";
+
+/**
+ * Suggestions (T3.1, RF-41, PRD 5.14): the AI and the rules (T3.2) propose, João decides. Nothing
+ * here applies a suggestion on its own: `acceptSuggestion` is João's session only, and it applies
+ * the action through the other services as the `system` actor, citing the suggestion in the
+ * history. Usable without AI: `createSuggestions` takes plain inputs.
+ */
+
+export type Suggestion = typeof suggestions.$inferSelect;
+
+export type SuggestionItem = Suggestion & {
+  project: { id: string; key: string; name: string } | null;
+  /** The card it is about, as it is now. */
+  task: { id: string; ref: string; title: string; version: number; href: string } | null;
+  /** The card changed since the suggestion was made: accepting asks first. */
+  stale: boolean;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---- fingerprint ----
+
+/**
+ * Keys sorted, absent fields dropped; `text` maps every string. A `null` stays: it means "clear"
+ * (`dueDate: null`), not "leave as is".
+ */
+function canonical(value: unknown, text: (s: string) => string = (s) => s): unknown {
+  if (typeof value === "string") return text(value);
+  if (Array.isArray(value)) return value.map((v) => canonical(v, text));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v, text)]),
+    );
+  }
+  return value;
+}
+
+/** Text compared without case, accents' composition or extra spaces. */
+const normalize = (value: unknown) =>
+  canonical(value, (s) => s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim());
+
+/**
+ * Kind + target + normalized action (PRD 5.14), hashed. The target is the card, else the project,
+ * else nothing. The rationale isn't part of it: the same proposal with other words is the same.
+ */
+export function suggestionFingerprint(
+  kind: SuggestionKind,
+  target: { taskId?: string | null; projectId?: string | null },
+  action: Record<string, unknown>,
+): string {
+  const on = target.taskId
+    ? `task:${target.taskId}`
+    : target.projectId
+      ? `project:${target.projectId}`
+      : "none";
+  return createHash("sha256")
+    .update(JSON.stringify([kind, on, normalize(action)]))
+    .digest("hex");
+}
+
+// ---- create ----
+
+export type CreatedSuggestions = { created: Suggestion[]; skipped: number };
+
+/**
+ * Saves new suggestions, all or nothing. Each is validated (kind, action, refs: a card must exist,
+ * and belong to the project when both are given). One whose fingerprint is already pending or was
+ * dismissed is skipped (PRD 5.14); an accepted one may be proposed again.
+ */
+export async function createSuggestions(
+  svc: ServiceContext,
+  inputs: NewSuggestionInput[],
+  options: { aiRunId?: string | null } = {},
+): Promise<CreatedSuggestions> {
+  const parsed = inputs.map((input) => parseInput(newSuggestionInput, input));
+  return withTransaction(svc, async ({ tx, record }) => {
+    const created: Suggestion[] = [];
+    let skipped = 0;
+    for (const s of parsed) {
+      let projectId: string | null = null;
+      if (s.project) {
+        const project = await findProject(tx, s.project);
+        if (!project) throw notFound("project", s.project);
+        projectId = project.id;
+      }
+      let task: Task | undefined;
+      if (s.task) {
+        task = await findTask(tx, s.task);
+        if (!task) throw notFound("task", s.task);
+        if (projectId && task.projectId !== projectId) {
+          throw validationFailed([{ path: ["task"], message: "Card not in this project" }]);
+        }
+        projectId = task.projectId;
+      }
+      const action = SUGGESTION_ACTIONS[s.kind].parse(s.action) as Record<string, unknown>;
+      const fingerprint = suggestionFingerprint(s.kind, { taskId: task?.id, projectId }, action);
+      const [row] = await tx
+        .insert(suggestions)
+        .values({
+          projectId,
+          taskId: task?.id ?? null,
+          taskVersion: task?.version ?? null,
+          kind: s.kind,
+          origin: s.origin,
+          rationale: s.rationale,
+          action,
+          fingerprint,
+          aiRunId: options.aiRunId ?? null,
+        })
+        // The partial unique index `suggestions_fingerprint_open_unique`.
+        .onConflictDoNothing({
+          target: suggestions.fingerprint,
+          where: sql`${suggestions.state} IN ('pending', 'dismissed')`,
+        })
+        .returning();
+      if (row) created.push(row);
+      else skipped++;
+    }
+    // One history entry per project and origin, not one per suggestion.
+    const groups = new Map<string, Suggestion[]>();
+    for (const s of created) {
+      const k = `${s.projectId ?? ""}|${s.origin}`;
+      groups.set(k, [...(groups.get(k) ?? []), s]);
+    }
+    for (const group of groups.values()) {
+      await record({
+        action: "suggestions.created",
+        entityType: "suggestion",
+        projectId: group[0].projectId,
+        diff: { count: group.length, origin: group[0].origin },
+      });
+    }
+    return { created, skipped };
+  });
+}
+
+// ---- read ----
+
+export async function listSuggestions(
+  svc: ServiceContext,
+  input: ListSuggestionsInput = {},
+): Promise<SuggestionItem[]> {
+  const filter = parseInput(listSuggestionsInput, input);
+  const conditions: SQL[] = [];
+  if (filter.project) {
+    const project = await findProject(svc.db, filter.project);
+    if (!project) throw notFound("project", filter.project);
+    conditions.push(eq(suggestions.projectId, project.id));
+  }
+  if (filter.state === "resolved") conditions.push(ne(suggestions.state, "pending"));
+  else if (filter.state !== "all") conditions.push(eq(suggestions.state, filter.state));
+  const rows = await svc.db
+    .select()
+    .from(suggestions)
+    .where(and(...conditions))
+    .orderBy(desc(suggestions.resolvedAt), desc(suggestions.createdAt), desc(suggestions.id))
+    .limit(filter.limit);
+  return withTargets(svc, rows);
+}
+
+/** How many are pending, past `listSuggestions`' limit. */
+export async function countPendingSuggestions(svc: ServiceContext): Promise<number> {
+  const [row] = await svc.db
+    .select({ n: count() })
+    .from(suggestions)
+    .where(eq(suggestions.state, "pending"));
+  return row.n;
+}
+
+export async function getSuggestion(svc: ServiceContext, id: string): Promise<SuggestionItem> {
+  if (!UUID.test(id)) throw notFound("suggestion", id);
+  const [row] = await svc.db.select().from(suggestions).where(eq(suggestions.id, id));
+  if (!row) throw notFound("suggestion", id);
+  const [item] = await withTargets(svc, [row]);
+  return item;
+}
+
+async function withTargets(svc: ServiceContext, rows: Suggestion[]): Promise<SuggestionItem[]> {
+  const projectIds = [...new Set(rows.map((r) => r.projectId).filter((id) => id !== null))];
+  const taskIds = [...new Set(rows.map((r) => r.taskId).filter((id) => id !== null))];
+  const projectRows = projectIds.length
+    ? await svc.db
+        .select({ id: projects.id, key: projects.key, name: projects.name })
+        .from(projects)
+        .where(inArray(projects.id, projectIds))
+    : [];
+  const taskRows = taskIds.length
+    ? await svc.db
+        .select({ task: tasks, key: projects.key })
+        .from(tasks)
+        .leftJoin(projects, eq(projects.id, tasks.projectId))
+        .where(inArray(tasks.id, taskIds))
+    : [];
+  const projectOf = new Map(projectRows.map((p) => [p.id, p]));
+  const taskOf = new Map(
+    taskRows.map(({ task, key }) => [
+      task.id,
+      {
+        id: task.id,
+        ref: formatTaskRef(task, key),
+        title: task.title,
+        version: task.version,
+        href: key ? `/projects/${key}/tasks/${task.number}` : `/inbox/${task.inboxNumber}`,
+      },
+    ]),
+  );
+  return rows.map((r) => {
+    const task = r.taskId ? (taskOf.get(r.taskId) ?? null) : null;
+    return {
+      ...r,
+      project: r.projectId ? (projectOf.get(r.projectId) ?? null) : null,
+      task,
+      stale: r.state === "pending" && task !== null && task.version !== r.taskVersion,
+    };
+  });
+}
+
+// ---- resolve ----
+
+export type AcceptOptions = {
+  /** João's edit of the action ("editar e aceitar"); validated by the kind's schema. */
+  action?: Record<string, unknown>;
+  /**
+   * The card's version João saw when he confirmed, after `suggestion_stale`: the suggestion is
+   * applied only if the card is still at it. A newer change asks again.
+   */
+  taskVersion?: number;
+};
+
+async function lockPending(tx: ServiceContext["db"], id: string) {
+  if (!UUID.test(id)) throw notFound("suggestion", id);
+  const [row] = await tx.select().from(suggestions).where(eq(suggestions.id, id)).for("update");
+  if (!row) throw notFound("suggestion", id);
+  if (row.state !== "pending") {
+    throw conflict("The suggestion was already resolved", {
+      reason: "suggestion_resolved",
+      state: row.state,
+    });
+  }
+  return row;
+}
+
+/**
+ * Accepts a suggestion (RF-41): applies its action (or João's edit of it) through the services as
+ * the `system` actor, with every change citing the suggestion, and marks it `accepted` (`edited`
+ * when the action changed). One transaction: if applying fails, nothing changes. A card that
+ * changed since the suggestion was made (`version`) is refused with `suggestion_stale` unless
+ * João confirmed at the card's current version (`taskVersion`, PRD 5.14).
+ */
+export async function acceptSuggestion(
+  svc: ServiceContext,
+  id: string,
+  options: AcceptOptions = {},
+): Promise<SuggestionItem> {
+  requireUserActor(svc);
+  const accepted = await withTransaction(svc, async ({ tx, svc: inTx, record }) => {
+    const s = await lockPending(tx, id);
+    const schema = SUGGESTION_ACTIONS[s.kind];
+    const action = parseInput(schema, options.action ?? s.action) as Record<string, unknown>;
+    // Any difference counts, case and spacing included: what is applied is what is recorded.
+    const edited =
+      options.action !== undefined &&
+      JSON.stringify(canonical(action)) !== JSON.stringify(canonical(schema.parse(s.action)));
+
+    if (TASK_KINDS.has(s.kind) && !s.taskId) {
+      throw conflict("The card this suggestion is about was deleted", {
+        reason: "suggestion_target_gone",
+      });
+    }
+    let task: Task | undefined;
+    if (s.taskId) {
+      task = await lockTask(tx, s.taskId);
+      if (task.version !== s.taskVersion && options.taskVersion !== task.version) {
+        throw conflict("The card changed since the suggestion was made", {
+          reason: "suggestion_stale",
+          task_version: task.version,
+          suggestion_task_version: s.taskVersion,
+        });
+      }
+    }
+
+    // The change is the system's, citing the suggestion; the decision below is João's.
+    const system: ServiceContext = { db: inTx.db, actor: SYSTEM_ACTOR, suggestionId: s.id };
+    const made = await apply(system, s, action, task);
+
+    const [row] = await tx
+      .update(suggestions)
+      .set({
+        state: edited ? "edited" : "accepted",
+        appliedAction: edited ? action : null,
+        result: made.length ? { tasks: made } : null,
+        resolvedAt: new Date(),
+      })
+      .where(eq(suggestions.id, s.id))
+      .returning();
+    await record({
+      action: "suggestion.accepted",
+      entityType: "suggestion",
+      entityId: s.id,
+      projectId: s.projectId,
+      taskId: s.taskId,
+      suggestionId: s.id,
+      diff: { kind: s.kind, origin: s.origin, edited, tasks: made },
+    });
+    return row;
+  });
+  return (await withTargets(svc, [accepted]))[0];
+}
+
+/** Applies an action; returns the refs of the cards it created. */
+async function apply(
+  system: ServiceContext,
+  s: Suggestion,
+  action: Record<string, unknown>,
+  task: Task | undefined,
+): Promise<string[]> {
+  const refOf = async (created: Task) => {
+    const project = created.projectId ? await findProject(system.db, created.projectId) : null;
+    return formatTaskRef(created, project?.key);
+  };
+  const addCriteria = async (taskId: string, criteria: string[] | undefined) => {
+    for (const text of criteria ?? []) await addChecklistItem(system, taskId, { text });
+  };
+  switch (s.kind) {
+    case "create_task": {
+      const a = action as SuggestionAction<"create_task">;
+      const created = await createTask(system, {
+        project: s.projectId ?? undefined,
+        title: a.title,
+        descriptionMd: a.descriptionMd,
+        priority: a.priority,
+        // An Inbox card has no status to pick.
+        status: s.projectId ? a.status : undefined,
+      });
+      await addCriteria(created.id, a.criteria);
+      return [await refOf(created)];
+    }
+    case "update_task": {
+      await updateTask(system, task!.id, action as SuggestionAction<"update_task">);
+      return [];
+    }
+    case "move_task": {
+      const a = action as SuggestionAction<"move_task">;
+      if (task!.projectId === null) {
+        throw validationFailed([
+          { path: ["status"], message: "Triage the card into a project first" },
+        ]);
+      }
+      await updateTask(system, task!.id, { status: a.status });
+      return [];
+    }
+    case "add_criteria": {
+      await addCriteria(task!.id, (action as SuggestionAction<"add_criteria">).criteria);
+      return [];
+    }
+    case "split_task": {
+      const a = action as SuggestionAction<"split_task">;
+      const parent = await refOf(task!);
+      const refs: string[] = [];
+      for (const part of a.tasks) {
+        const note = `Parte de ${parent}.`;
+        const created = await createTask(system, {
+          project: task!.projectId ?? undefined,
+          title: part.title,
+          descriptionMd: part.descriptionMd ? `${part.descriptionMd}\n\n${note}` : note,
+        });
+        await addCriteria(created.id, part.criteria);
+        refs.push(await refOf(created));
+      }
+      return refs;
+    }
+    case "note":
+      return [];
+  }
+}
+
+/** Dismisses a suggestion: it stays, with its fingerprint, so the same one isn't made again. */
+export async function dismissSuggestion(svc: ServiceContext, id: string): Promise<SuggestionItem> {
+  requireUserActor(svc);
+  const dismissed = await withTransaction(svc, async ({ tx, record }) => {
+    const s = await lockPending(tx, id);
+    const [row] = await tx
+      .update(suggestions)
+      .set({ state: "dismissed", resolvedAt: new Date() })
+      .where(eq(suggestions.id, s.id))
+      .returning();
+    await record({
+      action: "suggestion.dismissed",
+      entityType: "suggestion",
+      entityId: s.id,
+      projectId: s.projectId,
+      taskId: s.taskId,
+      suggestionId: s.id,
+      diff: { kind: s.kind, origin: s.origin },
+    });
+    return row;
+  });
+  return (await withTargets(svc, [dismissed]))[0];
+}

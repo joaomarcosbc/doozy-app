@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TASK_STATUSES } from "@/lib/domain";
 import type { Endpoint } from "@/server/api/endpoint";
 import { ENDPOINTS } from "@/server/api/endpoints";
-import { questionsQuery, searchQuery } from "@/server/api/endpoints/misc";
+import { questionsQuery, searchQuery, suggestionsQuery } from "@/server/api/endpoints/misc";
 import {
   addItemBody,
   commentBody,
@@ -462,6 +462,26 @@ export const TOOLS: Tool[] = [
         return `${q.project.key} ${q.ref} [${q.state}${q.who ? `, ${q.who}` : ""}] ${oneLineText(q.question_md)}${cited}`;
       });
       return { text: listText(data.length, "question", lines), data: { data } };
+    },
+  }),
+  tool({
+    name: "list_suggestions",
+    title: "List suggestions from the AI and the rules",
+    description:
+      "What Doozy's AI (or its rules: origin brain_health) proposes, newest first: create, update or move a card, add criteria, split a card, or a note. By default only the pending ones; state: pending, accepted, edited, dismissed, resolved or all; project narrows to one project. Read-only: only João accepts, edits or dismisses suggestions, in the app.",
+    scope: "read",
+    input: suggestionsQuery,
+    run: async (ctx, input) => {
+      const { data } = await call<{ data: Out<typeof S.suggestionResponse>[] }>(
+        "listSuggestions",
+        ctx,
+        { query: input },
+      );
+      const lines = data.map(
+        (s) =>
+          `${s.project?.key ?? "—"}${s.task ? ` ${s.task.ref}` : ""} [${s.kind}, ${s.origin}, ${s.state}] ${oneLineText(s.rationale)}`,
+      );
+      return { text: listText(data.length, "suggestion", lines), data: { data } };
     },
   }),
   tool({

@@ -2,12 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { AiToggleForm } from "@/components/projects/ai-toggle-form";
 import { ArchiveProjectButton } from "@/components/projects/archive-project-button";
 import { ProjectForm } from "@/components/projects/project-form";
 import { ImportPlanButton } from "@/components/projects/import-plan-button";
 import { ProjectLinkForm } from "@/components/projects/project-link-form";
 import { formatDateTime } from "@/lib/dates";
 import { importCounts } from "@/lib/plan";
+import { aiStatus } from "@/server/ai";
 import { BRAIN_PATH_FIELDS, type BrainPathField } from "@/server/github/brain-files";
 import { listInstalledRepos } from "@/server/services/github";
 import { lastPlanImport, type PlanImport } from "@/server/services/plan-import";
@@ -16,6 +18,7 @@ import type { Project } from "@/server/services/projects";
 
 import {
   importPlanAction,
+  setProjectAiEnabledAction,
   setProjectArchivedAction,
   updateProjectAction,
   updateProjectLinkAction,
@@ -44,6 +47,7 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
   const repos = [...(await listInstalledRepos(svc)).values()].map((r) => r.fullName).sort();
   const lastImport = await lastPlanImport(svc, project.id);
   const archived = project.archivedAt !== null;
+  const ai = aiStatus();
   return (
     <>
       <div>
@@ -101,6 +105,24 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
             action={importPlanAction.bind(null, project.id)}
           />
         ) : null}
+      </section>
+      <section id="ai" className="grid max-w-xl gap-3 border-t pt-6" aria-labelledby="ai-heading">
+        <h2 id="ai-heading" className="font-medium">
+          IA
+        </h2>
+        <AiToggleForm
+          enabled={project.aiEnabled}
+          action={setProjectAiEnabledAction.bind(null, project.id, project.version)}
+        />
+        <p className="text-sm text-muted-foreground">
+          {ai.configured
+            ? "A IA só sugere: nada muda sem você aceitar."
+            : "A IA não está configurada neste servidor (falta ANTHROPIC_API_KEY): por enquanto nada é enviado."}{" "}
+          <Link href="/settings/ai" className="underline">
+            Uso e teto de gasto
+          </Link>
+          .
+        </p>
       </section>
       <section className="grid max-w-xl gap-3 border-t pt-6">
         <h2 className="font-medium">{archived ? "Projeto arquivado" : "Arquivar"}</h2>

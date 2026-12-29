@@ -11,6 +11,14 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   not_in_inbox: "Esse cartão já saiu da Inbox.",
   task_archived: "Esse cartão está arquivado. Desarquive antes de mandá-lo para um projeto.",
   project_archived: "Esse projeto está arquivado. Desarquive antes de mandar cartões para ele.",
+  ai_not_configured: "A IA não está configurada neste servidor (falta ANTHROPIC_API_KEY).",
+  ai_model_unpriced: "O modelo configurado em AI_MODEL não tem preço na tabela. Nada foi enviado.",
+  ai_not_enabled: "Nenhum destes projetos permite análise por IA externa.",
+  ai_budget_reached:
+    "O teto mensal de gasto com IA foi atingido. Nada foi enviado; suba o teto ou espere o próximo mês.",
+  ai_failed: "A chamada à IA falhou. Tente de novo mais tarde.",
+  ai_invalid_output: "A resposta da IA veio num formato inválido e foi descartada.",
+  suggestion_target_gone: "O cartão desta sugestão foi apagado. Descarte a sugestão.",
 };
 
 /**

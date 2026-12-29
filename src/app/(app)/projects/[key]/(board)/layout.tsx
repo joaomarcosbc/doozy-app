@@ -1,6 +1,7 @@
 import {
   GitCommitHorizontal,
   History,
+  Lightbulb,
   MessageCircleQuestionMark,
   Scale,
   Settings,
@@ -77,6 +78,13 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           >
             <GitCommitHorizontal aria-hidden />
             Repo
+          </Link>
+          <Link
+            href={`/projects/${project.key}/suggestions`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Lightbulb aria-hidden />
+            Sugestões
           </Link>
           <Link
             href={`/projects/${project.key}/activity`}

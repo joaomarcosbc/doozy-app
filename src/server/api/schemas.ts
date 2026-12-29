@@ -4,6 +4,9 @@ import {
   ACTOR_TYPES,
   BRAIN_SOURCES,
   QUESTION_STATES,
+  SUGGESTION_KINDS,
+  SUGGESTION_ORIGINS,
+  SUGGESTION_STATES,
   TASK_PRIORITIES,
   TASK_STATUSES,
   TOKEN_SCOPES,
@@ -316,6 +319,9 @@ export const activityResponse = z
       .object({ ref: z.string(), url: z.url().nullable(), title: z.string() })
       .strict()
       .nullable(),
+    suggestion_id: id
+      .nullable()
+      .meta({ description: "The suggestion this change applied (actor system) or resolved" }),
   })
   .strict()
   .meta({ id: "Activity" });
@@ -472,3 +478,33 @@ export const questionResponse = z
   })
   .strict()
   .meta({ id: "Question" });
+
+export const suggestionResponse = z
+  .object({
+    id,
+    kind: z.enum(SUGGESTION_KINDS),
+    origin: z.enum(SUGGESTION_ORIGINS).meta({
+      description: "What made it: brain_health is rules; the others the AI",
+    }),
+    state: z.enum(SUGGESTION_STATES),
+    project: z.object({ id, key: z.string(), name: z.string() }).strict().nullable(),
+    task: z
+      .object({ ref: z.string(), url: z.url(), title: z.string() })
+      .strict()
+      .nullable()
+      .meta({ description: "The card it is about, if any" }),
+    rationale: z.string(),
+    action: z
+      .record(z.string(), z.unknown())
+      .meta({ description: "What accepting does; its shape depends on `kind`" }),
+    applied_action: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .meta({ description: "João's edit, when he changed the action before accepting" }),
+    result: z.record(z.string(), z.unknown()).nullable(),
+    stale: z.boolean().meta({ description: "The card changed since the suggestion was made" }),
+    created_at: stamp,
+    resolved_at: stamp.nullable(),
+  })
+  .strict()
+  .meta({ id: "Suggestion" });

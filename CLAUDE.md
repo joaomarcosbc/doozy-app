@@ -326,6 +326,34 @@ Rules:
   goes through the real server with `GITHUB_APP_WEBHOOK_SECRET` (CI sets a throwaway one; locally it
   skips unless you set it).
 
+## AI
+
+- T3.1, `docs/ai.md`. `src/server/ai/`: `config.ts` (the only reader of `ANTHROPIC_API_KEY`, `AI_MODEL`,
+  `AI_MONTHLY_BUDGET_USD`), `pricing.ts` (USD per million tokens; a model not listed is refused), `client.ts`
+  (`AiClient`, the SDK behind it), `fake.ts` (`fakeAiClient`), `index.ts` (`aiRuntime()`, `aiStatus()`).
+  Without a key the AI is off and the screens say so.
+- **Tests never call the real API**: pass `fakeAiClient(...)` in the `AiRuntime`; it records the requests.
+- `runAi` (`src/server/services/ai.ts`) is the one way to call the model: context → budget → call → zod.
+  Every outcome but "nothing to send" writes an `ai_runs` row (`ok`, `error` with the cost of what came back,
+  `blocked_budget` with cost 0). The cap is checked before the call against the month's spend
+  (`America/Sao_Paulo`, `ai-usage.ts`); a single call may overshoot it. Errors are `conflict` with
+  `details.reason` (`ai_not_configured`, `ai_budget_reached`, …; PT-BR in `form-errors.ts`).
+- Context (`ai-context.ts`): only projects with `ai_enabled` (off by default, user-only toggle in the
+  project's settings) and not archived; only plan cards, questions, decisions and GitHub metadata. Never
+  manual cards, descriptions, comments or checklists. GitHub data (links, PRs, commits, deploys) only from
+  the project's own app/brain repos, minus any repo an AI-off or archived project uses: `citedCards` links
+  a `KEY-N` cited in any repo. Text inside `<project>` is escaped and the output decoded (`ai/escape.ts`). `tests/integration/ai.test.ts` inspects
+  the request.
+- Suggestions (`suggestions.ts`): `createSuggestions` needs no AI. The fingerprint (kind + target +
+  normalized action) is unique among `pending` and `dismissed` rows (partial unique index): running twice
+  adds nothing, a dismissed one never returns, an accepted one may be proposed again.
+  `acceptSuggestion` is user-only, one transaction: the change is applied by the `system` actor with
+  `svc.suggestionId` set, so its activity rows cite the suggestion (`activity.suggestion_id`); the decision is
+  recorded under João. A card whose version changed since the suggestion needs `taskVersion`, the version
+  João confirmed at, and it must still be current. A deleted card sets `task_id` null. Screens: `/me`,
+  `/projects/[key]/suggestions`, usage at `/settings/ai`. `GET /api/v1/suggestions` and MCP
+  `list_suggestions` list them.
+
 ## PWA
 
 - Installable (T2.11): `src/app/manifest.ts`, icons in `public/icons/` (regenerate with

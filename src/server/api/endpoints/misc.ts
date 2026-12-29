@@ -1,9 +1,10 @@
 import { z } from "zod";
 
-import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
+import { SUGGESTION_STATES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/domain";
 import { listQuestions, QUESTION_FILTER_STATES } from "@/server/services/brain-content";
 import { listAllLabels } from "@/server/services/labels";
 import { searchTasks } from "@/server/services/search";
+import { listSuggestions } from "@/server/services/suggestions";
 import { getToday } from "@/server/services/today";
 
 import { endpoint } from "../endpoint";
@@ -39,6 +40,22 @@ export const questionsQuery = z
     state: z.enum(QUESTION_FILTER_STATES).optional().meta({
       description: "Default `unanswered` (open or partial); `all` for every question",
     }),
+  })
+  .strict();
+
+export const suggestionsQuery = z
+  .object({
+    project: z
+      .string()
+      .min(1)
+      .max(80)
+      .optional()
+      .meta({ description: "A project key; without it, every project" }),
+    state: z
+      .enum([...SUGGESTION_STATES, "resolved", "all"])
+      .optional()
+      .meta({ description: "Default `pending`; `resolved` = accepted, edited or dismissed" }),
+    limit: z.coerce.number().int().min(1).max(200).default(100),
   })
   .strict();
 
@@ -100,6 +117,27 @@ export const miscEndpoints = [
           state: query.state,
         })
       ).map(out.question),
+    }),
+  }),
+  endpoint({
+    method: "GET",
+    path: "/suggestions",
+    operationId: "listSuggestions",
+    tag: "Suggestions",
+    summary: "Suggestions from the AI and the rules",
+    description:
+      "What the AI (or Doozy's rules) proposes (PRD 5.14), newest first; by default the pending ones. Read-only: only João accepts, edits or dismisses a suggestion, in the app.",
+    scope: "read",
+    query: suggestionsQuery,
+    response: S.listOf(S.suggestionResponse),
+    run: async ({ svc, query, out }) => ({
+      data: (
+        await listSuggestions(svc, {
+          project: query.project,
+          state: query.state,
+          limit: query.limit,
+        })
+      ).map(out.suggestion),
     }),
   }),
   endpoint({

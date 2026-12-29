@@ -1,4 +1,4 @@
-import { GitBranch, KeyRound, LogOut } from "lucide-react";
+import { GitBranch, KeyRound, LogOut, Sparkles } from "lucide-react";
 import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -22,6 +22,10 @@ export async function UserMenu() {
       <Link href="/settings/tokens" className={buttonVariants({ variant: "ghost", size: "sm" })}>
         <KeyRound aria-hidden />
         <span className="sr-only sm:not-sr-only">Tokens</span>
+      </Link>
+      <Link href="/settings/ai" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+        <Sparkles aria-hidden />
+        <span className="sr-only sm:not-sr-only">IA</span>
       </Link>
       <form action={signOut}>
         <Button type="submit" variant="ghost" size="sm">
