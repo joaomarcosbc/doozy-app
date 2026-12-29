@@ -18,7 +18,7 @@ import {
   SUGGESTION_ORIGIN_LABELS,
   SUGGESTION_STATE_LABELS,
 } from "@/lib/labels";
-import type { SuggestionAction } from "@/lib/schemas/suggestion";
+import { TASK_KINDS, type SuggestionAction } from "@/lib/schemas/suggestion";
 import type { SuggestionFormState } from "@/app/(app)/suggestion-actions";
 import type { SuggestionItem } from "@/server/services/suggestions";
 
@@ -49,6 +49,8 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
   const failed = state.ok === false || dismissed.ok === false;
   const stale = state.stale === true || (s.stale && !state.ok);
   const seenVersion = state.taskVersion ?? s.task?.version;
+  // The card it was about was deleted: only dismissing is left.
+  const gone = TASK_KINDS.has(s.kind) && s.task === null;
   const titleId = useId();
 
   return (
@@ -102,18 +104,21 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
 
       {pending ? (
         <form action={acceptAction} className="grid gap-2">
-          {editing ? <EditFields suggestion={s} values={state.values} /> : null}
+          {gone ? <p className="text-sm text-muted-foreground">O cartão foi apagado.</p> : null}
+          {editing && !gone ? <EditFields suggestion={s} values={state.values} /> : null}
           <input type="hidden" name="mode" value={editing ? "edit" : "accept"} />
           {/* Confirming is for the card as João sees it now: a newer change asks again. */}
           {stale && seenVersion !== undefined ? (
             <input type="hidden" name="task_version" value={seenVersion} />
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={busy}>
-              <Check aria-hidden />
-              {stale ? "Aceitar mesmo assim" : editing ? "Aceitar edição" : "Aceitar"}
-            </Button>
-            {s.kind !== "note" ? (
+            {gone ? null : (
+              <Button type="submit" size="sm" disabled={busy}>
+                <Check aria-hidden />
+                {stale ? "Aceitar mesmo assim" : editing ? "Aceitar edição" : "Aceitar"}
+              </Button>
+            )}
+            {s.kind !== "note" && !gone ? (
               <Button
                 type="button"
                 variant="outline"

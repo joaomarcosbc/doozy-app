@@ -31,7 +31,9 @@ with `ai_enabled` that aren't archived, and only:
 
 GitHub data comes only from the project's own app and brain repos, and never from a repo that a project
 with AI off (or archived) uses as its app or brain repo. This matters because a PR in any repo that cites
-`KEY-N` links to that card. Brain and GitHub text is escaped, so it can't close the context's tags.
+`KEY-N` links to that card. Brain and GitHub text is escaped (`&amp; &lt; &gt; &quot;`,
+`src/server/ai/escape.ts`), so it can't close the context's tags. The model is told so, and `runAi`
+decodes those entities in its output before validating it.
 
 Manual cards, descriptions, comments and checklists never go. A project that is off is never part of a
 request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
@@ -41,6 +43,8 @@ is on, nothing is sent and no run is recorded.
 
 - Content marked as sensitive (ADR-0004) is not filtered: the brains have no marking convention yet.
 - An upload-sourced brain (`brain-sync`) sends whatever the local files held, including uncommitted text.
+- A shared brain: an AI-on project's own imported rows (plan, questions, decisions) are its data and go,
+  even when an AI-off project uses the same brain repo.
 - A repo shared with an AI-off project is left out entirely. A repo that only a project not in Doozy uses
   can't be recognized, so its PRs linked to an AI-on project's card still go.
 

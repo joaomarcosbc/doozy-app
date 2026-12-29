@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import type { Actor } from "@/server/auth/actor";
+import { editedAction } from "@/lib/suggestion-edit";
 import { activity, suggestions } from "@/server/db/schema";
 import { listProjectActivity, listTaskActivity } from "@/server/services/activity";
 import { DomainError } from "@/server/services/errors";
@@ -242,6 +243,24 @@ describe("acceptSuggestion", () => {
     });
     expect((await acceptSuggestion(svc(), s2.id, { action: { text: "ok" } })).state).toBe(
       "accepted",
+    );
+    // Through the card's form: a create_task with no criteria, description or priority. The form
+    // sends those fields blank; unchanged it's a plain accept, with a new title an edit.
+    const form = { mode: "edit", descriptionMd: "", priority: "none", criteria: "" };
+    const bare = { kind: "create_task", origin: "digest", project: p.key, rationale: "r" } as const;
+    const s5 = await one({ ...bare, action: { title: "Capinar" } });
+    expect(
+      await acceptSuggestion(svc(), s5.id, {
+        action: editedAction("create_task", s5.action, { ...form, title: "Capinar" }),
+      }),
+    ).toMatchObject({ state: "accepted", appliedAction: null });
+    const s6 = await one({ ...bare, action: { title: "Roçar" } });
+    const done6 = await acceptSuggestion(svc(), s6.id, {
+      action: editedAction("create_task", s6.action, { ...form, title: "Roçar o pasto" }),
+    });
+    expect(done6).toMatchObject({ state: "edited", appliedAction: { title: "Roçar o pasto" } });
+    expect((await getTask(svc(), (done6.result!.tasks as string[])[0])).title).toBe(
+      "Roçar o pasto",
     );
     // A change of case is an edit too: what was applied is recorded.
     const s4 = await one({

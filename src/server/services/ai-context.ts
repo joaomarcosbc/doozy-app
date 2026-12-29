@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
+import { escapeContextAttribute, escapeContextText } from "@/server/ai/escape";
 import type { DbOrTx } from "@/server/db/client";
 import { decisions, epics, projects, questions, tasks } from "@/server/db/schema";
 
@@ -44,9 +45,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clip = (text: string, limit = FIELD_LIMIT) =>
   text.length <= limit ? text : `${text.slice(0, limit)}…`;
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
-const escapeText = (text: string) =>
-  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const attribute = (text: string) => escapeText(oneLine(text)).replace(/"/g, "&quot;");
+const escapeText = escapeContextText;
+const attribute = (text: string) => escapeContextAttribute(oneLine(text));
 
 /** The projects that may go to the model, of these ids. */
 export async function aiEnabledProjects(db: DbOrTx, projectIds: string[]) {

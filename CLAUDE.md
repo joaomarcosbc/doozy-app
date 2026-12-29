@@ -342,7 +342,7 @@ Rules:
   project's settings) and not archived; only plan cards, questions, decisions and GitHub metadata. Never
   manual cards, descriptions, comments or checklists. GitHub data (links, PRs, commits, deploys) only from
   the project's own app/brain repos, minus any repo an AI-off or archived project uses: `citedCards` links
-  a `KEY-N` cited in any repo. Text inside `<project>` is escaped. `tests/integration/ai.test.ts` inspects
+  a `KEY-N` cited in any repo. Text inside `<project>` is escaped and the output decoded (`ai/escape.ts`). `tests/integration/ai.test.ts` inspects
   the request.
 - Suggestions (`suggestions.ts`): `createSuggestions` needs no AI. The fingerprint (kind + target +
   normalized action) is unique among `pending` and `dismissed` rows (partial unique index): running twice

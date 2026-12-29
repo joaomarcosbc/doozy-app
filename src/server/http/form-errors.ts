@@ -18,7 +18,7 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
     "O teto mensal de gasto com IA foi atingido. Nada foi enviado; suba o teto ou espere o próximo mês.",
   ai_failed: "A chamada à IA falhou. Tente de novo mais tarde.",
   ai_invalid_output: "A resposta da IA veio num formato inválido e foi descartada.",
-  suggestion_target_gone: "O cartão desta sugestão foi excluído. Descarte a sugestão.",
+  suggestion_target_gone: "O cartão desta sugestão foi apagado. Descarte a sugestão.",
 };
 
 /**

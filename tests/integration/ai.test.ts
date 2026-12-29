@@ -364,6 +364,21 @@ describe("failures are recorded and produce nothing", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
+  it("entities the model copies from the escaped context are decoded", async () => {
+    const p = await brainProject("ENTIDADE", true);
+    const fake = fakeAiClient({
+      suggestions: [{ text: "Tom &amp; Jerry &lt;v2&gt; &quot;ok&quot;" }],
+    });
+    const { output } = await runAi(svc(), runtime(fake), {
+      purpose: "review",
+      projectIds: [p.id],
+      system: "Revise.",
+      prompt: "?",
+      schema: SUGGESTIONS,
+    });
+    expect(output.suggestions[0].text).toBe('Tom & Jerry <v2> "ok"');
+  });
+
   it("output that fails the schema is an error run, with its cost, and no suggestions", async () => {
     const p = await brainProject("INVALIDO", true);
     const fake = fakeAiClient({ suggestions: [{ kind: "create_task", title: 42 }] });

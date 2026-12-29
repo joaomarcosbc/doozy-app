@@ -10,7 +10,9 @@ import {
   newSuggestionInput,
   SUGGESTION_ACTIONS,
 } from "@/lib/schemas/suggestion";
+import { editedAction } from "@/lib/suggestion-edit";
 import { aiConfig, DEFAULT_MONTHLY_BUDGET_USD } from "@/server/ai/config";
+import { escapeContextAttribute, escapeContextText, unescapeAiOutput } from "@/server/ai/escape";
 import { costOf, DEFAULT_AI_MODEL, MODEL_PRICES, priceOf } from "@/server/ai/pricing";
 import { BASE_SYSTEM, buildAiRequest } from "@/server/services/ai";
 import type { AiUsage } from "@/server/services/ai-usage";
@@ -156,6 +158,57 @@ describe("suggestion schemas", () => {
         action: { priority: "high" },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("context escaping", () => {
+  it("the model's output is decoded: entities copied from the context become characters", () => {
+    const original = `Tom & Jerry <b> "x" &lt;literal&gt;`;
+    const escaped = escapeContextAttribute(original);
+    expect(escaped).not.toMatch(/[<>"]/);
+    expect(unescapeAiOutput(escaped)).toBe(original);
+    expect(
+      unescapeAiOutput({
+        suggestions: [{ title: "A &amp; B &lt;v2&gt;", criteria: ["&quot;ok&quot;"], n: 1 }],
+      }),
+    ).toEqual({ suggestions: [{ title: "A & B <v2>", criteria: ['"ok"'], n: 1 }] });
+    expect(escapeContextText("</project>")).toBe("&lt;/project&gt;");
+    expect(BASE_SYSTEM).toContain("&lt;");
+  });
+});
+
+describe('editedAction ("Editar e aceitar")', () => {
+  // The card's form for a create_task always has these fields.
+  const form = (over: Record<string, string> = {}) => ({
+    mode: "edit",
+    title: "Podar",
+    descriptionMd: "",
+    priority: "none",
+    criteria: "",
+    ...over,
+  });
+
+  it("unchanged fields give back the original; blank means none, never an empty list", () => {
+    expect(editedAction("create_task", { title: "Podar" }, form())).toEqual({ title: "Podar" });
+    const full = { title: "Podar", descriptionMd: "a\nb", priority: "high", criteria: ["x", "y"] };
+    expect(
+      editedAction(
+        "create_task",
+        full,
+        form({ descriptionMd: "a\r\nb", priority: "high", criteria: "x\r\ny\r\n" }),
+      ),
+    ).toEqual(full);
+    expect(editedAction("create_task", full, form({ priority: "high" }))).toEqual({
+      title: "Podar",
+      priority: "high",
+    });
+    expect(
+      editedAction(
+        "create_task",
+        { title: "Podar" },
+        form({ criteria: " A \n\n B ", priority: "low" }),
+      ),
+    ).toEqual({ title: "Podar", criteria: ["A", "B"], priority: "low" });
   });
 });
 
