@@ -17,5 +17,7 @@ export const config: VercelConfig = {
       timezone: "America/Sao_Paulo",
       path: "/api/brain-health",
     },
+    // The criteria reviewer's queue (T3.6): what the webhook's `after()` didn't finish.
+    "pr-reviews": { schedule: "*/15 * * * *", path: "/api/reviews/run" },
   },
 };

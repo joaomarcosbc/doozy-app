@@ -24,6 +24,7 @@ import {
   type GitHubRequest,
 } from "./brain-pr";
 import { githubAppCredentials, type GitHubAppCredentials } from "./config";
+import type { PullRequestDiff, PullRequestFile } from "@/server/review/diff";
 
 /** One attempt at delivering a webhook (`GET /app/hook/deliveries`). */
 export type HookDelivery = {
@@ -95,7 +96,32 @@ export interface GitHubAppClient {
    * GraphQL (T3.2).
    */
   readBranches(installationId: number, fullName: string): Promise<BranchesRead>;
+  /**
+   * A PR with its changed files and their patches (T3.6, the criteria reviewer): at most
+   * `MAX_PR_FILE_PAGES` pages of 100 files. Null when the PR doesn't exist (or the App can't see it).
+   */
+  readPullRequestDiff(
+    installationId: number,
+    fullName: string,
+    number: number,
+  ): Promise<PullRequestDiff | null>;
+  /**
+   * Comments on a PR (T3.6, the project's "comentar no PR" option), with a token for this repo
+   * only and `pull_requests: write`. `no_permission`: the App wasn't given that permission.
+   */
+  commentOnPullRequest(
+    installationId: number,
+    fullName: string,
+    number: number,
+    body: string,
+  ): Promise<PullRequestCommentResult>;
 }
+
+export type PullRequestCommentResult =
+  { status: "posted"; url: string } | { status: "no_permission" } | { status: "no_access" };
+
+/** Pages of 100 files a review reads (GitHub lists up to 3000). */
+const MAX_PR_FILE_PAGES = 3;
 
 /** What `readBranches` brings. `complete` is false when the repo has more branches than were read. */
 export type BranchesRead = {
@@ -298,6 +324,89 @@ export function createGitHubAppClient({
       };
       const octokit = new Octokit({ auth: token });
       return openBrainPullRequest(octokit.request as GitHubRequest, fullName, input);
+    },
+    async readPullRequestDiff(installationId, fullName, number) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      const request = { signal: AbortSignal.timeout(READ_BUDGET_MS) };
+      let pr;
+      try {
+        ({ data: pr } = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+          owner,
+          repo,
+          pull_number: number,
+          request,
+        }));
+      } catch (error) {
+        if ((error as { status?: number }).status === 404) return null;
+        throw error;
+      }
+      const files: PullRequestFile[] = [];
+      let filesComplete = false;
+      for (let page = 1; page <= MAX_PR_FILE_PAGES; page++) {
+        const { data } = await octokit.request(
+          "GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
+          { owner, repo, pull_number: number, per_page: 100, page, request },
+        );
+        for (const f of data) {
+          files.push({
+            filename: f.filename,
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            patch: f.patch ?? null,
+          });
+        }
+        if (data.length < 100) {
+          filesComplete = true;
+          break;
+        }
+      }
+      return {
+        number: pr.number,
+        state: pr.merged ? "merged" : pr.state === "closed" ? "closed" : "open",
+        draft: pr.draft ?? false,
+        headSha: pr.head.sha,
+        headRepo: pr.head.repo?.full_name ?? null,
+        authorAssociation: pr.author_association ?? null,
+        url: pr.html_url,
+        files,
+        filesComplete,
+      };
+    },
+    async commentOnPullRequest(installationId, fullName, number, body) {
+      // As for the brain skeleton (T3.7): a token for this repo only, with only the permission
+      // the comment needs, whatever else the App was granted. 422: not granted, or not reachable.
+      let token: string;
+      try {
+        ({ token } = (await app.octokit.auth({
+          type: "installation",
+          installationId,
+          repositoryNames: [fullName.split("/")[1]],
+          permissions: { metadata: "read", pull_requests: "write" },
+        })) as { token: string });
+      } catch (error) {
+        const { status, message = "" } = error as { status?: number; message?: string };
+        if (status === 422 && /repositor/i.test(message)) return { status: "no_access" };
+        if (status === 422 || isMissingPermission(error)) return { status: "no_permission" };
+        throw error;
+      }
+      const Octokit = app.octokit.constructor as new (options: { auth: string }) => {
+        request: GitHubRequest;
+      };
+      const [owner, repo] = fullName.split("/");
+      try {
+        // PR comments are issue comments (the conversation tab).
+        const { data } = await new Octokit({ auth: token }).request(
+          "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+          { owner, repo, issue_number: number, body },
+        );
+        return { status: "posted", url: String((data as { html_url?: unknown }).html_url ?? "") };
+      } catch (error) {
+        if (isMissingPermission(error)) return { status: "no_permission" };
+        if ((error as { status?: number }).status === 404) return { status: "no_access" };
+        throw error;
+      }
     },
     async readRepoActivity(installationId, fullName, { branch, since, budgetMs = READ_BUDGET_MS }) {
       const [owner, repo] = fullName.split("/");

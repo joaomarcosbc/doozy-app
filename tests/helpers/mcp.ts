@@ -6,19 +6,24 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import type { Database } from "@/server/db/client";
+import type { ReviewDeps } from "@/server/github/pr-review";
 import { handleMcp } from "@/server/mcp/server";
 import type { AiRuntime } from "@/server/services/ai";
 
 export const MCP_URL = "http://doozy.test/api/mcp";
 
-/** `ai`: the AI the tools get (a fake client in tests); absent, AI is off. */
-export type McpOptions = { ai?: () => AiRuntime };
+/**
+ * `ai`: the AI the tools get (a fake client in tests); absent, AI is off. `reviewer`: the criteria
+ * reviewer's model and GitHub (T3.6); absent, not configured.
+ */
+export type McpOptions = { ai?: () => AiRuntime; reviewer?: () => ReviewDeps };
 
 export function mcpFetch(db: () => Database, options: McpOptions = {}) {
   const deps = {
     db,
     actor: (headers: Headers) => actorFromHeaders(headers, { db, sessionUser: async () => null }),
     ai: options.ai,
+    reviewer: options.reviewer,
   };
   return (url: string | URL, init?: RequestInit) => handleMcp(new Request(url, init), deps);
 }

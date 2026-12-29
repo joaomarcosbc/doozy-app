@@ -12,6 +12,7 @@ import {
   updateTaskInput,
 } from "@/lib/schemas/task";
 import { listTaskActivity } from "@/server/services/activity";
+import { requestPrReview } from "@/server/github/pr-review";
 import { claimTask } from "@/server/services/agent-work";
 import { linkPullRequest, linkPullRequestInput } from "@/server/services/github-links";
 import { getTaskPrompt } from "@/server/services/task-plan";
@@ -52,6 +53,13 @@ export const updateItemBody = snakeInput(updateChecklistItemInput);
 const reorderItemsBody = snakeInput(reorderChecklistInput);
 const dependencyBody = snakeInput(dependencyInput);
 export const linkBody = snakeInput(linkPullRequestInput);
+export const reviewBody = z
+  .object({
+    pr: z.int().min(1).optional().meta({
+      description: "The PR number, when the card has several; default: its most recent",
+    }),
+  })
+  .strict();
 
 export const moveBody = z
   .object({
@@ -321,6 +329,22 @@ export const taskEndpoints = [
       const { link, created } = await linkPullRequest(svc, params.ref, linkBody.toService(body));
       const task = await detail(svc, params.ref);
       return { task: out.taskDetail(task), link: out.taskLink(link), created };
+    },
+  }),
+  endpoint({
+    method: "POST",
+    path: "/tasks/{ref}/review",
+    operationId: "reviewPullRequest",
+    tag: "Agents",
+    summary: "Review the card's PR against its acceptance criteria",
+    description:
+      "The criteria reviewer (AI): reads the card's PR diff from GitHub (the one given in `pr`, or its most recent; cited by its title or branch, or linked by hand) and judges each criterion (the plan's, then the checklist) as met, not_met or unverifiable, with evidence (file and line). The result is a comment on the card, and on the PR when the project's option is on. Synchronous: answers when the review ends (up to a few minutes). One review per head commit: asking again for a reviewed commit answers it again (`reused`) without calling the AI. `conflict` with `details.reason` when it can't run: ai_not_enabled (the project's AI option is off), no_criteria, no_pull_request, not_app_repo (the PR isn't in the project's app repo), ai_not_configured, github_not_configured, no_access.",
+    scope: "write",
+    body: reviewBody,
+    response: S.reviewPullRequestResponse,
+    run: async ({ svc, params, body, out, reviewer }) => {
+      const { review, reused, ref } = await requestPrReview(svc, params.ref, body, reviewer());
+      return { review: out.prReview(review, ref), reused };
     },
   }),
   endpoint({

@@ -19,6 +19,7 @@ import {
   archiveProject,
   createProject,
   setProjectAiEnabled,
+  setProjectReviewCommentOnPr,
   unarchiveProject,
   updateProject,
 } from "@/server/services/projects";
@@ -174,6 +175,30 @@ export async function setProjectAiEnabledAction(
     message: enabled
       ? "Análise por IA ligada para este projeto."
       : "Análise por IA desligada: nada deste projeto vai para a IA.",
+  };
+}
+
+/** The reviewer's "comentar também no PR" (T3.6): only João's session changes it. */
+export async function setProjectReviewCommentOnPrAction(
+  ref: string,
+  version: number,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const svc = await userServiceContext();
+  const bound = parseBound(ref, version);
+  const enabled = formValues(formData).reviewCommentOnPr === "on";
+  try {
+    await setProjectReviewCommentOnPr(svc, bound.ref, enabled, { expectedVersion: bound.version });
+  } catch (error) {
+    return toFormState(error);
+  }
+  revalidatePath("/", "layout");
+  return {
+    ok: true,
+    message: enabled
+      ? "A revisão de critérios também vai comentar nos PRs deste projeto."
+      : "A revisão de critérios comenta só no cartão.",
   };
 }
 

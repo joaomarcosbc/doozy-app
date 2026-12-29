@@ -1,4 +1,5 @@
 import type { FormState } from "@/lib/form-state";
+import { REVIEW_REASON_MESSAGES } from "@/lib/review";
 import { DomainError } from "@/server/services/errors";
 
 const CONFLICT_FIELD_MESSAGES: Record<string, string> = {
@@ -51,6 +52,9 @@ export function toFormState(error: unknown): FormState {
       }
       if (reason && CONFLICT_REASON_MESSAGES[reason])
         return { message: CONFLICT_REASON_MESSAGES[reason] };
+      if (reason && REVIEW_REASON_MESSAGES[reason]) {
+        return { message: REVIEW_REASON_MESSAGES[reason] };
+      }
       const field = error.details.field as string | undefined;
       if (field && CONFLICT_FIELD_MESSAGES[field]) {
         return {

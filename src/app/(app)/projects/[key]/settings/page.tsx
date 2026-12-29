@@ -27,6 +27,7 @@ import {
   createBrainAction,
   importPlanAction,
   setProjectAiEnabledAction,
+  setProjectReviewCommentOnPrAction,
   setProjectArchivedAction,
   updateProjectAction,
   updateProjectLinkAction,
@@ -129,6 +130,16 @@ async function Settings({ params, searchParams }: PageProps<"/projects/[key]/set
         <AiToggleForm
           enabled={project.aiEnabled}
           action={setProjectAiEnabledAction.bind(null, project.id, project.version)}
+        />
+        <AiToggleForm
+          enabled={project.reviewCommentOnPr}
+          action={setProjectReviewCommentOnPrAction.bind(null, project.id, project.version)}
+          text={{
+            name: "reviewCommentOnPr",
+            label: "Revisão de critérios também comenta no PR",
+            hint: "A revisão de critérios (IA) sempre comenta no cartão. Ligado, comenta também no PR do GitHub; exige a permissão Pull requests: Read and write na GitHub App (docs/github-app.md). Sem ela, fica só no cartão, com um aviso.",
+            submit: "Salvar opção do PR",
+          }}
         />
         <p className="text-sm text-muted-foreground">
           {ai.configured

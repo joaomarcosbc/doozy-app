@@ -4,6 +4,7 @@ import { aiRuntime } from "@/server/ai";
 import { getCurrentUser } from "@/server/auth";
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import { getDb } from "@/server/db/client";
+import { reviewDepsFromEnv } from "@/server/review/runtime";
 
 import type { ApiDeps } from "./handle";
 import { routeHandlers } from "./router";
@@ -13,6 +14,7 @@ const deps = (): ApiDeps => ({
   db: getDb,
   actor: (headers) => actorFromHeaders(headers, { db: getDb, sessionUser: getCurrentUser }),
   ai: aiRuntime,
+  reviewer: reviewDepsFromEnv,
 });
 
 /** For route files under src/app/api/v1. */

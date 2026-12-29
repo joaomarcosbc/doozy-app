@@ -4,7 +4,9 @@ import {
   ACTOR_TYPES,
   AI_RUN_STATUSES,
   BRAIN_SOURCES,
+  PR_REVIEW_STATUSES,
   QUESTION_STATES,
+  REVIEW_VERDICTS,
   SUGGESTION_KINDS,
   SUGGESTION_ORIGINS,
   SUGGESTION_STATES,
@@ -290,6 +292,62 @@ export const linkPullRequestResponse = z
   })
   .strict()
   .meta({ id: "PullRequestLink" });
+
+export const prReviewResponse = z
+  .object({
+    id,
+    task: z.string().meta({ description: "The card, KEY-N" }),
+    repo: z.string().meta({ description: "owner/name" }),
+    pr_number: z.int(),
+    head_sha: z.string().meta({ description: "The commit reviewed" }),
+    status: z.enum(PR_REVIEW_STATUSES).meta({
+      description:
+        "pending/running: queued or in progress; done: commented on the card; failed or skipped: see `error`",
+    }),
+    trigger: z.enum(["webhook", "manual"]),
+    error: z.string().nullable().meta({
+      description:
+        "Why it failed or was skipped: ai_not_enabled, ai_budget_reached, ai_invalid_output:<why>, head_moved, no_criteria, read_failed…",
+    }),
+    summary: z.string().nullable(),
+    truncated: z
+      .boolean()
+      .nullable()
+      .meta({ description: "The diff sent to the model was cut (a big PR)" }),
+    criteria: z.array(
+      z
+        .object({
+          criterion: z.int(),
+          text: z.string(),
+          verdict: z.enum(REVIEW_VERDICTS),
+          reason: z.string(),
+          evidence: z.array(
+            z.object({ file: z.string(), line: z.int().nullable(), note: z.string() }).strict(),
+          ),
+        })
+        .strict(),
+    ),
+    comment_id: id.nullable().meta({ description: "The card's comment with the review" }),
+    pr_comment: z.string().nullable().meta({
+      description:
+        "The PR's comment: off (the project's option), fork (a PR from outside the repo: never), posting, posted, no_permission, no_access, failed. Posted once, after the card's comment; never retried",
+    }),
+    pr_comment_url: z.string().nullable(),
+    created_at: stamp,
+    finished_at: stamp.nullable(),
+  })
+  .strict()
+  .meta({ id: "PullRequestReview" });
+
+export const reviewPullRequestResponse = z
+  .object({
+    review: prReviewResponse,
+    reused: z.boolean().meta({
+      description: "true: this head commit was reviewed already; nothing was sent to the AI",
+    }),
+  })
+  .strict()
+  .meta({ id: "PullRequestReviewResult" });
 
 export const commentResponse = z
   .object({

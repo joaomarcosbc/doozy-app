@@ -31,6 +31,7 @@ import {
   DEPENDENCY_SOURCES,
   QUESTION_STATES,
   LINK_KINDS,
+  PR_REVIEW_STATUSES,
   SUGGESTION_KINDS,
   SUGGESTION_ORIGINS,
   SUGGESTION_STATES,
@@ -58,6 +59,7 @@ export const suggestionOrigin = pgEnum("suggestion_origin", SUGGESTION_ORIGINS);
 export const suggestionState = pgEnum("suggestion_state", SUGGESTION_STATES);
 export const aiPurpose = pgEnum("ai_purpose", AI_PURPOSES);
 export const aiRunStatus = pgEnum("ai_run_status", AI_RUN_STATUSES);
+export const prReviewStatus = pgEnum("pr_review_status", PR_REVIEW_STATUSES);
 
 /** `INBOX-N` numbers for tasks without a project (PRD 5.3). */
 export const inboxNumberSeq = pgSequence("inbox_number_seq");
@@ -162,6 +164,11 @@ export const projects = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     automationEnabled: boolean("automation_enabled").notNull().default(true),
     aiEnabled: boolean("ai_enabled").notNull().default(false),
+    /**
+     * The criteria reviewer (T3.6) also comments on the PR, not only on the card. Off by default;
+     * needs the App's Pull requests write permission (docs/github-app.md).
+     */
+    reviewCommentOnPr: boolean("review_comment_on_pr").notNull().default(false),
     appRepo: text("app_repo"),
     brainSource: brainSource("brain_source"),
     brainRepo: text("brain_repo"),
@@ -924,5 +931,76 @@ export const brainHealthRuns = pgTable(
   },
   (t) => [
     check("brain_health_runs_trigger", sql`${t.trigger} in ('import', 'schedule', 'manual')`),
+  ],
+);
+
+/** What the reviewer said about one criterion (T3.6), as stored in `pr_reviews.result`. */
+export type ReviewCriterionResult = {
+  /** 1-based, in the card's order: plan criteria, then checklist items. */
+  criterion: number;
+  text: string;
+  verdict: "met" | "not_met" | "unverifiable";
+  reason: string;
+  evidence: Array<{ file: string; line: number | null; note: string }>;
+};
+
+export type PrReviewResult = {
+  summary: string;
+  criteria: ReviewCriterionResult[];
+  /** The diff sent was cut (too many files or characters). */
+  truncated: boolean;
+  files: number;
+  /** Evidence the model cited outside the diff, dropped. */
+  droppedEvidence?: number;
+};
+
+/**
+ * The criteria reviewer's work (T3.6, PRD RF-48): one row per card, PR and head commit, so a PR is
+ * reviewed once per push that asks for it (a webhook redelivered, a second click). Queued by the
+ * `pull_request` webhook (inside its delivery, which never calls GitHub or the AI) or on demand,
+ * claimed by a worker (`running`, `attempts` + 1) and finished with the card's comment. A `running`
+ * row older than the lease is taken again (the worker died).
+ */
+export const prReviews = pgTable(
+  "pr_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** `owner/name`, as the card's link spells it. */
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    headSha: text("head_sha").notNull(),
+    status: prReviewStatus("status").notNull().default("pending"),
+    /** `webhook` (ready for review) or `manual` ("Revisar critérios", API, MCP). */
+    trigger: text("trigger").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    result: jsonb("result").$type<PrReviewResult>(),
+    /** Why it failed or was skipped: `head_moved`, `ai_budget_reached`, `invalid_output`… */
+    error: text("error"),
+    aiRunId: uuid("ai_run_id").references(() => aiRuns.id, { onDelete: "set null" }),
+    commentId: uuid("comment_id").references(() => comments.id, { onDelete: "set null" }),
+    /**
+     * The PR comment: `off` (option off), `fork` (a stranger's fork PR: never), `posting` (saved
+     * with the review, before the one post), then `posted`, `no_permission`, `no_access` or
+     * `failed`; null before the review is done.
+     */
+    prComment: text("pr_comment"),
+    prCommentUrl: text("pr_comment_url"),
+    requestedByType: actorType("requested_by_type").notNull(),
+    requestedById: text("requested_by_id").notNull(),
+    requestedByName: text("requested_by_name").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique("pr_reviews_task_pr_head_unique").on(t.taskId, t.repo, t.prNumber, t.headSha),
+    index("pr_reviews_status_idx").on(t.status, t.createdAt),
+    index("pr_reviews_task_idx").on(t.taskId, t.createdAt),
   ],
 );

@@ -194,6 +194,44 @@ export async function setProjectAiEnabled(
   });
 }
 
+/**
+ * The criteria reviewer's "comentar também no PR" (T3.6, RF-48): off by default; only João's
+ * session changes it. Needs the App's Pull requests write permission (docs/github-app.md); without
+ * it, reviews still go to the card, with a note.
+ */
+export async function setProjectReviewCommentOnPr(
+  svc: ServiceContext,
+  ref: string,
+  enabled: boolean,
+  options: { expectedVersion?: number } = {},
+): Promise<Project> {
+  requireUserActor(svc);
+  const value = z.boolean().parse(enabled);
+  return withTransaction(svc, async ({ tx, record }) => {
+    const found = await findProject(tx, ref);
+    if (!found) throw notFound("project", ref);
+    const { before, after, changed } = await updateVersioned(
+      tx,
+      projects,
+      found.id,
+      { reviewCommentOnPr: value },
+      { entity: "project", expectedVersion: options.expectedVersion },
+    );
+    if (changed) {
+      await record({
+        action: "project.updated",
+        entityType: "project",
+        entityId: after.id,
+        projectId: after.id,
+        diff: {
+          reviewCommentOnPr: { from: before.reviewCommentOnPr, to: after.reviewCommentOnPr },
+        },
+      });
+    }
+    return after;
+  });
+}
+
 async function setArchived(
   svc: ServiceContext,
   ref: string,

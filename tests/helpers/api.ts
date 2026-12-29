@@ -13,6 +13,7 @@ import { API_PREFIX, matchEndpoint } from "@/server/api/router";
 import { actorFromHeaders } from "@/server/auth/request-actor";
 import type { Database } from "@/server/db/client";
 import type { AiRuntime } from "@/server/services/ai";
+import type { ReviewDeps } from "@/server/github/pr-review";
 
 const doc = openApiDocument();
 const ajv = new Ajv2020({ strict: false, allErrors: true });
@@ -41,12 +42,16 @@ function schemaRefFor(method: string, template: string, status: number): string 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- tests read answers loosely; the shape is checked against the OpenAPI schema above
 export type ApiAnswer = { status: number; body: any; headers: Headers };
 
-export function apiClient(db: () => Database, options: { ai?: () => AiRuntime } = {}) {
+export function apiClient(
+  db: () => Database,
+  options: { ai?: () => AiRuntime; reviewer?: () => ReviewDeps } = {},
+) {
   let session: { id: string; name: string } | null = null;
   const deps: ApiDeps = {
     db,
     actor: (headers) => actorFromHeaders(headers, { db, sessionUser: async () => session }),
     ai: options.ai,
+    reviewer: options.reviewer,
   };
 
   async function call(

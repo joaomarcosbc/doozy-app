@@ -79,6 +79,10 @@ const pr = (
     draft?: boolean;
     updatedAt?: string;
     base?: string;
+    /** A fork PR by someone outside the repo (the repo is public). */
+    stranger?: boolean;
+    /** GitHub's `author_association` (default: from the repo's own branch, OWNER). */
+    association?: string;
   } = {},
 ) => ({
   action: o.action ?? "opened",
@@ -91,8 +95,14 @@ const pr = (
     merged: o.merged ?? false,
     draft: o.draft ?? false,
     updated_at: o.updatedAt,
-    head: { ref: o.branch ?? "main-ish", sha: o.sha ?? "a".repeat(40) },
+    head: {
+      ref: o.branch ?? "main-ish",
+      sha: o.sha ?? "a".repeat(40),
+      repo: { full_name: o.stranger ? "estranho/fork" : repo },
+    },
     base: { ref: o.base ?? "main" },
+    user: { login: o.stranger ? "estranho" : "joao" },
+    author_association: o.association ?? (o.stranger ? "NONE" : "OWNER"),
   },
   repository: { full_name: repo, default_branch: "main" },
 });
@@ -126,6 +136,41 @@ describe("pull_request (T2.8, RF-28)", () => {
         { action: "task.updated", actorType: "github" },
       ]),
     );
+  });
+
+  it("a stranger's fork PR citing a card links it but moves nothing, not even its merge", async () => {
+    const { key, app } = await linkedProject();
+    await updateTask(ctx(), `${key}-3`, { status: "in_progress" });
+    expect(
+      (await deliver("pull_request", pr(app, 8, { title: "T1.3 — De fora", stranger: true })))
+        .handled,
+    ).toBe("pull_request.opened:linked:1,moved:0");
+    expect(await status(`${key}-3`)).toBe("in_progress");
+    const card = await getTask(ctx(), `${key}-3`);
+    const [link] = await testDb.db.select().from(taskLinks).where(eq(taskLinks.taskId, card.id));
+    expect(link).toMatchObject({ ref: "8", state: "open", movesCard: false });
+
+    await deliver(
+      "pull_request",
+      pr(app, 8, {
+        title: "T1.3 — De fora",
+        stranger: true,
+        action: "closed",
+        state: "closed",
+        merged: true,
+      }),
+    );
+    expect(await status(`${key}-3`)).toBe("in_progress");
+  });
+
+  it("a fork PR from a collaborator moves the card, as one from the repo's own branch", async () => {
+    const { key, app } = await linkedProject();
+    await updateTask(ctx(), `${key}-3`, { status: "in_progress" });
+    await deliver(
+      "pull_request",
+      pr(app, 9, { title: "T1.3 — Colaborador", stranger: true, association: "COLLABORATOR" }),
+    );
+    expect(await status(`${key}-3`)).toBe("review");
   });
 
   it("moves the cards its title or branch (t1.1-upload) cite; a mention in the body only links", async () => {

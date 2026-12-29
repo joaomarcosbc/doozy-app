@@ -127,6 +127,28 @@ the action is refused. GitHub is called before the link's transaction, and a ref
 A token refused with 422 means a missing permission, or (by GitHub's message) a repo that left the
 installation.
 
+## Review comments on PRs (optional write permission)
+
+The criteria review (T3.6, `docs/ai.md`) always comments on the card. It also comments on the PR only when
+the project's **Comentar a revisão no PR** is on (**Configurações → IA**, off by default) and the App has
+**Pull requests: Read and write**. The review itself only reads (`GET /pulls/{n}` and `/pulls/{n}/files`,
+covered by **Pull requests: Read-only**).
+
+As with **Criar brain**, the permission is App-wide: GitHub grants it on every repository of the
+installation. Doozy asks for a token scoped to the PR's repo and to `pull_requests: write`
+(`commentOnPullRequest` in `src/server/github/client.ts`) and only posts an issue comment on that PR.
+Without the permission, GitHub refuses the token (422) or the call (403): the review is still saved and a
+line on the card says it couldn't comment on the PR. The comment goes once and is never retried. Fork PRs
+from anyone who isn't the repo's owner, a member or a collaborator are never commented on. They aren't
+reviewed on their own, and their merge moves no card (T2.8).
+
+To turn it on: the App's page → **Permissions & events** → **Pull requests** → **Read and write** → **Save
+changes**, then accept on the installation (**Settings → Applications → Installed GitHub Apps → the App →
+Review request**). Then turn on the option in the project.
+
+Reviews queued by the webhook run after the answer; the `pr-reviews` schedule (`vercel.ts`, every 15
+minutes, `POST /api/reviews/run` with `CRON_SECRET`) runs what's left pending or stuck.
+
 ## How it works
 
 - `POST /api/github/webhook` checks `X-Hub-Signature-256` (HMAC of the raw body with the webhook secret)

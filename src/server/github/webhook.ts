@@ -7,6 +7,7 @@ import { isDeliveryProcessed, receiveGitHubWebhook } from "@/server/services/git
 
 import { readPushedPlans } from "./brain-import";
 import { githubClientFromEnv, type GitHubAppClient } from "./client";
+import { processPendingReviews, type ReviewDeps } from "./pr-review";
 import { unauthorized, validationFailed } from "@/server/services/errors";
 
 export type WebhookDeps = {
@@ -14,6 +15,13 @@ export type WebhookDeps = {
   secret: () => string | null;
   /** The App's API client, for reads a delivery needs before its transaction (a pushed plan). */
   client?: () => Pick<GitHubAppClient, "headCommit" | "readFile"> | null;
+  /**
+   * Runs work after the answer is sent (`after()` from next/server in the route). A `pull_request`
+   * delivery uses it for the criteria reviewer's queue (T3.6); without it, the schedule does it.
+   */
+  afterResponse?: (task: () => Promise<unknown>) => void;
+  /** The reviewer's model and GitHub client, built only when a review is worked on. */
+  reviews?: () => ReviewDeps;
 };
 
 /**
@@ -71,6 +79,24 @@ export async function handleGitHubWebhook(req: Request, deps: WebhookDeps): Prom
       { deliveryId, event, payload: payload as Record<string, unknown> },
       prefetch,
     );
+    const { afterResponse, reviews } = deps;
+    if (event === "pull_request" && !result.duplicate && afterResponse && reviews) {
+      // Never inside the delivery: the review reads GitHub and calls the model. Best effort; the
+      // `pr-reviews` schedule takes whatever is left (or failed here).
+      afterResponse(async () => {
+        try {
+          await processPendingReviews(deps.db(), reviews());
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              where: "github/webhook:reviews",
+              message: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      });
+    }
     return Response.json(result);
   } catch (error) {
     return toErrorResponse(error);

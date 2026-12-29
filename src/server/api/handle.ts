@@ -18,6 +18,8 @@ import {
 } from "@/server/services/errors";
 import { toErrorResponse } from "@/server/http/errors";
 
+import { NO_REVIEW_DEPS, type ReviewDeps } from "@/server/github/pr-review";
+
 import type { Endpoint } from "./endpoint";
 import { toSnake } from "./case";
 import { serializers, type Serializers } from "./serialize";
@@ -28,6 +30,8 @@ export type ApiDeps = {
   actor: (headers: Headers) => Promise<Actor | null>;
   /** The AI (`aiRuntime()` in production, a fake in tests). Absent: AI is off. */
   ai?: () => AiRuntime;
+  /** The criteria reviewer's model and GitHub client (T3.6); absent: not configured. */
+  reviewer?: () => ReviewDeps;
 };
 
 /** Without `deps.ai`: no client, so every AI endpoint answers `ai_not_configured`. */
@@ -281,6 +285,7 @@ export async function handle(
         expectedVersion,
         out,
         ai: aiOf(deps),
+        reviewer: deps.reviewer ?? (() => NO_REVIEW_DEPS),
       });
       return ep.response === null
         ? { status: 204, body: null }

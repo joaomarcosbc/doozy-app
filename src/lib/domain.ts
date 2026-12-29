@@ -87,3 +87,18 @@ export type AiPurpose = (typeof AI_PURPOSES)[number];
 /** `blocked_budget`: refused before any request left, the month's cap was reached (RF-50). */
 export const AI_RUN_STATUSES = ["ok", "error", "blocked_budget"] as const;
 export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];
+
+// T3.6 (PRD RF-48): the criteria reviewer.
+
+/**
+ * A review of a PR's diff against a card's criteria (`pr_reviews`). `pending`: queued (webhook or
+ * a retry); `running`: claimed by a worker; `done`: commented on the card; `failed`: gave up
+ * (`error` says why); `skipped`: nothing to review any more (the head moved, the card lost its
+ * criteria, AI turned off).
+ */
+export const PR_REVIEW_STATUSES = ["pending", "running", "done", "failed", "skipped"] as const;
+export type PrReviewStatus = (typeof PR_REVIEW_STATUSES)[number];
+
+/** A criterion's verdict. */
+export const REVIEW_VERDICTS = ["met", "not_met", "unverifiable"] as const;
+export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];

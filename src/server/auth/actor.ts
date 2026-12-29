@@ -13,6 +13,12 @@ export type Actor =
   | { type: Exclude<ActorType, "agent">; id: string; name: string };
 
 export const SYSTEM_ACTOR: Actor = { type: "system", id: "system", name: "Doozy" };
+/** The criteria reviewer (T3.6): signs its comments on cards and its AI calls. */
+export const REVIEWER_ACTOR: Actor = {
+  type: "system",
+  id: "reviewer",
+  name: "Revisor de critérios",
+};
 export const GITHUB_ACTOR: Actor = { type: "github", id: "github", name: "GitHub" };
 
 export function userActor(user: { id: string; name: string }): Actor {

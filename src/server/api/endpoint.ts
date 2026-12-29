@@ -1,6 +1,7 @@
 import type { z } from "zod";
 
 import type { AiRuntime } from "@/server/services/ai";
+import type { ReviewDeps } from "@/server/github/pr-review";
 import type { ServiceContext } from "@/server/services/context";
 
 import type { Serializers } from "./serialize";
@@ -19,6 +20,8 @@ export type EndpointContext<Q, B> = {
   out: Serializers;
   /** The server's AI (T3.5); read only by the endpoints that call the model. */
   ai: () => AiRuntime;
+  /** What the criteria reviewer calls out to (T3.6): built on use. */
+  reviewer: () => ReviewDeps;
 };
 
 /**

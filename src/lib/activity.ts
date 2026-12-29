@@ -49,6 +49,7 @@ const FIELD_LABELS: Record<string, string> = {
   brainLocalPath: "caminho local do brain",
   automationEnabled: "automação de PR",
   aiEnabled: "análise por IA externa",
+  reviewCommentOnPr: "revisão de critérios no PR",
   planRef: "tarefa do plano",
   planDone: "feita no plano",
   planDoneAt: "data no plano",
@@ -188,6 +189,26 @@ export function describeActivity({ action, diff }: Entry, today?: string): Descr
         changes: [],
       };
     }
+    case "task.review_requested":
+      return {
+        summary: `pediu a revisão de critérios do PR #${num(d.pr)}${d.retry ? " de novo" : ""}`,
+        changes: [],
+      };
+    case "task.reviewed":
+      return {
+        summary: `revisou os critérios no PR #${num(d.pr)}: ${num(d.met)} atendido(s), ${num(d.not_met)} não atendido(s), ${num(d.unverifiable)} não verificável(is)`,
+        changes: [],
+      };
+    case "task.review_failed":
+      return { summary: `não conseguiu revisar os critérios do PR #${num(d.pr)}`, changes: [] };
+    case "task.review_pr_comment":
+      return {
+        summary:
+          d.status === "posted"
+            ? `comentou a revisão no PR #${num(d.pr)}`
+            : `não conseguiu comentar a revisão no PR #${num(d.pr)}`,
+        changes: [],
+      };
     case "task.linked": {
       const what =
         d.kind === "pr"

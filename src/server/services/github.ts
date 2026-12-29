@@ -9,6 +9,7 @@ import { isDomainError, type DomainError } from "./errors";
 import { linkPush, onCheckRun, onPullRequest, onStatus } from "./github-links";
 import { importPlan } from "./plan-import";
 import { onDeploymentStatus, recordRepoPullRequest, recordRepoPush } from "./repo-activity";
+import { queueWebhookReviews } from "./pr-reviews";
 import { parseInput } from "./validation";
 
 /**
@@ -99,7 +100,10 @@ const HANDLERS: Partial<Record<string, Handler>> = {
   push: onPush,
   pull_request: async (ctx, payload) => {
     await recordRepoPullRequest(ctx, payload); // the repo panel's copy (T2.9)
-    return onPullRequest(ctx, payload);
+    const handled = await onPullRequest(ctx, payload);
+    // Ready for review: the criteria reviewer's queue (T3.6), worked on after the answer.
+    const reviews = await queueWebhookReviews(ctx, payload);
+    return reviews > 0 ? `${handled},reviews:${reviews}` : handled;
   },
   check_run: onCheckRun,
   status: onStatus,
