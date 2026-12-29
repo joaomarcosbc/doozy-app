@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { DigestCard } from "@/components/digests/digest-card";
 import {
@@ -15,6 +15,11 @@ import {
 
 // T3.3: the week a digest covers, and the one model of its content that the screen and the
 // e-mail both render. Synthetic data.
+
+// Unmount after each test: `next/link` schedules work that would otherwise run after jsdom is gone.
+afterEach(() => {
+  cleanup();
+});
 
 describe("the digest's week (São Paulo)", () => {
   it("is the last complete Monday-to-Sunday before now", () => {
