@@ -340,12 +340,17 @@ Rules:
   `details.reason` (`ai_not_configured`, `ai_budget_reached`, …; PT-BR in `form-errors.ts`).
 - Context (`ai-context.ts`): only projects with `ai_enabled` (off by default, user-only toggle in the
   project's settings) and not archived; only plan cards, questions, decisions and GitHub metadata. Never
-  manual cards, descriptions, comments or checklists. `tests/integration/ai.test.ts` inspects the request.
+  manual cards, descriptions, comments or checklists. GitHub data (links, PRs, commits, deploys) only from
+  the project's own app/brain repos, minus any repo an AI-off or archived project uses: `citedCards` links
+  a `KEY-N` cited in any repo. Text inside `<project>` is escaped. `tests/integration/ai.test.ts` inspects
+  the request.
 - Suggestions (`suggestions.ts`): `createSuggestions` needs no AI. The fingerprint (kind + target +
-  normalized action) is unique across all states, so a suggestion is never made twice, dismissed or not.
+  normalized action) is unique among `pending` and `dismissed` rows (partial unique index): running twice
+  adds nothing, a dismissed one never returns, an accepted one may be proposed again.
   `acceptSuggestion` is user-only, one transaction: the change is applied by the `system` actor with
   `svc.suggestionId` set, so its activity rows cite the suggestion (`activity.suggestion_id`); the decision is
-  recorded under João. A card whose version changed since the suggestion needs `confirm`. Screens: `/me`,
+  recorded under João. A card whose version changed since the suggestion needs `taskVersion`, the version
+  João confirmed at, and it must still be current. A deleted card sets `task_id` null. Screens: `/me`,
   `/projects/[key]/suggestions`, usage at `/settings/ai`. `GET /api/v1/suggestions` and MCP
   `list_suggestions` list them.
 

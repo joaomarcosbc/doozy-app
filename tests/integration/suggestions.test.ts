@@ -14,7 +14,7 @@ import {
   listSuggestions,
   suggestionFingerprint,
 } from "@/server/services/suggestions";
-import { createTask, getTask, updateTask } from "@/server/services/tasks";
+import { createTask, deleteTask, getTask, updateTask } from "@/server/services/tasks";
 
 import { apiClient } from "../helpers/api";
 import { setupTestDb } from "../helpers/db";
@@ -45,6 +45,8 @@ async function domainError(promise: Promise<unknown>) {
   expect(error).toBeInstanceOf(DomainError);
   return error as DomainError;
 }
+
+const versionOf = async (taskId: string) => (await getTask(svc(), taskId)).version;
 
 async function one(input: Parameters<typeof createSuggestions>[1][number]) {
   const { created } = await createSuggestions(svc(), [input]);
@@ -98,7 +100,7 @@ describe("createSuggestions", () => {
     expect(await listSuggestions(svc(), { project: p.id, state: "all" })).toHaveLength(0);
   });
 
-  it("the same suggestion is made once: pending, accepted or dismissed (fingerprint)", async () => {
+  it("a pending or dismissed suggestion isn't made again; an accepted one may be", async () => {
     const p = await project();
     const input = {
       kind: "create_task" as const,
@@ -123,9 +125,14 @@ describe("createSuggestions", () => {
     expect((await createSuggestions(svc(), [input])).skipped).toBe(1);
     // Another target is another suggestion.
     const other = await project();
-    expect(
-      (await createSuggestions(svc(), [{ ...input, project: other.key }])).created,
-    ).toHaveLength(1);
+    const elsewhere = await createSuggestions(svc(), [{ ...input, project: other.key }]);
+    expect(elsewhere.created).toHaveLength(1);
+    // Accepted, it may come back later (PRD 5.14: only dismissed ones never do)…
+    await acceptSuggestion(svc(), elsewhere.created[0].id);
+    const back = await createSuggestions(svc(), [{ ...input, project: other.key }]);
+    expect(back.created).toHaveLength(1);
+    // …once: while that one is pending, running again adds nothing.
+    expect((await createSuggestions(svc(), [{ ...input, project: other.key }])).skipped).toBe(1);
   });
 
   it("fingerprints ignore key order and whitespace, not the kind or the target", () => {
@@ -136,6 +143,10 @@ describe("createSuggestions", () => {
       suggestionFingerprint("create_task", { projectId: "p" }, { title: "a", priority: "high" }),
     ).toBe(
       suggestionFingerprint("create_task", { projectId: "p" }, { priority: "high", title: "a" }),
+    );
+    // Clearing a field (null) isn't leaving it alone (absent).
+    expect(suggestionFingerprint("update_task", { taskId: "t" }, { dueDate: null })).not.toBe(
+      suggestionFingerprint("update_task", { taskId: "t" }, {}),
     );
   });
 
@@ -232,6 +243,18 @@ describe("acceptSuggestion", () => {
     expect((await acceptSuggestion(svc(), s2.id, { action: { text: "ok" } })).state).toBe(
       "accepted",
     );
+    // A change of case is an edit too: what was applied is recorded.
+    const s4 = await one({
+      kind: "create_task",
+      origin: "digest",
+      project: p.key,
+      rationale: "r",
+      action: { title: "podar" },
+    });
+    expect(await acceptSuggestion(svc(), s4.id, { action: { title: "Podar" } })).toMatchObject({
+      state: "edited",
+      appliedAction: { title: "Podar" },
+    });
     // An invalid edit is refused, and nothing changes.
     const s3 = await one({
       kind: "create_task",
@@ -263,8 +286,14 @@ describe("acceptSuggestion", () => {
     const error = await domainError(acceptSuggestion(svc(), s.id));
     expect(error.details).toMatchObject({ reason: "suggestion_stale" });
     expect((await getTask(svc(), card.id)).priority).toBe("none");
+    const seen = error.details.task_version as number;
 
-    await acceptSuggestion(svc(), s.id, { confirm: true });
+    // The card changes again after João saw it: confirming that older version asks again.
+    await updateTask(svc(), card.id, { descriptionMd: "mudou de novo" });
+    const again = await domainError(acceptSuggestion(svc(), s.id, { taskVersion: seen }));
+    expect(again.details).toMatchObject({ reason: "suggestion_stale", task_version: seen + 1 });
+
+    await acceptSuggestion(svc(), s.id, { taskVersion: seen + 1 });
     expect((await getTask(svc(), card.id)).priority).toBe("urgent");
     const updated = (await listTaskActivity(svc(), card.id)).items.find(
       (i) => i.action === "task.updated" && i.suggestion,
@@ -275,6 +304,32 @@ describe("acceptSuggestion", () => {
       actor: { type: "system" },
       suggestion: { id: s.id },
     });
+  });
+
+  it("deleting the card keeps the suggestion, which can then only be dismissed", async () => {
+    const p = await project();
+    const card = await createTask(svc(), { project: p.id, title: "Cercar" });
+    const used = await one({
+      kind: "add_criteria",
+      origin: "review",
+      task: card.id,
+      rationale: "r",
+      action: { criteria: ["Cerca pronta"] },
+    });
+    await acceptSuggestion(svc(), used.id);
+    const left = await one({
+      kind: "move_task",
+      origin: "review",
+      task: card.id,
+      rationale: "r",
+      action: { status: "done" },
+    });
+    await deleteTask(svc(), card.id);
+
+    expect(await getSuggestion(svc(), used.id)).toMatchObject({ state: "accepted", taskId: null });
+    const error = await domainError(acceptSuggestion(svc(), left.id));
+    expect(error.details).toMatchObject({ reason: "suggestion_target_gone" });
+    expect((await dismissSuggestion(svc(), left.id)).state).toBe("dismissed");
   });
 
   it("move_task, add_criteria, split_task and note", async () => {
@@ -297,7 +352,7 @@ describe("acceptSuggestion", () => {
       rationale: "r",
       action: { criteria: ["Frutas pesadas"] },
     });
-    await acceptSuggestion(svc(), crit.id, { confirm: true });
+    await acceptSuggestion(svc(), crit.id, { taskVersion: await versionOf(card.id) });
     expect((await getTask(svc(), card.id)).checklist.map((i) => i.text)).toEqual([
       "Frutas pesadas",
     ]);
@@ -309,7 +364,9 @@ describe("acceptSuggestion", () => {
       rationale: "Grande demais",
       action: { tasks: [{ title: "Colher" }, { title: "Lavar", criteria: ["Água limpa"] }] },
     });
-    const done = await acceptSuggestion(svc(), split.id, { confirm: true });
+    const done = await acceptSuggestion(svc(), split.id, {
+      taskVersion: await versionOf(card.id),
+    });
     expect(done.result).toEqual({ tasks: [`${p.key}-2`, `${p.key}-3`] });
     const part = await getTask(svc(), `${p.key}-3`);
     expect(part.descriptionMd).toBe(`Parte de ${p.key}-1.`);

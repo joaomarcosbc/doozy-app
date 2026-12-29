@@ -82,5 +82,23 @@ test.describe("suggestions on a 375 px phone", () => {
     await expect(panel.getByRole("heading", { name: "Configurar backups" })).toBeVisible();
     const history = panel.getByRole("list", { name: "Histórico do cartão" });
     await expect(history).toContainText("via sugestão");
+
+    // A suggestion about that card from an older version of it: accepting asks first.
+    await withAppDb((db) =>
+      db.query(
+        `insert into suggestions (project_id, task_id, task_version, kind, origin, rationale, action, fingerprint)
+           select p.id, t.id, t.version - 1, 'update_task', 'review', 'Urgente.', $2::jsonb, $3
+             from tasks t join projects p on p.id = t.project_id where p.key = $1 and t.number = 1`,
+        [key, JSON.stringify({ priority: "urgent" }), `e2e-${randomUUID()}`],
+      ),
+    );
+    await page.goto(`/projects/${key}/suggestions`);
+    const update = pending.getByRole("listitem", { name: "Editar cartão" });
+    await update.getByRole("button", { name: "Aceitar mesmo assim" }).click();
+    await expect(page.getByText("Nenhuma sugestão pendente.")).toBeVisible();
+    await page.goto(`/projects/${key}/tasks/1`);
+    await expect(
+      page.getByRole("complementary").getByRole("list", { name: "Histórico do cartão" }),
+    ).toContainText("Urgente");
   });
 });

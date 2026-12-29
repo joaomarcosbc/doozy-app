@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
 import type { DbOrTx } from "@/server/db/client";
 import { decisions, epics, projects, questions, tasks } from "@/server/db/schema";
@@ -14,7 +14,8 @@ import { getRepoActivity } from "./repo-activity";
  *   asked), the questions and the decisions, as imported from the brain;
  * - Doozy's metadata of those plan cards (status, blocked, done in the plan);
  * - GitHub metadata: titles and states of linked PRs and branches, and the app repo's open PRs,
- *   recent commit titles and deployment states.
+ *   recent commit titles and deployment states; only from the project's own app and brain repos,
+ *   and never from a repo that a project with AI off (or archived) uses.
  * Never manual cards, descriptions, comments, checklists or anything outside the brain and GitHub.
  * Every AI call builds its request from `text`, so a project left out here is never sent.
  */
@@ -43,6 +44,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clip = (text: string, limit = FIELD_LIMIT) =>
   text.length <= limit ? text : `${text.slice(0, limit)}…`;
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const escapeText = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const attribute = (text: string) => escapeText(oneLine(text)).replace(/"/g, "&quot;");
 
 /** The projects that may go to the model, of these ids. */
 export async function aiEnabledProjects(db: DbOrTx, projectIds: string[]) {
@@ -57,6 +61,20 @@ export async function aiEnabledProjects(db: DbOrTx, projectIds: string[]) {
     .orderBy(asc(projects.key));
 }
 
+/**
+ * Repos (lowercase) that are the app or brain repo of a project the AI may not see: AI off or
+ * archived. Nothing from them goes, even when an allowed project shares or cites them.
+ */
+async function closedRepos(db: DbOrTx): Promise<Set<string>> {
+  const rows = await db
+    .select({ appRepo: projects.appRepo, brainRepo: projects.brainRepo })
+    .from(projects)
+    .where(or(eq(projects.aiEnabled, false), isNotNull(projects.archivedAt)));
+  return new Set(
+    rows.flatMap((r) => [r.appRepo, r.brainRepo]).flatMap((r) => (r ? [r.toLowerCase()] : [])),
+  );
+}
+
 export async function assembleAiContext(
   svc: ServiceContext,
   projectIds: string[],
@@ -64,8 +82,11 @@ export async function assembleAiContext(
 ): Promise<AiContext> {
   const allowed = await aiEnabledProjects(svc.db, projectIds);
   const included = new Set(allowed.map((p) => p.id));
+  const closed = allowed.length > 0 ? await closedRepos(svc.db) : new Set<string>();
   const sections: string[] = [];
-  for (const project of allowed) sections.push(await projectSection(svc, project, options));
+  for (const project of allowed) {
+    sections.push(await projectSection(svc, project, closed, options));
+  }
   return {
     projects: allowed.map(({ id, key, name }) => ({ id, key, name })),
     excludedIds: [...new Set(projectIds)].filter((id) => !included.has(id)),
@@ -76,9 +97,17 @@ export async function assembleAiContext(
 async function projectSection(
   svc: ServiceContext,
   project: Awaited<ReturnType<typeof aiEnabledProjects>>[number],
+  closed: Set<string>,
   options: AiContextOptions,
 ): Promise<string> {
   const db = svc.db;
+  // GitHub data only from this project's own repos, and not from one an AI-off project uses: a PR
+  // in any repo that cites `KEY-N` links to the card (`citedCards`), so links alone aren't safe.
+  const own = new Set(
+    [project.appRepo, project.brainRepo]
+      .flatMap((r) => (r ? [r.toLowerCase()] : []))
+      .filter((r) => !closed.has(r)),
+  );
   const cards = await db
     .select({
       id: tasks.id,
@@ -120,9 +149,12 @@ async function projectSection(
     .where(eq(decisions.projectId, project.id))
     .orderBy(asc(decisions.position))
     .limit(DECISION_LIMIT);
-  const repo = project.appRepo ? await getRepoActivity(svc, project.id) : null;
+  const repo =
+    project.appRepo && own.has(project.appRepo.toLowerCase())
+      ? await getRepoActivity(svc, project.id)
+      : null;
 
-  const out: string[] = [`<project key="${project.key}" name="${oneLine(project.name)}">`];
+  const out: string[] = [`<project key="${project.key}" name="${attribute(project.name)}">`];
 
   out.push("## Plano (cartões do plano no Doozy)");
   if (cards.length === 0) out.push("Nenhum cartão do plano.");
@@ -148,7 +180,7 @@ async function projectSection(
       out.push(`  - Pendência: ${oneLine(clip(pendency, 300))}`);
     }
     for (const link of links.get(c.id) ?? []) {
-      if (link.kind === "commit") continue;
+      if (link.kind === "commit" || !own.has(link.repo.toLowerCase())) continue;
       out.push(
         link.kind === "pr"
           ? `  - PR #${link.ref} ${oneLine(link.title ?? "")} [${link.state ?? "?"}${link.ci ? `, CI ${link.ci}` : ""}]`
@@ -189,6 +221,7 @@ async function projectSection(
       out.push(`- Deploy ${d.environment}: ${d.state}`);
     }
   }
-  out.push("</project>");
-  return out.join("\n");
+  // Brain and GitHub text is data: it can't close or open a tag of ours (`</project>`, `</context>`).
+  const [open, ...body] = out;
+  return [open, ...body.map(escapeText), "</project>"].join("\n");
 }

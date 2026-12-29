@@ -17,8 +17,11 @@ import {
 
 // Server Actions only parse the form, call a service and translate the result (CLAUDE.md).
 
-/** What the suggestion card shows after an accept: `stale` asks "aceitar mesmo assim?". */
-export type SuggestionFormState = FormState & { stale?: boolean };
+/**
+ * What the suggestion card shows after an accept: `stale` asks "aceitar mesmo assim?", for the
+ * card at `taskVersion` (sent back on confirming; a newer change asks again).
+ */
+export type SuggestionFormState = FormState & { stale?: boolean; taskVersion?: number };
 
 const lines = (text: string | undefined) =>
   (text ?? "")
@@ -88,7 +91,8 @@ export async function acceptSuggestionAction(
   try {
     const suggestion = await getSuggestion(svc, ref);
     const action = values.mode === "edit" ? editedAction(suggestion, values) : undefined;
-    const done = await acceptSuggestion(svc, ref, { action, confirm: values.confirm === "1" });
+    const seen = /^\d+$/.test(values.task_version ?? "") ? Number(values.task_version) : undefined;
+    const done = await acceptSuggestion(svc, ref, { action, taskVersion: seen });
     revalidatePath("/", "layout");
     const made = (done.result?.tasks as string[] | undefined) ?? [];
     return {
@@ -97,7 +101,14 @@ export async function acceptSuggestionAction(
     };
   } catch (error) {
     if (error instanceof DomainError && error.details.reason === "suggestion_stale") {
-      return { ok: false, stale: true, message: STALE_MESSAGE, values };
+      const current = error.details.task_version;
+      return {
+        ok: false,
+        stale: true,
+        taskVersion: typeof current === "number" ? current : undefined,
+        message: STALE_MESSAGE,
+        values,
+      };
     }
     if (error instanceof DomainError && error.details.reason === "suggestion_resolved") {
       revalidatePath("/", "layout");

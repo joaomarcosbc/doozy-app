@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import type { SuggestionKind } from "@/lib/domain";
 import {
   listSuggestionsInput,
   newSuggestionInput,
   SUGGESTION_ACTIONS,
+  TASK_KINDS,
   type ListSuggestionsInput,
   type NewSuggestionInput,
   type SuggestionAction,
@@ -50,22 +51,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ---- fingerprint ----
 
-/** Text compared without case, accents' composition or extra spaces. */
-function normalize(value: unknown): unknown {
-  if (typeof value === "string") {
-    return value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
-  }
-  if (Array.isArray(value)) return value.map(normalize);
+/**
+ * Keys sorted, absent fields dropped; `text` maps every string. A `null` stays: it means "clear"
+ * (`dueDate: null`), not "leave as is".
+ */
+function canonical(value: unknown, text: (s: string) => string = (s) => s): unknown {
+  if (typeof value === "string") return text(value);
+  if (Array.isArray(value)) return value.map((v) => canonical(v, text));
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>)
-        .filter(([, v]) => v !== undefined && v !== null)
+        .filter(([, v]) => v !== undefined)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, normalize(v)]),
+        .map(([k, v]) => [k, canonical(v, text)]),
     );
   }
   return value;
 }
+
+/** Text compared without case, accents' composition or extra spaces. */
+const normalize = (value: unknown) =>
+  canonical(value, (s) => s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim());
 
 /**
  * Kind + target + normalized action (PRD 5.14), hashed. The target is the card, else the project,
@@ -92,8 +98,8 @@ export type CreatedSuggestions = { created: Suggestion[]; skipped: number };
 
 /**
  * Saves new suggestions, all or nothing. Each is validated (kind, action, refs: a card must exist,
- * and belong to the project when both are given). One whose fingerprint already exists, in any
- * state (pending, accepted or dismissed), is skipped: a suggestion is made once.
+ * and belong to the project when both are given). One whose fingerprint is already pending or was
+ * dismissed is skipped (PRD 5.14); an accepted one may be proposed again.
  */
 export async function createSuggestions(
   svc: ServiceContext,
@@ -135,7 +141,11 @@ export async function createSuggestions(
           fingerprint,
           aiRunId: options.aiRunId ?? null,
         })
-        .onConflictDoNothing({ target: suggestions.fingerprint })
+        // The partial unique index `suggestions_fingerprint_open_unique`.
+        .onConflictDoNothing({
+          target: suggestions.fingerprint,
+          where: sql`${suggestions.state} IN ('pending', 'dismissed')`,
+        })
         .returning();
       if (row) created.push(row);
       else skipped++;
@@ -180,6 +190,15 @@ export async function listSuggestions(
     .orderBy(desc(suggestions.resolvedAt), desc(suggestions.createdAt), desc(suggestions.id))
     .limit(filter.limit);
   return withTargets(svc, rows);
+}
+
+/** How many are pending, past `listSuggestions`' limit. */
+export async function countPendingSuggestions(svc: ServiceContext): Promise<number> {
+  const [row] = await svc.db
+    .select({ n: count() })
+    .from(suggestions)
+    .where(eq(suggestions.state, "pending"));
+  return row.n;
 }
 
 export async function getSuggestion(svc: ServiceContext, id: string): Promise<SuggestionItem> {
@@ -235,8 +254,11 @@ async function withTargets(svc: ServiceContext, rows: Suggestion[]): Promise<Sug
 export type AcceptOptions = {
   /** João's edit of the action ("editar e aceitar"); validated by the kind's schema. */
   action?: Record<string, unknown>;
-  /** The card changed since the suggestion (`suggestion_stale`): apply anyway. */
-  confirm?: boolean;
+  /**
+   * The card's version João saw when he confirmed, after `suggestion_stale`: the suggestion is
+   * applied only if the card is still at it. A newer change asks again.
+   */
+  taskVersion?: number;
 };
 
 async function lockPending(tx: ServiceContext["db"], id: string) {
@@ -257,7 +279,7 @@ async function lockPending(tx: ServiceContext["db"], id: string) {
  * the `system` actor, with every change citing the suggestion, and marks it `accepted` (`edited`
  * when the action changed). One transaction: if applying fails, nothing changes. A card that
  * changed since the suggestion was made (`version`) is refused with `suggestion_stale` unless
- * `confirm` (PRD 5.14).
+ * João confirmed at the card's current version (`taskVersion`, PRD 5.14).
  */
 export async function acceptSuggestion(
   svc: ServiceContext,
@@ -269,15 +291,20 @@ export async function acceptSuggestion(
     const s = await lockPending(tx, id);
     const schema = SUGGESTION_ACTIONS[s.kind];
     const action = parseInput(schema, options.action ?? s.action) as Record<string, unknown>;
+    // Any difference counts, case and spacing included: what is applied is what is recorded.
     const edited =
       options.action !== undefined &&
-      JSON.stringify(normalize(action)) !==
-        JSON.stringify(normalize(schema.parse(s.action) as Record<string, unknown>));
+      JSON.stringify(canonical(action)) !== JSON.stringify(canonical(schema.parse(s.action)));
 
+    if (TASK_KINDS.has(s.kind) && !s.taskId) {
+      throw conflict("The card this suggestion is about was deleted", {
+        reason: "suggestion_target_gone",
+      });
+    }
     let task: Task | undefined;
     if (s.taskId) {
       task = await lockTask(tx, s.taskId);
-      if (task.version !== s.taskVersion && !options.confirm) {
+      if (task.version !== s.taskVersion && options.taskVersion !== task.version) {
         throw conflict("The card changed since the suggestion was made", {
           reason: "suggestion_stale",
           task_version: task.version,

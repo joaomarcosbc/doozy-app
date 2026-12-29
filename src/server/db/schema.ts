@@ -809,8 +809,9 @@ export const aiRuns = pgTable(
 /**
  * A proposal João accepts, edits and accepts, or dismisses (RF-41, PRD 5.14); never applied on its
  * own. `action` follows the kind's schema (`src/lib/schemas/suggestion.ts`). `fingerprint` (kind +
- * target + normalized action) is unique: a suggestion is made once, so a dismissed one never comes
- * back and running the same source twice adds nothing.
+ * target + normalized action) is unique among pending and dismissed ones: a dismissed suggestion
+ * never comes back and running the same source twice adds nothing, while an accepted one may be
+ * proposed again later (a card reopened).
  */
 export const suggestions = pgTable(
   "suggestions",
@@ -818,8 +819,11 @@ export const suggestions = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** Null: a note about no project in particular, or a new card for the Inbox. */
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
-    /** The card it is about (update, move, criteria, split); null for new cards and notes. */
-    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "cascade" }),
+    /**
+     * The card it is about (update, move, criteria, split); null for new cards and notes. A deleted
+     * card leaves the row (set null), so the history that cites it keeps its link.
+     */
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
     /** The card's version when the suggestion was made: a newer one makes accepting ask first. */
     taskVersion: integer("task_version"),
     kind: suggestionKind("kind").notNull(),
@@ -838,7 +842,9 @@ export const suggestions = pgTable(
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
   (t) => [
-    unique("suggestions_fingerprint_unique").on(t.fingerprint),
+    uniqueIndex("suggestions_fingerprint_open_unique")
+      .on(t.fingerprint)
+      .where(sql`${t.state} IN ('pending', 'dismissed')`),
     index("suggestions_state_created_idx").on(t.state, t.createdAt),
     index("suggestions_project_state_idx").on(t.projectId, t.state),
     index("suggestions_task_idx").on(t.taskId),

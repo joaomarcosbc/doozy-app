@@ -9,7 +9,7 @@ import { ME } from "@/lib/domain";
 import { userServiceContext } from "@/server/auth/service-context";
 import { listQuestions, type QuestionItem as Question } from "@/server/services/brain-content";
 import { listOpenPullRequests } from "@/server/services/github-links";
-import { listSuggestions } from "@/server/services/suggestions";
+import { countPendingSuggestions, listSuggestions } from "@/server/services/suggestions";
 import { SuggestionList } from "@/components/suggestions/suggestion-list";
 
 export const metadata: Metadata = { title: "Precisa de mim" };
@@ -39,16 +39,24 @@ export default function MePage() {
   );
 }
 
-/** Every pending suggestion (T3.1, RF-41), newest first: accept, edit and accept, or dismiss. */
+/**
+ * The pending suggestions (T3.1, RF-41), newest first (the first 100; the count is all of them):
+ * accept, edit and accept, or dismiss.
+ */
 async function Suggestions() {
   const svc = await userServiceContext();
   const pending = await listSuggestions(svc, { state: "pending" });
+  const total = await countPendingSuggestions(svc);
   return (
     <section aria-labelledby="me-suggestions" className="grid gap-2">
       <h2 id="me-suggestions" className="text-lg font-medium">
-        Sugestões{" "}
-        <span className="text-sm text-muted-foreground tabular-nums">({pending.length})</span>
+        Sugestões <span className="text-sm text-muted-foreground tabular-nums">({total})</span>
       </h2>
+      {total > pending.length ? (
+        <p className="text-sm text-muted-foreground">
+          Mostrando as {pending.length} mais recentes de {total}.
+        </p>
+      ) : null}
       <SuggestionList
         items={pending}
         label="Sugestões pendentes"

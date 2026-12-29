@@ -29,9 +29,20 @@ with `ai_enabled` that aren't archived, and only:
 - the brain's questions and decisions (newest 40);
 - GitHub metadata: open PRs, recent default-branch commits, latest deployments.
 
+GitHub data comes only from the project's own app and brain repos, and never from a repo that a project
+with AI off (or archived) uses as its app or brain repo. This matters because a PR in any repo that cites
+`KEY-N` links to that card. Brain and GitHub text is escaped, so it can't close the context's tags.
+
 Manual cards, descriptions, comments and checklists never go. A project that is off is never part of a
 request: `tests/integration/ai.test.ts` inspects the request body to prove it. If no project in the request
 is on, nothing is sent and no run is recorded.
+
+### Known limits
+
+- Content marked as sensitive (ADR-0004) is not filtered: the brains have no marking convention yet.
+- An upload-sourced brain (`brain-sync`) sends whatever the local files held, including uncommitted text.
+- A repo shared with an AI-off project is left out entirely. A repo that only a project not in Doozy uses
+  can't be recognized, so its PRs linked to an AI-on project's card still go.
 
 ## Cost and budget
 
@@ -58,22 +69,28 @@ origin (the feature that made it), a rationale and an action validated by `src/l
 They show on `/me`, on `/projects/KEY/suggestions`, through `GET /api/v1/suggestions` and through MCP
 `list_suggestions`.
 
-- **Fingerprint**: kind + target + normalized action. It is unique across every state. A suggestion that was
-  pending, accepted or dismissed is never created again.
+- **Fingerprint**: kind + target + normalized action (`null`, meaning "clear", counts). It is unique among
+  pending and dismissed suggestions, through a partial unique index. Running the same source twice adds
+  nothing, and a dismissed suggestion never comes back. An accepted one may be proposed again later, for
+  example when a card is reopened.
 - **Accept**: only João's session can accept. One transaction applies the action through the services as the
   `system` actor. Those activity rows carry `suggestion_id`, and the history shows "via sugestão". The
   decision itself is recorded under João.
-- **Edit and accept**: the edited action is validated again and stored as `applied_action`.
+- **Edit and accept**: the edited action is validated again and stored as `applied_action`. Any change
+  counts as an edit, including one of case or spacing.
 - **Stale**: if the card changed since the suggestion was made (`task_version`), accepting asks for
-  confirmation.
+  confirmation. Confirming sends the card version João saw, and the suggestion is applied only if the card
+  is still at that version; a newer change asks again.
 - **Dismiss**: keeps the row and its fingerprint.
+- **Deleted card**: the suggestion stays (`task_id` becomes null), so the history keeps its link. A pending
+  one about that card can only be dismissed.
 
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
   price per run.
-- Content marked as sensitive (ADR-0004) is not filtered yet: there is no marking convention in the brains.
-  Only `ai_enabled` decides what goes.
+- Sensitive-content marking (ADR-0004) is not implemented (see Known limits above).
+- The fingerprint blocks pending and dismissed duplicates only; accepted suggestions may return.
 
 ## Manual test with the real key (pendency P5)
 

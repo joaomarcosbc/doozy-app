@@ -48,6 +48,7 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
   const message = dismissed.message ?? state.message;
   const failed = state.ok === false || dismissed.ok === false;
   const stale = state.stale === true || (s.stale && !state.ok);
+  const seenVersion = state.taskVersion ?? s.task?.version;
   const titleId = useId();
 
   return (
@@ -103,7 +104,10 @@ export function SuggestionCard({ suggestion: s, showProject = false, accept, dis
         <form action={acceptAction} className="grid gap-2">
           {editing ? <EditFields suggestion={s} values={state.values} /> : null}
           <input type="hidden" name="mode" value={editing ? "edit" : "accept"} />
-          {stale ? <input type="hidden" name="confirm" value="1" /> : null}
+          {/* Confirming is for the card as João sees it now: a newer change asks again. */}
+          {stale && seenVersion !== undefined ? (
+            <input type="hidden" name="task_version" value={seenVersion} />
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" disabled={busy}>
               <Check aria-hidden />
