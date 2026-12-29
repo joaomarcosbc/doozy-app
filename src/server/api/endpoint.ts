@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { AiRuntime } from "@/server/services/ai";
 import type { ReviewDeps } from "@/server/github/pr-review";
 import type { ServiceContext } from "@/server/services/context";
+import type { GapReader } from "@/server/services/gap-analysis";
 
 import type { Serializers } from "./serialize";
 
@@ -22,6 +23,8 @@ export type EndpointContext<Q, B> = {
   ai: () => AiRuntime;
   /** What the criteria reviewer calls out to (T3.6): built on use. */
   reviewer: () => ReviewDeps;
+  /** The GitHub App's reads (T3.4); null when the App isn't configured. */
+  github: () => GapReader | null;
 };
 
 /**

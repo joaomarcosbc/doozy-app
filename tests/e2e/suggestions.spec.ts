@@ -128,6 +128,7 @@ test("AI actions are off, with the reason, when the project's AI is off", async 
       `/api/v1/projects/${key}/suggestions/next-task`,
       `/api/v1/tasks/${key}-1/suggestions/split`,
       `/api/v1/tasks/${key}-1/suggestions/criteria`,
+      `/api/v1/projects/${key}/suggestions/gaps`,
     ]) {
       const res = await api.post(path);
       expect(res.status()).toBe(409);
@@ -143,7 +144,9 @@ test("AI actions are off, with the reason, when the project's AI is off", async 
   await page.goto(`/projects/${key}`);
   const next = page.getByRole("button", { name: "Próxima tarefa (IA)" });
   await expect(next).toBeDisabled();
-  await expect(page.getByText(why)).toBeVisible();
+  // T3.4: "O que está faltando" sits next to it, off for the same reason.
+  await expect(page.getByRole("button", { name: "O que está faltando" })).toBeDisabled();
+  await expect(page.getByText(why)).toHaveCount(2);
 
   await page.goto(`/projects/${key}/tasks/1`);
   const panel = page.getByRole("complementary");

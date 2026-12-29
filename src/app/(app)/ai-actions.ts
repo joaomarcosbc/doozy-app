@@ -13,6 +13,8 @@ import {
   suggestSplit,
   type AiActionResult,
 } from "@/server/services/ai-actions";
+import { suggestGaps } from "@/server/services/gap-analysis";
+import { githubClientFromEnv } from "@/server/github/client";
 
 // Server Actions only parse, call a service and translate (CLAUDE.md). João's session only
 // (`userServiceContext` redirects anyone else); agents use the API or MCP.
@@ -86,6 +88,36 @@ export async function suggestNextTaskAction(
   const svc = await userServiceContext();
   const id = z.uuid().parse(projectId);
   return run(key, () => suggestNextTask(svc, aiRuntime(), id));
+}
+
+/** "O que está faltando" on the board (RF-45): reads GitHub, then asks the model. */
+export async function suggestGapsAction(projectId: string, key: string): Promise<AiActionState> {
+  const svc = await userServiceContext();
+  const id = z.uuid().parse(projectId);
+  const k = projectKey.parse(key);
+  try {
+    const r = await suggestGaps(svc, aiRuntime(), id, { github: githubClientFromEnv() });
+    revalidatePath("/", "layout");
+    const href = `/projects/${k}/suggestions`;
+    const items = r.suggestions.map((s) => ({ id: s.id, kind: s.kind, rationale: s.rationale }));
+    const extra = [
+      r.skipped
+        ? `${r.skipped} ${r.skipped === 1 ? "repetia" : "repetiam"} lacuna já descartada ou aceita.`
+        : null,
+      r.obsoleted
+        ? `${r.obsoleted} ${r.obsoleted === 1 ? "sugestão antiga foi fechada" : "sugestões antigas foram fechadas"} como resolvida.`
+        : null,
+    ].filter(Boolean);
+    const head =
+      r.created > 0
+        ? `${r.created} ${r.created === 1 ? "lacuna virou sugestão" : "lacunas viraram sugestões"}. Nada muda até você aceitar.`
+        : items.length
+          ? "Nenhuma lacuna nova: as que a IA achou já estão pendentes."
+          : "Nenhuma lacuna nova.";
+    return { ok: true, href, items, message: [head, ...extra].join(" ") };
+  } catch (error) {
+    return { ...toFormState(error), ok: false };
+  }
 }
 
 /** "Quebrar em subtarefas" on the card (RF-47). */

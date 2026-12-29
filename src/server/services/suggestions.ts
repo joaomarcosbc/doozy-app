@@ -72,8 +72,9 @@ function canonical(value: unknown, text: (s: string) => string = (s) => s): unkn
 }
 
 /** Text compared without case, accents' composition or extra spaces. */
-const normalize = (value: unknown) =>
-  canonical(value, (s) => s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim());
+export const normalizeSuggestionText = (s: string) =>
+  s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+const normalize = (value: unknown) => canonical(value, normalizeSuggestionText);
 
 /**
  * Kind + target + normalized action (PRD 5.14), hashed. The target is the card, else the project,

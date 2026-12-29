@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
 import { escapeContextAttribute, escapeContextText } from "@/server/ai/escape";
+import { cutAtLine } from "@/server/ai/text";
 import type { DbOrTx } from "@/server/db/client";
 import { decisions, epics, projects, questions, tasks } from "@/server/db/schema";
 
@@ -38,7 +39,15 @@ export type AiContextOptions = {
    * feature about one card (the criteria reviewer, T3.6) sends its own data in the prompt.
    */
   onlyCards?: string[];
+  /**
+   * Cut the text at a line break under this many characters, with a marker (T3.4 bounds its
+   * request). Under the limit the text is the same as without it, so the cache still matches.
+   */
+  maxChars?: number;
 };
+
+/** What a cut context ends with. */
+export const CONTEXT_CUT_MARKER = "[… contexto cortado no limite de tamanho]";
 
 /** Long brain text is cut here, per field. */
 const FIELD_LIMIT = 1_500;
@@ -95,7 +104,9 @@ export async function assembleAiContext(
   return {
     projects: allowed.map(({ id, key, name }) => ({ id, key, name })),
     excludedIds: [...new Set(projectIds)].filter((id) => !included.has(id)),
-    text: sections.join("\n\n"),
+    text: options.maxChars
+      ? cutAtLine(sections.join("\n\n"), options.maxChars, CONTEXT_CUT_MARKER)
+      : sections.join("\n\n"),
   };
 }
 

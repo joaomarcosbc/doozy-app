@@ -660,3 +660,12 @@ export const digestResponse = z
   })
   .strict()
   .meta({ id: "Digest" });
+export const gapAnalysisResponse = aiActionResponse
+  .extend({
+    obsoleted: z.int().meta({
+      description:
+        "Earlier pending gap suggestions the model said are resolved: closed as obsolete (dismissed by the system, free to come back)",
+    }),
+  })
+  .strict()
+  .meta({ id: "GapAnalysisResult" });

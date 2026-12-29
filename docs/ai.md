@@ -2,7 +2,8 @@
 
 Doozy can ask Claude (Anthropic API) for **suggestions**. João accepts, edits or dismisses each one. Nothing
 is ever applied on its own (PRD, ADR-0004 in the brain). The base (T3.1) is the client, context, cost,
-budget and the suggestions screens. T3.5 adds the card and project actions (next task, split, criteria).
+budget and the suggestions screens. T3.5 adds the card and project actions (next task, split, criteria);
+T3.4, "O que está faltando".
 
 ## Setup
 
@@ -296,6 +297,81 @@ To wire it (needs João: the Vercel CLI isn't installed or linked here):
    `RESEND_API_KEY` for Resend), `DIGEST_EMAIL_FROM` and `DIGEST_EMAIL_TO`, and return it from
    `digestMailer()` when all three are set. Links use `BETTER_AUTH_URL` (`appBaseUrl()`).
 
+## O que está faltando (T3.4)
+
+On demand, per project (PRD RF-45): the model compares what the brain asks with what the app repo shows and
+proposes up to 10 concrete gaps, each a `create_task` suggestion (origin and purpose `gap_analysis`). The
+rationale starts with the category (Testes, CI, Deploy, Segurança, LGPD, Decisão sem ADR, Outro) and gives the
+evidence; the card is in the plan's format: the prompt becomes the description, the criteria the checklist.
+
+- **Where**: the board's "O que está faltando" button (next to "Próxima tarefa (IA)", João's session),
+  `POST /api/v1/projects/{key}/suggestions/gaps` and MCP `suggest_gaps` (write token). The result links to
+  the project's suggestions page.
+- **Refused** (nothing read, nothing sent): AI off, archived project, neither brain nor app repo
+  (`gap_no_sources`). Without a key, with an unpriced model or at the cap, GitHub isn't read either, and the
+  run is refused as for every action (`blocked_budget` at the cap).
+- **What goes**, besides the project's context (above):
+  - from the **app repo** at its default branch's tip: the file tree, paths only (at most 400 lines; deeper
+    folders are collapsed into `pasta/ (N arquivos)`; `node_modules`, `dist`, `.next`… left out), and
+    `README` (`.md` first, else `README`, `.markdown`, `.mdx`, `.txt` or `.rst`), `CLAUDE.md`, `AGENTS.md`,
+    `package.json` and up to 5 `.github/workflows/*.yml`, each cut at 8,000 characters (a file over 200 KB
+    isn't downloaded). When GitHub cut the recursive tree, its top level is read again as a tree, without
+    recursion (complete, with modes and sizes), and the root key files go through the same checks. Nothing
+    is ever read by name: the contents API follows symlinks and knows no size limit;
+  - **symlinks** (Git mode `120000`) are never read, in either repo: reading `CLAUDE.md -> .env.production`
+    would send `.env.production`;
+  - from a **GitHub brain**: the PRD (a `PRD*.md` in the plan's folder, else in each folder above it up to
+    the root, the nearest first; a PRD anywhere else isn't sent, and a line in "Limites desta análise"
+    says no PRD was found; cut at 40,000 characters) and the newest
+    20 ADRs in `arquitetura/adr/` (5,000 characters each, 40,000 in all);
+  - from an **upload brain**: no PRD or ADR text (the CLI doesn't send them). Only the ADR headers
+    `brain-sync` sent (title, status, date), and the model is told the PRD isn't available;
+  - from the database: the latest brain health run (each rule's light and up to 5 findings), the CI of the
+    default branch's last 5 commits, and the earlier gap suggestions: the newest 40 pending ones (title and
+    the start of the rationale) and the titles João dismissed (newest 40). Accepted ones don't go. The
+    repeat check reads the newest 300 decided gaps (dismissed or accepted): a title older than that bound
+    can be proposed again.
+  - GitHub is read only from the project's own app and brain repos. A repo that an AI-off or archived
+    project also uses is not read at all, and health findings about it (branches, merged PRs, decisions
+    behind commits, brain files, ADRs) are dropped. A failed read becomes a line in "Limites desta análise", not a failure.
+- **Size**: the context is cut at 80,000 characters, `<sources>` at 120,000, the earlier list at 12,000.
+  Inside `<sources>` the small evidence sections have reserved budgets and always go: limits 4,000, CI
+  2,000, health 12,000, tree 30,000, ADR headers 6,000. The PRD, ADRs and key files share what's left
+  (`fitGroups`): from the shortest group up, each gets `min(size, what's left / groups left)`, so a short
+  group (say "Nenhum PRD") always goes whole and the long ones split the rest.
+  The whole request stays under `MAX_GAP_INPUT_CHARS` = 225,000 characters (about 60K tokens, under
+  US$ 0.25 of input at Opus 5.5's price); the test builds an oversized project and checks it.
+- **Request layout**: the shared system prompt and `<context>` (breakpoint 1, the same prefix as the T3.5
+  actions), then `<sources>` (breakpoint 2: a second run on the same project within 5 minutes reads it from
+  the cache), then the earlier suggestions and the task.
+- **Repeats**: a gap is identified by its card's title, normalized as fingerprints are (case, spacing,
+  Unicode form). A title João dismissed, or accepted, is never saved again (`skipped`); a pending one is
+  returned as it is. The fingerprint (kind + project + action) also blocks an identical dismissed one. No
+  fuzzy matching: a gap reworded beyond that can come back, and the model is told the dismissed titles so it
+  avoids them.
+- **Earlier pending gaps**: they stay pending across runs (they don't depend on a card version). The model
+  may list in `resolved_earlier` the ones the sources show resolved (ids `G1`, `G2`… from the question; the
+  schema is the same every run, at most 40 ids shaped `G<n>`, and an id naming no earlier gap is ignored);
+  those are closed as obsolete, as in T3.5, and may come back later. The answer lists the new gaps and the
+  kept ones still pending when the call commits (one dismissed meanwhile isn't returned).
+- **Invalid output** (unknown category, more than 10 gaps, a card without criteria, bad JSON): an `error`
+  run, no suggestion.
+
+### Manual run on DOOZY (acceptance criterion)
+
+Needs the real key (pendency P5); tests use a fake model and a GitHub stub. Once the key is set on Vercel:
+
+1. On the published app, turn on **Permitir análise por IA externa** for `DOOZY` (its app repo is
+   `joaomarcosbc/doozy-app` and its brain is on GitHub). Run **Rodar agora** on `/projects/DOOZY/health`
+   first, so the health result is fresh.
+2. On the `DOOZY` board, click **O que está faltando**. Check `/settings/ai`: one `ok` run with purpose
+   `gap_analysis`, its cost, and `cache_*` tokens.
+3. On `/projects/DOOZY/suggestions`, read each gap: accept the useful ones, dismiss the rest.
+4. **Record how many João accepted** out of how many were proposed, with the date and the cost, in the
+   T3.4 entry of the plan (`Plano-Implementacao.md`) and a line in `decisoes.md`.
+5. Click again: no dismissed or accepted gap comes back (`skipped` in the API answer, or nothing new on the
+   page).
+
 ## Differences from the plan
 
 - Server-side fallbacks are not enabled. A refusal is recorded as an `error` run. This keeps one model and one
@@ -310,6 +386,10 @@ To wire it (needs João: the Vercel CLI isn't installed or linked here):
   the PR; evidence outside the diff is dropped rather than failing the review; checklist items count as criteria; the review creates no suggestions; only PRs
   that move the card are reviewed; a head that moved before the review is skipped, not reviewed at the new
   head.
+- T3.4: an upload brain sends no PRD or ADR texts (the CLI wasn't extended); only ADR headers. A gap is
+  identified by its card title, and accepted gaps aren't proposed again either (the card already exists).
+  The app repo's file tree and key files are file content, beyond "metadados do GitHub" in ADR-0004; they
+  come only from the project's own repo, with AI on.
 
 - Weekly digest (T3.3): the e-mail isn't sent yet (no provider; see "E-mail" above). Manual cards go only
   as counts. "Answered this week" isn't known (the brain doesn't date answers). The digest stores JSON

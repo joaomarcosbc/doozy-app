@@ -236,7 +236,8 @@ Rules:
   isn't `answered` (or wasn't imported). `get_task_prompt` is `agentPromptFor` (`task-plan.ts`), the card
   page's prompt. `link_pull_request` writes a `task_links` row (`moves_card` true, `state` null until a
   webhook) without calling GitHub; the PR number is normalized (`007` → `7`).
-- AI tools (T3.5): `suggest_next_task`, `suggest_split`, `suggest_criteria` (write scope; see AI below). They
+- AI tools (T3.5, T3.4): `suggest_next_task`, `suggest_split`, `suggest_criteria`, `suggest_gaps` (write
+  scope; see AI below). They
   only create suggestions; accepting stays João's, in the app.
 - Tests: `tests/helpers/mcp.ts` connects the SDK client to the handler without a server; `tests/e2e/mcp.spec.ts`
   goes through the real server.
@@ -383,12 +384,23 @@ Rules:
   Accepting one closes the other pending ones of its kind on the card.
 - Rules and PT-BR reasons for the disabled buttons: `src/lib/ai-actions.ts`; `aiActionsBlock` /
   `cardAiActionsBlock` read the DB only. Entry points: Server Actions `src/app/(app)/ai-actions.ts` (João),
-  `POST /projects/{key}/suggestions/next-task`, `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP
+  `POST /projects/{key}/suggestions/{next-task,gaps}`, `POST /tasks/{ref}/suggestions/{split,criteria}` and MCP
   `suggest_*` (write scope). Endpoints get the AI as `ctx.ai()` (`ApiDeps.ai`; absent = off);
   `apiClient(db, { ai })` and `mcpClient(db, token, { ai })` take a fake.
-- Caching: `cache_control` on the `<context>` block (`runAi`'s `cache: false` drops it, for the weekly
-  digest). The three actions share `AI_ACTIONS_SYSTEM` and one effort; anything that varies goes in the
-  prompt, after the context.
+- Caching: `cache_control` on the `<context>` block (`runAi`'s `cache: false` drops every breakpoint, for
+  the weekly digest). The AI actions share `AI_ACTIONS_SYSTEM` and `AI_ACTIONS_EFFORT`; anything that
+  varies goes in the prompt, after the context. A feature's own stable material goes in `runAi`'s `sources`
+  (a second breakpoint, `<sources>`), between the two.
+- "O que está faltando" (T3.4, RF-45, `src/server/services/gap-analysis.ts`, purpose and origin
+  `gap_analysis`): GitHub is read first, outside any transaction, by `collectGapSources` through a
+  `GapReader` (`headCommit`, `readTree`, `readFile`): the app repo's tree and key files, a GitHub brain's
+  PRD and ADRs; never a repo an AI-off or archived project uses (its health findings are dropped too). An
+  upload brain sends only ADR headers. Symlinks (mode `120000`) are never read. Rendering and bounds are
+  pure in `src/server/ai/gap-sources.ts`: the evidence sections (limits, CI, health, tree) have reserved
+  budgets, the documents share the rest; `MAX_GAP_INPUT_CHARS` caps the request. Up to 10 gaps, each a `create_task`. A gap is known by its card
+  title (fingerprint normalization): dismissed or accepted is never saved again, pending is returned;
+  pending ones the model lists in `resolved_earlier` are obsoleted. Endpoints get GitHub as `ctx.github()`
+  (`ApiDeps.github`, `githubClientFromEnv` in production); `apiClient`/`mcpClient` take `{ github }`.
 - Brain health (T3.2, no AI, every live project with a brain or app repo): rules are pure
   `(snapshot, now)` functions in `src/server/brain/health/rules.ts` (one per PRD 5.15 / RF-43 row, plus the
   plan divergence); a rule without data answers `no_data`, never ok. `buildHealthSnapshot`

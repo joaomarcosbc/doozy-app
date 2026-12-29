@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { createMcpHandler } from "mcp-handler";
 
 import type { ApiDeps } from "@/server/api/handle";
-import { aiOf, rateLimit } from "@/server/api/handle";
 import { NO_REVIEW_DEPS } from "@/server/github/pr-review";
+import { aiOf, githubOf, rateLimit } from "@/server/api/handle";
 import { toSnake } from "@/server/api/case";
 import { serializers } from "@/server/api/serialize";
 import type { ServiceContext } from "@/server/services/context";
@@ -123,6 +123,7 @@ export async function handleMcp(req: Request, deps: ApiDeps): Promise<Response> 
       out: serializers(new URL(req.url).origin),
       ai: aiOf(deps),
       reviewer: deps.reviewer ?? (() => NO_REVIEW_DEPS),
+      github: githubOf(deps),
     };
     const handler = createMcpHandler(
       (server) => {

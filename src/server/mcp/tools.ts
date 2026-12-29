@@ -20,6 +20,7 @@ import type { ReviewDeps } from "@/server/github/pr-review";
 import type * as S from "@/server/api/schemas";
 import type { AiRuntime } from "@/server/services/ai";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
+import type { GapReader } from "@/server/services/gap-analysis";
 import { validationFailed } from "@/server/services/errors";
 
 type Out<T extends z.ZodType> = z.output<T>;
@@ -31,6 +32,7 @@ export type ToolContext = {
   out: Serializers;
   ai: () => AiRuntime;
   reviewer: () => ReviewDeps;
+  github: () => GapReader | null;
 };
 
 /** What a tool answers: a short text for the model plus the API's JSON. */
@@ -99,6 +101,7 @@ async function call<T = unknown>(
     expectedVersion: input.expectedVersion,
     ai: ctx.ai,
     reviewer: ctx.reviewer,
+    github: ctx.github,
   })) as T;
 }
 
@@ -703,6 +706,35 @@ function aiTools(): Tool[] {
       run: async (ctx, input) => {
         const r = await call<Result>("suggestCriteria", ctx, { params: { ref: input.ref } });
         return { text: text(r), data: r };
+      },
+    }),
+    tool({
+      name: "suggest_gaps",
+      title: "Ask the AI what a project is missing",
+      description:
+        "\"O que está faltando\": the AI compares the project's brain (PRD, plan, ADRs, questions, brain health) with its app repo (file tree, key files, CI) and proposes up to 10 concrete gaps (missing tests, CI, deploy, security, LGPD, decisions without an ADR), each as a create_task suggestion with the reason and a card in the plan's format. Gaps João dismissed or accepted before are never proposed again; earlier pending ones the AI finds resolved are closed. Reads GitHub and calls the model: a heavier call than the others, run it on request, not routinely." +
+        NOTE.replace(/ A still-valid pending suggestion.*$/, ""),
+      scope: "write",
+      input: z.object({ project: projectKey }).strict(),
+      run: async (ctx, input) => {
+        type Gaps = Out<typeof S.gapAnalysisResponse>;
+        const r = await call<Gaps>("suggestGaps", ctx, { params: { key: input.project } });
+        const lines = r.suggestions.map(
+          (s) => `- ${oneLineText(s.rationale, 400)} (suggestion ${s.id})`,
+        );
+        const head =
+          r.created > 0
+            ? `${r.created} gap(s) suggested (pending: João accepts or dismisses them in the app; cost US$ ${r.run?.cost_usd.toFixed(4) ?? "0"}):`
+            : r.suggestions.length
+              ? "No new gap: the ones found are already pending:"
+              : "No new gap (anything found had already been dismissed or accepted).";
+        const tail = [
+          r.skipped
+            ? `${r.skipped} skipped: João already dismissed or accepted the same gap.`
+            : null,
+          r.obsoleted ? `${r.obsoleted} earlier pending gap(s) closed as resolved.` : null,
+        ].filter((l): l is string => l !== null);
+        return { text: [head, ...lines, ...tail].join("\n"), data: r };
       },
     }),
   ];

@@ -115,10 +115,29 @@ export interface GitHubAppClient {
     number: number,
     body: string,
   ): Promise<PullRequestCommentResult>;
+  /**
+   * The repo's whole file tree at `ref` (a commit SHA), paths only, in one call to the Git trees
+   * API (T3.4). GitHub cuts very large trees itself (`truncated`). `recursive: false` reads only the
+   * top level, which is complete even when the recursive tree is cut.
+   */
+  readTree(
+    installationId: number,
+    fullName: string,
+    ref: string,
+    options?: { recursive?: boolean },
+  ): Promise<TreeRead>;
 }
 
 export type PullRequestCommentResult =
   { status: "posted"; url: string } | { status: "no_permission" } | { status: "no_access" };
+
+/** What `readTree` brings: every entry's path, kind and (blobs) size in bytes. */
+export type TreeRead = {
+  /** `mode` is Git's (`120000`: a symlink, never read as a file). */
+  entries: Array<{ path: string; type: "blob" | "tree"; size: number | null; mode: string }>;
+  /** GitHub left entries out: the tree is over its limits. */
+  truncated: boolean;
+};
 
 /** Pages of 100 files a review reads (GitHub lists up to 3000). */
 const MAX_PR_FILE_PAGES = 3;
@@ -667,6 +686,33 @@ export function createGitHubAppClient({
         after = refs.pageInfo.endCursor;
       }
       return { defaultBranch, branches, complete };
+    },
+    async readTree(installationId, fullName, ref, { recursive = true } = {}) {
+      const [owner, repo] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      const { data } = await octokit.request("GET /repos/{owner}/{repo}/git/trees/{tree_sha}", {
+        owner,
+        repo,
+        tree_sha: ref,
+        // Any value turns recursion on, so leave the parameter out for the top level.
+        ...(recursive ? { recursive: "1" } : {}),
+      });
+      return {
+        // Submodules (`commit`) aren't this repo's files.
+        entries: data.tree.flatMap((e) =>
+          e.path && (e.type === "blob" || e.type === "tree")
+            ? [
+                {
+                  path: e.path,
+                  type: e.type as "blob" | "tree",
+                  size: typeof e.size === "number" ? e.size : null,
+                  mode: e.mode ?? "",
+                },
+              ]
+            : [],
+        ),
+        truncated: data.truncated,
+      };
     },
   };
 }
