@@ -275,9 +275,20 @@ describe("doozy sync-brain", () => {
     expect(tasks.data.length).toBeGreaterThan(0);
     expect(tasks.data.map((t: { title: string }) => t.title)).toContain("T0.1 — Esqueleto do app");
 
-    // The API takes decisions too (T2.7), so they go with the plan.
+    // The API takes decisions too (T2.7), so they go with the plan, and the brain files for the
+    // health rules (T3.2).
     const [body] = await syncBodies();
-    expect(Object.keys(body).sort()).toEqual(["commit_sha", "decisions", "plan"]);
+    expect(Object.keys(body).sort()).toEqual(["brain_files", "commit_sha", "decisions", "plan"]);
+    expect(body.brain_files).toEqual({
+      files: [
+        { path: "AGENTS.md", exists: false },
+        { path: "README.md", exists: false },
+        { path: "decisoes.md", exists: true },
+        { path: "produto/Plano.md", exists: true },
+      ],
+      adr_dir: "arquitetura/adr",
+      adrs: null,
+    });
     expect(body.plan).toBe(await readFile(PLAN, "utf8"));
     expect(body.commit_sha).toBeNull(); // not a git repo
     expect(res.all).not.toContain(WRITE);

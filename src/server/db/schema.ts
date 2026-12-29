@@ -39,6 +39,7 @@ import {
   TASK_STATUSES,
   TOKEN_SCOPES,
 } from "@/lib/domain";
+import type { HealthRuleResult } from "@/lib/brain-health"; // types only
 
 // PRD §6. Later tables (digests) are added by their own tasks.
 
@@ -850,5 +851,78 @@ export const suggestions = pgTable(
     index("suggestions_task_idx").on(t.taskId),
     check("suggestions_resolved_at", sql`(${t.state} = 'pending') = (${t.resolvedAt} IS NULL)`),
     check("suggestions_task_version", sql`${t.taskId} IS NULL OR ${t.taskVersion} IS NOT NULL`),
+  ],
+);
+
+// Brain health (T3.2, PRD RF-42, RF-43, 5.15): rules, no AI, for every project with a brain or an
+// app repo. The rules read only the database; what it doesn't otherwise keep is collected here.
+
+/** An expected brain file and whether it was there. */
+export type BrainFileInput = { path: string; exists: boolean };
+/** An ADR's header (`src/server/brain/health/adr.ts`); never its text. */
+export type AdrInput = {
+  path: string;
+  title: string | null;
+  status: string | null;
+  date: string | null;
+};
+/** A branch of the app repo and its last commit's time (ISO). */
+export type BranchInput = { name: string; committedAt: string };
+
+/**
+ * What the health rules need beyond the plan, questions, decisions and repo activity: the brain's
+ * expected files and ADR headers (from GitHub, or sent by `brain-sync` for an upload brain), and
+ * the app repo's branches with their last commit. Read from GitHub outside any transaction (daily
+ * job, "Rodar agora", the import button); `attempted_at` keeps those reads to one per 5 minutes.
+ * The branches belong to `branches_repo` (lowercase) and are cleared when it stops being an app
+ * repo (`forgetOrphanRepos`).
+ */
+export const brainHealthInputs = pgTable("brain_health_inputs", {
+  projectId: uuid("project_id")
+    .primaryKey()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  /** Null until the brain was checked. */
+  files: jsonb("files").$type<BrainFileInput[]>(),
+  /** Null: the ADR folder wasn't found (or wasn't read). */
+  adrs: jsonb("adrs").$type<AdrInput[]>(),
+  adrDir: text("adr_dir"),
+  /** Where the files came from (`github` or `upload`): another source's files don't count. */
+  filesSource: brainSource("files_source"),
+  /**
+   * The GitHub brain repo the files were read from (lowercase); null for an upload. Another repo's
+   * files don't count, and they're cleared when it stops being any project's brain.
+   */
+  filesRepo: text("files_repo"),
+  filesCheckedAt: timestamp("files_checked_at", { withTimezone: true }),
+  branchesRepo: text("branches_repo"),
+  defaultBranch: text("default_branch"),
+  branches: jsonb("branches").$type<BranchInput[]>(),
+  branchesComplete: boolean("branches_complete").notNull().default(true),
+  branchesCheckedAt: timestamp("branches_checked_at", { withTimezone: true }),
+  attemptedAt: timestamp("attempted_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * The latest health run of each project (the panel's traffic lights), replaced by every run: the
+ * results of every rule (`HealthRuleResult[]`, `src/lib/brain-health.ts`), when and why it ran.
+ */
+export const brainHealthRuns = pgTable(
+  "brain_health_runs",
+  {
+    projectId: uuid("project_id")
+      .primaryKey()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** `import`, `schedule` or `manual`. */
+    trigger: text("trigger").notNull(),
+    results: jsonb("results").$type<HealthRuleResult[]>().notNull(),
+    errors: integer("errors").notNull(),
+    warnings: integer("warnings").notNull(),
+    /** Suggestions this run created (the others already existed, or were dismissed). */
+    suggestionsCreated: integer("suggestions_created").notNull(),
+    ranAt: timestamp("ran_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("brain_health_runs_trigger", sql`${t.trigger} in ('import', 'schedule', 'manual')`),
   ],
 );

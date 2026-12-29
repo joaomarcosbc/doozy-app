@@ -9,9 +9,13 @@ import { importPlan, type PlanImport } from "@/server/services/plan-import";
 import { listProjectsByBrainRepo } from "@/server/services/project-link";
 import { getProject } from "@/server/services/projects";
 
+import { claimHealthCollect } from "@/server/services/brain-health";
+
+import { collectHealthInputs } from "./brain-health";
 import { githubClientFromEnv, type GitHubAppClient } from "./client";
 
-type Reader = Pick<GitHubAppClient, "headCommit" | "readFile">;
+type Reader = Pick<GitHubAppClient, "headCommit" | "readFile"> &
+  Partial<Pick<GitHubAppClient, "readBrainHealth" | "readBranches">>;
 
 /**
  * "Importar plano" / "Reimportar" for a GitHub brain (T2.4): reads the plan at the tip of the
@@ -47,6 +51,7 @@ export async function importPlanFromGitHub(
     );
   }
   const read = (path: string) => client.readFile(repo.installationId, repo.fullName, path, sha);
+  await collectForHealth(svc, project, client);
   return importPlan(svc, project.id, {
     markdown,
     source: "github",
@@ -55,6 +60,29 @@ export async function importPlanFromGitHub(
     readAt,
     ...(await readBrainFiles(project, read)),
   });
+}
+
+/**
+ * The brain's files and branches for the health run the import ends with (T3.2), read before its
+ * transaction like the plan. Best effort: a failure here never stops the import.
+ */
+async function collectForHealth(
+  svc: ServiceContext,
+  project: Awaited<ReturnType<typeof getProject>>,
+  client: Reader,
+) {
+  const { readBrainHealth, readBranches } = client;
+  if (!readBrainHealth || !readBranches) return;
+  try {
+    if ((await claimHealthCollect(svc, project.id)).claimed) {
+      await collectHealthInputs(svc, project, {
+        readBrainHealth: readBrainHealth.bind(client),
+        readBranches: readBranches.bind(client),
+      });
+    }
+  } catch (error) {
+    console.error("brain health collection failed", error);
+  }
 }
 
 /** The questions and decisions files of a project, when set and present. */

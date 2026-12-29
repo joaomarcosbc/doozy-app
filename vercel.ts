@@ -11,5 +11,11 @@ export const config: VercelConfig = {
   // we can't confirm without building on Vercel. Every 15 minutes works on every plan.
   schedules: {
     "github-redeliver": { schedule: "*/15 * * * *", path: "/api/github/redeliver" },
+    // Brain health (T3.2), once a day before João's morning; same `path` + CRON_SECRET pattern.
+    "brain-health": {
+      schedule: "0 6 * * *",
+      timezone: "America/Sao_Paulo",
+      path: "/api/brain-health",
+    },
   },
 };

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import type { ApiClient } from "./client.ts";
@@ -35,13 +35,17 @@ type Schema = { $ref?: string; properties?: Record<string, unknown> };
 
 /** The body fields `brain-sync` accepts, read from the API's OpenAPI document. */
 export async function brainSyncFields(client: ApiClient): Promise<Set<string>> {
-  const doc = await client.request<{
-    paths?: Record<
-      string,
-      { post?: { requestBody?: { content?: Record<string, { schema?: Schema }> } } }
-    >;
-    components?: { schemas?: Record<string, Schema> };
-  }>("GET", "/openapi.json", { auth: false });
+  const doc = await client
+    .request<{
+      paths?: Record<
+        string,
+        { post?: { requestBody?: { content?: Record<string, { schema?: Schema }> } } }
+      >;
+      components?: { schemas?: Record<string, Schema> };
+    }>("GET", "/openapi.json", { auth: false })
+    .catch(() => null);
+  // Without the document, send only what every version takes (the plan and its commit).
+  if (!doc) return new Set();
   let schema = doc.paths?.[SYNC_PATH]?.post?.requestBody?.content?.["application/json"]?.schema;
   const name = schema?.$ref?.replace("#/components/schemas/", "");
   if (name) schema = doc.components?.schemas?.[name];
@@ -83,6 +87,74 @@ async function readBrainFile(dir: string, path: string): Promise<string | null> 
   }
 }
 
+/** Where ADRs live in the brain pattern. */
+export const ADR_DIR = "arquitetura/adr";
+/** The start of an ADR is enough for its Status and Data lines; only those are kept. */
+const ADR_HEAD_CHARS = 4_000;
+const MAX_ADRS = 200;
+
+/**
+ * For the brain health rules (T3.2): whether each expected file exists (`AGENTS.md`, `README.md`,
+ * the decisions log, the plan) and the start of each ADR. The server keeps only ADR headers.
+ */
+export async function brainFiles(dir: string, project: Project) {
+  const paths = [
+    ...new Set(
+      ["AGENTS.md", "README.md", project.decisions_path ?? "decisoes.md", project.plan_path].filter(
+        (p): p is string => !!p,
+      ),
+    ),
+  ];
+  const files = await Promise.all(
+    paths.map(async (path) => ({
+      path,
+      exists: isInside(resolve(dir, path), dir) && (await isFile(resolve(dir, path))),
+    })),
+  );
+  let adrs: Array<{ path: string; head: string }> | null = null;
+  const adrDir = resolve(dir, ADR_DIR);
+  // Only a real folder, and only regular files in it: a symlink could point outside the brain.
+  if ((await lstat(adrDir).catch(() => null))?.isDirectory()) {
+    const names = (await readdir(adrDir).catch(() => [] as string[]))
+      .filter((n) => /\.md$/i.test(n))
+      .sort();
+    adrs = [];
+    for (const name of names) {
+      if (adrs.length >= MAX_ADRS) break;
+      const path = resolve(adrDir, name);
+      if (!(await lstat(path).catch(() => null))?.isFile()) continue;
+      const head = await readHead(path, ADR_HEAD_CHARS);
+      if (head !== null) adrs.push({ path: `${ADR_DIR}/${name}`, head });
+    }
+  }
+  return { files, adr_dir: ADR_DIR, adrs };
+}
+
+/** The first `chars` characters of a file, reading no more than it needs. */
+async function readHead(path: string, chars: number): Promise<string | null> {
+  let handle;
+  try {
+    handle = await open(path, "r");
+    // UTF-8: at most 4 bytes per character.
+    const buffer = Buffer.alloc(chars * 4);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    // UTF-16 units, as the server counts them.
+    return new TextDecoder().decode(buffer.subarray(0, bytesRead)).slice(0, chars);
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export type SyncResult = { project: Project; file: string; result: PlanImport; warnings: string[] };
 
 /** Reads the plan (and the other brain files the API takes) from the local folder and sends them. */
@@ -119,12 +191,14 @@ export async function syncBrain(
   const plan = await readBrainFile(dir, project.plan_path);
   if (plan === null) throw new CliError(`O plano não está em ${resolve(dir, project.plan_path)}.`);
 
-  const body: Record<string, string | null> = { plan };
+  const body: Record<string, unknown> = { plan };
   const sent = [project.plan_path];
   const warnings: string[] = [];
   const wanted = EXTRA_FILES.filter((f) => project[f.pathField]);
+  // One read of the OpenAPI document: the other files and the health check (T3.2) are optional.
+  const accepted = await brainSyncFields(client);
+  if (accepted.has("brain_files")) body.brain_files = await brainFiles(dir, project);
   if (wanted.length > 0) {
-    const accepted = await brainSyncFields(client);
     for (const { field, pathField } of wanted) {
       if (!accepted.has(field)) continue;
       const path = project[pathField]!;

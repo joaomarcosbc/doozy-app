@@ -260,6 +260,7 @@ Rules:
   posts `brain-sync`; without `-p`, every upload-sourced project whose local folder holds the current one.
   It sends `commit_sha` only when the files match the brain's `HEAD`. Questions and decisions files are sent
   only when the project has their path and the OpenAPI document lists the field in `brain-sync`'s body.
+  Same for `brain_files` (T3.2): which expected files exist and the first 4,000 characters of each ADR.
 - Tests: `tests/unit/cli.test.ts`; `tests/integration/cli.test.ts` runs the commands through
   `apiClient(...).fetch()` (the real handler, no server); `tests/e2e/cli.spec.ts` runs the process.
 
@@ -386,6 +387,21 @@ Rules:
   `apiClient(db, { ai })` and `mcpClient(db, token, { ai })` take a fake.
 - Caching: `cache_control` on the `<context>` block. The three actions share `AI_ACTIONS_SYSTEM` and one
   effort; anything that varies goes in the prompt, after the context.
+- Brain health (T3.2, no AI, every live project with a brain or app repo): rules are pure
+  `(snapshot, now)` functions in `src/server/brain/health/rules.ts` (one per PRD 5.15 / RF-43 row, plus the
+  plan divergence); a rule without data answers `no_data`, never ok. `buildHealthSnapshot`
+  (`services/brain-health.ts`) reads the DB only; GitHub-only data (expected files, ADR headers, branches) is
+  collected first into `brain_health_inputs` by `src/server/github/brain-health.ts` (GraphQL: one query for the brain, one per 100 branches up to 3,
+  at most one read per project per 5 min) or sent by `brain-sync` (`brain_files`, the CLI fills it). Runs:
+  at the end of every `importPlan` as a savepoint that can't fail it, daily (`brain-health` schedule,
+  `POST /api/brain-health` + `CRON_SECRET`), and "Rodar agora" on `/projects/[key]/health`. The latest run
+  per project is `brain_health_runs`. Findings become suggestions (origin `brain_health`, actor `system`,
+  max 20 new per rule, counted after dropping known fingerprints): notes whose text must stay stable (no
+  day counts, it's the fingerprint), and `move_task` to done for a card done in the plan. A note in any
+  state is never proposed again (accepting it, "Ciente", applies nothing and would free the fingerprint).
+  A finding that goes away leaves its suggestion as it was. Inputs are tied to their repo (`files_repo`,
+  `branches_repo`); a link change clears the old ones and the project's run, and `forgetOrphanRepos`
+  clears files of a repo that is no longer any project's brain.
 
 ## PWA
 

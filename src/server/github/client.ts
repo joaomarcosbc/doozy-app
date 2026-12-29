@@ -2,6 +2,7 @@ import "server-only";
 
 import { App } from "@octokit/app";
 
+import { MAX_ADRS } from "@/server/brain/health/adr";
 import type { GitHubRepo } from "@/server/db/schema";
 import type { InstallationSnapshot } from "@/server/services/github";
 import {
@@ -80,7 +81,31 @@ export interface GitHubAppClient {
     fullName: string,
     input: BrainPullRequestInput,
   ): Promise<BrainPullRequestResult>;
+  /**
+   * For the health rules (T3.2), one GraphQL query on the default branch: whether each path is a
+   * file, and the Markdown files of `adrDir` with their text (null when the folder isn't there).
+   */
+  readBrainHealth(
+    installationId: number,
+    fullName: string,
+    options: { paths: string[]; adrDir: string },
+  ): Promise<{ exists: boolean[]; adrs: Array<{ path: string; text: string }> | null }>;
+  /**
+   * The repo's branches (up to `MAX_BRANCH_PAGES` pages of 100) with their last commit's time, by
+   * GraphQL (T3.2).
+   */
+  readBranches(installationId: number, fullName: string): Promise<BranchesRead>;
 }
+
+/** What `readBranches` brings. `complete` is false when the repo has more branches than were read. */
+export type BranchesRead = {
+  defaultBranch: string | null;
+  branches: Array<{ name: string; committedAt: Date }>;
+  complete: boolean;
+};
+
+/** Pages of 100 branches a health read lists; more than that and the list is marked incomplete. */
+export const MAX_BRANCH_PAGES = 3;
 
 /** How many open PRs a sync reads the checks of (two calls each). */
 const MAX_SYNCED_PULLS = 20;
@@ -437,6 +462,102 @@ export function createGitHubAppClient({
         }
         return out;
       }
+    },
+    async readBrainHealth(installationId, fullName, { paths, adrDir }) {
+      const [owner, name] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      // `HEAD:<path>` is the path on the default branch; each file is an aliased `object`. GraphQL
+      // can't filter a tree's entries, so every blob of the ADR folder comes with its text: the
+      // folder holds only ADRs (small Markdown files) by the brain pattern, and only the first
+      // `MAX_ADRS` Markdown files are kept, as headers.
+      const vars: Record<string, string> = { owner, name, adr: `HEAD:${adrDir}` };
+      const fields = paths.map((path, i) => {
+        vars[`p${i}`] = `HEAD:${path}`;
+        return `f${i}: object(expression: $p${i}) { __typename }`;
+      });
+      const declared = paths.map((_, i) => `, $p${i}: String!`).join("");
+      const data = await octokit.graphql<{
+        repository: Record<string, { __typename: string } | null> & {
+          adrs: {
+            __typename: string;
+            entries?: Array<{
+              name: string;
+              path: string;
+              type: string;
+              object: { text?: string | null } | null;
+            }>;
+          } | null;
+        };
+      }>(
+        `query($owner: String!, $name: String!, $adr: String!${declared}) {
+          repository(owner: $owner, name: $name) {
+            ${fields.join("\n")}
+            adrs: object(expression: $adr) {
+              __typename
+              ... on Tree { entries { name path type object { ... on Blob { text } } } }
+            }
+          }
+        }`,
+        vars,
+      );
+      const repo = data.repository;
+      const tree = repo.adrs?.__typename === "Tree" ? (repo.adrs.entries ?? []) : null;
+      return {
+        exists: paths.map((_, i) => repo[`f${i}`]?.__typename === "Blob"),
+        adrs: tree
+          ? tree
+              .filter((e) => e.type === "blob" && typeof e.object?.text === "string")
+              .slice(0, MAX_ADRS)
+              .map((e) => ({ path: e.path, text: e.object!.text! }))
+          : null,
+      };
+    },
+    async readBranches(installationId, fullName) {
+      const [owner, name] = fullName.split("/");
+      const octokit = await app.getInstallationOctokit(installationId);
+      type Page = {
+        repository: {
+          defaultBranchRef: { name: string } | null;
+          refs: {
+            totalCount: number;
+            pageInfo: { hasNextPage: boolean; endCursor: string | null };
+            nodes: Array<{ name: string; target: { committedDate?: string } | null }>;
+          };
+        };
+      };
+      // GitHub orders refs by commit date only under refs/tags/ (`RefOrderField.TAG_COMMIT_DATE`),
+      // so branches can't be asked stalest first: read pages of 100, up to `MAX_BRANCH_PAGES`.
+      let defaultBranch: string | null = null;
+      let after: string | null = null;
+      let complete = false;
+      const branches: BranchesRead["branches"] = [];
+      for (let page = 0; page < MAX_BRANCH_PAGES; page++) {
+        const data: Page = await octokit.graphql<Page>(
+          `query($owner: String!, $name: String!, $after: String) {
+            repository(owner: $owner, name: $name) {
+              defaultBranchRef { name }
+              refs(refPrefix: "refs/heads/", first: 100, after: $after) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes { name target { ... on Commit { committedDate } } }
+              }
+            }
+          }`,
+          { owner, name, after },
+        );
+        const { defaultBranchRef, refs } = data.repository;
+        defaultBranch = defaultBranchRef?.name ?? null;
+        for (const n of refs.nodes) {
+          const at = timestampOf(n.target?.committedDate);
+          if (at) branches.push({ name: n.name, committedAt: at });
+        }
+        if (!refs.pageInfo.hasNextPage || !refs.pageInfo.endCursor) {
+          complete = true;
+          break;
+        }
+        after = refs.pageInfo.endCursor;
+      }
+      return { defaultBranch, branches, complete };
     },
   };
 }

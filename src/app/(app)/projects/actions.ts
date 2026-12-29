@@ -9,6 +9,7 @@ import { importCounts } from "@/lib/plan";
 import type { ProjectLinkInput } from "@/lib/schemas/project";
 import { userServiceContext } from "@/server/auth/service-context";
 import { saveProjectLink } from "@/server/github/brain-files";
+import { runBrainHealthNow } from "@/server/github/brain-health";
 import { importPlanFromGitHub } from "@/server/github/brain-import";
 import { createBrain } from "@/server/github/brain-skeleton";
 import { syncRepoActivity } from "@/server/github/repo-sync";
@@ -219,6 +220,38 @@ export async function syncRepoActivityAction(ref: unknown): Promise<FormState> {
     return { ok: false, message: "Não deu para ler o repo no GitHub. Tente de novo." };
   }
   revalidatePath("/(app)/projects/[key]/repo", "page");
+  return { ok: true, message };
+}
+
+/**
+ * "Rodar agora" on the health panel (T3.2): reads the brain's files and the repo's branches on
+ * GitHub (at most once per 5 minutes), then runs the rules.
+ */
+export async function runBrainHealthAction(ref: unknown): Promise<FormState> {
+  const svc = await userServiceContext();
+  let message: string;
+  try {
+    const id = z.uuid().parse(ref);
+    const result = await runBrainHealthNow(svc, id);
+    if (!result.run) {
+      return { ok: false, message: "Vincule um brain ou um repo do app para ver a saúde." };
+    }
+    const failed = result.collected
+      ? Object.values(result.collected).some((p) => p === "failed")
+      : false;
+    const created = result.run.suggestionsCreated;
+    message =
+      `Verificado: ${result.run.errors} ${result.run.errors === 1 ? "regra com erro" : "regras com erro"}, ` +
+      `${result.run.warnings} com aviso` +
+      (created > 0 ? `, ${created} ${created === 1 ? "sugestão nova" : "sugestões novas"}.` : ".") +
+      (result.retryAt ? " O GitHub foi lido há pouco; as regras usaram essa leitura." : "") +
+      (failed ? " Não deu para ler parte do GitHub; essa parte ficou como estava." : "");
+  } catch (error) {
+    if (error instanceof DomainError) return { ...toFormState(error), ok: false };
+    console.error("brain health run failed", error);
+    return { ok: false, message: "Não deu para verificar a saúde. Tente de novo." };
+  }
+  revalidatePath("/(app)/projects/[key]/health", "page");
   return { ok: true, message };
 }
 
