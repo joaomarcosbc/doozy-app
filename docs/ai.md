@@ -314,12 +314,14 @@ evidence; the card is in the plan's format: the prompt becomes the description, 
     folders are collapsed into `pasta/ (N arquivos)`; `node_modules`, `dist`, `.next`… left out), and
     `README` (`.md` first, else `README`, `.markdown`, `.mdx`, `.txt` or `.rst`), `CLAUDE.md`, `AGENTS.md`,
     `package.json` and up to 5 `.github/workflows/*.yml`, each cut at 8,000 characters (a file over 200 KB
-    isn't downloaded). When GitHub cut the tree, `README.md`, `CLAUDE.md`, `AGENTS.md` and `package.json`
-    are read by name even if the tree doesn't list them (a missing one is just absent);
+    isn't downloaded). When GitHub cut the recursive tree, its top level is read again as a tree, without
+    recursion (complete, with modes and sizes), and the root key files go through the same checks. Nothing
+    is ever read by name: the contents API follows symlinks and knows no size limit;
   - **symlinks** (Git mode `120000`) are never read, in either repo: reading `CLAUDE.md -> .env.production`
-    would send the target's path, or worse;
-  - from a **GitHub brain**: the PRD (a `PRD*.md` in the plan's folder first, then at the brain's root, then the
-    shallowest; cut at 40,000 characters) and the newest
+    would send `.env.production`;
+  - from a **GitHub brain**: the PRD (a `PRD*.md` in the plan's folder, else in each folder above it up to
+    the root, the nearest first; a PRD anywhere else isn't sent, and a line in "Limites desta análise"
+    says no PRD was found; cut at 40,000 characters) and the newest
     20 ADRs in `arquitetura/adr/` (5,000 characters each, 40,000 in all);
   - from an **upload brain**: no PRD or ADR text (the CLI doesn't send them). Only the ADR headers
     `brain-sync` sent (title, status, date), and the model is told the PRD isn't available;
@@ -333,8 +335,9 @@ evidence; the card is in the plan's format: the prompt becomes the description, 
     behind commits, brain files, ADRs) are dropped. A failed read becomes a line in "Limites desta análise", not a failure.
 - **Size**: the context is cut at 80,000 characters, `<sources>` at 120,000, the earlier list at 12,000.
   Inside `<sources>` the small evidence sections have reserved budgets and always go: limits 4,000, CI
-  2,000, health 12,000, tree 30,000, ADR headers 6,000. The PRD, ADRs and key files share what's left, each
-  group cut in proportion to its size when they don't all fit.
+  2,000, health 12,000, tree 30,000, ADR headers 6,000. The PRD, ADRs and key files share what's left
+  (`fitGroups`): from the shortest group up, each gets `min(size, what's left / groups left)`, so a short
+  group (say "Nenhum PRD") always goes whole and the long ones split the rest.
   The whole request stays under `MAX_GAP_INPUT_CHARS` = 225,000 characters (about 60K tokens, under
   US$ 0.25 of input at Opus 5.5's price); the test builds an oversized project and checks it.
 - **Request layout**: the shared system prompt and `<context>` (breakpoint 1, the same prefix as the T3.5

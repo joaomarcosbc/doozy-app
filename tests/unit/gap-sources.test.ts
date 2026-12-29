@@ -8,7 +8,7 @@ import {
   brainDocPaths,
   clipText,
   keyFilePaths,
-  keyFilePathsOfTruncated,
+  fitGroups,
   MAX_ADRS_READ,
   MAX_WORKFLOWS,
   READ_MAX_BYTES,
@@ -19,6 +19,7 @@ import {
   summarizeTree,
   type GapSources,
   type TreeEntry,
+  withRootEntries,
 } from "@/server/ai/gap-sources";
 import { createGitHubAppClient } from "@/server/github/client";
 import { buildAiRequest } from "@/server/services/ai";
@@ -85,18 +86,15 @@ describe("keyFilePaths and brainDocPaths", () => {
     expect(paths.filter((p) => p.startsWith(".github/"))).toHaveLength(MAX_WORKFLOWS);
   });
 
-  it("finds the shallowest PRD and the newest ADRs of the folder, not its README", () => {
+  it("the newest ADRs of the folder, not its README or a subfolder's", () => {
     const tree = [
-      blob("arquivo/velho/PRD-antigo.md"),
-      blob("produto/PRD-Horta.md"),
       blob("arquitetura/adr/README.md"),
       blob("arquitetura/adr/sub/0099-x.md"),
       ...Array.from({ length: 25 }, (_, i) =>
         blob(`arquitetura/adr/${String(i + 1).padStart(4, "0")}-a.md`),
       ),
     ];
-    const { prd, adrs } = brainDocPaths(tree, "arquitetura/adr");
-    expect(prd).toBe("produto/PRD-Horta.md");
+    const { adrs } = brainDocPaths(tree, "arquitetura/adr");
     expect(adrs).toHaveLength(MAX_ADRS_READ);
     expect(adrs[0]).toBe("arquitetura/adr/0006-a.md");
     expect(adrs.at(-1)).toBe("arquitetura/adr/0025-a.md");
@@ -111,9 +109,9 @@ describe("keyFilePaths and brainDocPaths", () => {
 
   it("never picks a symlink: CLAUDE.md -> .env.production stays out", () => {
     const link: TreeEntry = { path: "CLAUDE.md", type: "blob", size: 15, mode: "120000" };
-    const tree = [link, blob("package.json"), blob(".env.production")];
-    expect(keyFilePaths(tree)).toEqual(["package.json"]);
-    expect(keyFilePathsOfTruncated(tree)).toEqual(["package.json", "README.md", "AGENTS.md"]);
+    expect(keyFilePaths([link, blob("package.json"), blob(".env.production")])).toEqual([
+      "package.json",
+    ]);
     const brain = [
       { path: "PRD.md", type: "blob", size: 15, mode: "120000" } as TreeEntry,
       { path: "adr/0001-a.md", type: "blob", size: 15, mode: "120000" } as TreeEntry,
@@ -122,27 +120,43 @@ describe("keyFilePaths and brainDocPaths", () => {
     expect(brainDocPaths(brain, "adr")).toEqual({ prd: null, adrs: ["adr/0002-b.md"] });
   });
 
-  it("the PRD next to the plan wins, then the root one, then the shallowest", () => {
-    const tree = [blob("a/PRD-velho.md"), blob("PRD-raiz.md"), blob("produto/x/PRD-fundo.md")];
+  it("the PRD: the plan's folder, then each folder above it up to the root; nowhere else", () => {
+    const tree = [
+      blob("a/b/c/PRD-mais-fundo.md"),
+      blob("a/PRD-a.md"),
+      blob("PRD-raiz.md"),
+      blob("outro/PRD-velho.md"),
+    ];
+    expect(brainDocPaths(tree, "adr", "a/b/Plano.md").prd).toBe("a/PRD-a.md");
+    expect(brainDocPaths([...tree, blob("a/b/PRD-b.md")], "adr", "a/b/Plano.md").prd).toBe(
+      "a/b/PRD-b.md",
+    );
+    expect(brainDocPaths(tree, "adr", "x/Plano.md").prd).toBe("PRD-raiz.md");
     expect(brainDocPaths(tree, "adr").prd).toBe("PRD-raiz.md");
-    expect(brainDocPaths(tree, "adr", "produto/x/Plano.md").prd).toBe("produto/x/PRD-fundo.md");
-    expect(brainDocPaths(tree, "adr", "outro/Plano.md").prd).toBe("PRD-raiz.md");
-    expect(brainDocPaths([blob("b/c/PRD.md"), blob("z/PRD.md")], "adr").prd).toBe("z/PRD.md");
+    // A PRD only in a sibling or deeper folder is not the plan's.
+    const elsewhere = [blob("outro/PRD-velho.md"), blob("a/b/c/PRD.md")];
+    expect(brainDocPaths(elsewhere, "adr", "a/b/Plano.md").prd).toBeNull();
+    expect(brainDocPaths(elsewhere, "adr").prd).toBeNull();
   });
 
-  it("a cut tree adds the root names it doesn't list, to read by name", () => {
-    expect(keyFilePathsOfTruncated([blob("readme.md"), blob("src/a.ts")])).toEqual([
-      "readme.md",
-      "CLAUDE.md",
-      "AGENTS.md",
-      "package.json",
-    ]);
-    // Listed but too big: still out.
-    expect(keyFilePathsOfTruncated([blob("package.json", READ_MAX_BYTES + 1)])).toEqual([
+  it("a cut tree takes its top level from the root tree, which keeps modes and sizes", () => {
+    const cut = [blob("src/a.ts"), blob("stale.md")];
+    const root: TreeEntry[] = [
+      blob("README.md"),
+      { path: "CLAUDE.md", type: "blob", size: 15, mode: "120000" },
+      blob("package.json", READ_MAX_BYTES + 1),
+      { path: "src", type: "tree", size: null },
+    ];
+    const merged = withRootEntries(cut, root);
+    expect(merged.map((e) => e.path)).toEqual([
       "README.md",
       "CLAUDE.md",
-      "AGENTS.md",
+      "package.json",
+      "src",
+      "src/a.ts",
     ]);
+    // Symlinks and big files fail the same checks as in a whole tree.
+    expect(keyFilePaths(merged)).toEqual(["README.md"]);
   });
 });
 
@@ -173,6 +187,44 @@ describe("renderGapSources", () => {
     expect(huge.length).toBeLessThanOrEqual(SECTION_BUDGETS.notes);
     expect(huge.startsWith("## Limites desta análise\n- nota 0 ")).toBe(true);
     expect(huge.endsWith("[… seção cortada no limite de tamanho]")).toBe(true);
+  });
+
+  it("fitGroups: short groups whole, the long ones share what they leave", () => {
+    const long = (c: string) => Array.from({ length: 2_000 }, () => c.repeat(49)).join("\n");
+    const [a, short, b] = fitGroups([long("a"), "Nenhum PRD", long("b")], 60_000);
+    expect(short).toBe("Nenhum PRD");
+    expect(a.length + short.length + b.length).toBeLessThanOrEqual(60_000);
+    expect(a.length).toBeGreaterThan(29_000);
+    expect(b.length).toBeGreaterThan(29_000);
+    expect(a.endsWith(SOURCES_CUT_MARKER)).toBe(true);
+    // All fit: unchanged. No room: dropped, never over.
+    expect(fitGroups(["x", "y"], 10)).toEqual(["x", "y"]);
+    expect(fitGroups([long("a")], 10)).toEqual([""]);
+  });
+
+  it("a short group (no PRD) survives whole when the others overflow", () => {
+    const big = (path: string) => ({ path, text: "p\n".repeat(50_000) });
+    const text = renderGapSources({
+      ...empty,
+      app: {
+        repo: "exemplo/app",
+        sha: "c".repeat(40),
+        truncated: false,
+        entries: [],
+        files: Array.from({ length: 9 }, (_, i) => big(`f${i}.md`)),
+      },
+      brain: {
+        repo: "exemplo/brain",
+        prd: null,
+        adrs: Array.from({ length: MAX_ADRS_READ }, (_, i) => big(`adr/${1000 + i}-a.md`)),
+      },
+    });
+    expect(text.length).toBeLessThanOrEqual(SOURCES_MAX_CHARS);
+    expect(text).toContain(
+      "## Brain: exemplo/brain\nNenhum PRD (PRD*.md) na pasta do plano nem nas pastas acima dela.",
+    );
+    expect(text).toContain("### ADRs");
+    expect(text).toContain("### Arquivos-chave");
   });
 
   it("every source at its maximum: the documents are cut, the evidence still goes", () => {
@@ -334,5 +386,8 @@ describe("GitHubAppClient.readTree", () => {
       ],
     });
     expect(urls.at(-1)).toMatch(/\/repos\/acme\/horta\/git\/trees\/abc123\?recursive=1$/);
+    // The top level alone: no `recursive` at all (any value turns it on).
+    await client.readTree(7, "acme/horta", "abc123", { recursive: false });
+    expect(urls.at(-1)).toMatch(/\/repos\/acme\/horta\/git\/trees\/abc123$/);
   });
 });

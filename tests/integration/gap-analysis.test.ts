@@ -69,6 +69,8 @@ type FakeRepo = {
   /** GitHub cut the tree: these files exist but aren't listed. */
   truncated?: boolean;
   unlisted?: string[];
+  /** Symlinks (path → target), listed with mode 120000. */
+  links?: Record<string, string>;
 };
 
 /** A GitHub stub over `repos` (by full name) that records every call. */
@@ -84,16 +86,19 @@ function stubGitHub(repos: Record<string, FakeRepo>) {
       calls.push({ method: "headCommit", repo: fullName, arg: branch });
       return repo(fullName).sha;
     },
-    async readTree(_i, fullName, ref) {
-      calls.push({ method: "readTree", repo: fullName, arg: ref });
+    async readTree(_i, fullName, ref, { recursive = true } = {}) {
+      calls.push({ method: recursive ? "readTree" : "readRootTree", repo: fullName, arg: ref });
       const r = repo(fullName);
       const folders = new Set<string>();
       for (const p of Object.keys(r.files)) {
         const parts = p.split("/");
         for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join("/"));
       }
-      const unlisted = new Set(r.unlisted ?? []);
+      // The top level alone is never cut.
+      const unlisted = new Set(recursive ? (r.unlisted ?? []) : []);
+      const level = (e: { path: string }) => recursive || !e.path.includes("/");
       return {
+        truncated: recursive && (r.truncated ?? false),
         entries: [
           ...[...folders].map((path) => ({
             path,
@@ -109,18 +114,33 @@ function stubGitHub(repos: Record<string, FakeRepo>) {
               size: text.length,
               mode: "100644",
             })),
-          ...(r.extra ?? []).map((e) => ({ mode: "100644", ...e })),
-        ],
-        truncated: r.truncated ?? false,
+          ...(r.extra ?? [])
+            .filter((e) => !unlisted.has(e.path))
+            .map((e) => ({ mode: "100644", ...e })),
+          ...Object.entries(r.links ?? {})
+            .filter(([path]) => !unlisted.has(path))
+            .map(([path, target]) => ({
+              path,
+              type: "blob" as const,
+              size: target.length,
+              mode: "120000",
+            })),
+        ].filter(level),
       };
     },
     async readFile(_i, fullName, path, ref) {
       calls.push({ method: "readFile", repo: fullName, arg: `${path}@${ref}` });
-      return repo(fullName).files[path] ?? null;
+      const r = repo(fullName);
+      // The contents API follows a symlink and returns its target's text.
+      return r.files[r.links?.[path] ?? path] ?? null;
     },
   };
   return { reader, calls, reposRead: () => new Set(calls.map((c) => c.repo)) };
 }
+
+/** `files` without `path`. */
+const without = (files: Record<string, string>, path: string) =>
+  Object.fromEntries(Object.entries(files).filter(([p]) => p !== path));
 
 const APP_FILES = {
   "README.md": "# Horta\nApp da horta READMEHORTA.",
@@ -566,33 +586,69 @@ describe("suggestGaps", () => {
     expect(a).toBe(b);
   });
 
-  it("a cut tree: the root key files are read by name; a symlinked one never", async () => {
+  it("a PRD outside the plan's folder and those above it isn't sent; a note says so", async () => {
     const g = await gapProject();
+    const brainFiles = without(BRAIN_FILES, "produto/PRD-Horta.md");
+    const gh = stubGitHub({
+      [g.appRepo!]: { sha: "a".repeat(40), files: APP_FILES },
+      [g.brainRepo]: {
+        sha: "b".repeat(40),
+        files: { ...brainFiles, "arquivo/PRD-velho.md": "PRDVELHO" },
+      },
+    });
+    const fake = fakeAiClient(reply([]));
+    await suggestGaps(svc(), runtime(fake), g.key, { github: gh.reader });
+    expect(gh.calls.some((c) => c.arg.startsWith("arquivo/"))).toBe(false);
+    const sources = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+    expect(sources).not.toContain("PRDVELHO");
+    expect(sources).toContain("ADRHORTA1");
+    expect(sources).toContain(
+      "- Nenhum PRD (PRD*.md) na pasta do plano nem nas pastas acima dela: o PRD não foi enviado.",
+    );
+  });
+
+  it("a cut tree: the root is read as a tree, never by name; a symlinked key file stays out", async () => {
+    const g = await gapProject();
+    const files = without(APP_FILES, "CLAUDE.md");
     const gh = stubGitHub({
       [g.appRepo!]: {
         sha: "5".repeat(40),
-        files: { ...APP_FILES, "AGENTS.md": "Agentes AGENTSHORTA." },
+        files: {
+          ...files,
+          "AGENTS.md": "Agentes AGENTSHORTA.",
+          ".env.production": "TOKEN=ENVSECRETO",
+        },
+        // `CLAUDE.md -> .env.production`: reading it by name would send the secret.
+        links: { "CLAUDE.md": ".env.production" },
         truncated: true,
         unlisted: ["README.md", "AGENTS.md", "package.json", "CLAUDE.md"],
-        // `CLAUDE.md -> .env.production`: listed, but a symlink.
-        extra: [{ path: "CLAUDE.md", type: "blob", size: 15, mode: "120000" }],
       },
       [g.brainRepo]: { sha: "6".repeat(40), files: BRAIN_FILES },
     });
     const fake = fakeAiClient(reply([]));
     await suggestGaps(svc(), runtime(fake), g.key, { github: gh.reader });
-    const read = gh.calls.filter((c) => c.method === "readFile" && c.repo === g.appRepo);
-    expect(read.map((c) => c.arg.split("@")[0]).sort()).toEqual([
+    const app = gh.calls.filter((c) => c.repo === g.appRepo);
+    expect(app.filter((c) => c.method === "readRootTree")).toHaveLength(1);
+    const read = app.filter((c) => c.method === "readFile").map((c) => c.arg.split("@")[0]);
+    expect(read.sort()).toEqual([
       ".github/workflows/ci.yml",
       "AGENTS.md",
       "README.md",
       "package.json",
     ]);
+    const sent = JSON.stringify(fake.requests[0]);
+    expect(sent).not.toContain("ENVSECRETO");
     const sources = (fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
     expect(sources).toContain("READMEHORTA");
     expect(sources).toContain("AGENTSHORTA");
-    expect(sources).not.toContain("CLAUDEHORTA");
     expect(sources).toContain("o GitHub cortou a árvore");
+    // A whole tree never asks for the root again.
+    const whole = stubGitHub({
+      [g.appRepo!]: { sha: "7".repeat(40), files: APP_FILES },
+      [g.brainRepo]: { sha: "6".repeat(40), files: BRAIN_FILES },
+    });
+    await suggestGaps(svc(), runtime(fakeAiClient(reply([]))), g.key, { github: whole.reader });
+    expect(whole.calls.filter((c) => c.method === "readRootTree")).toEqual([]);
   });
 
   it("returns only kept gaps still pending after the call", async () => {

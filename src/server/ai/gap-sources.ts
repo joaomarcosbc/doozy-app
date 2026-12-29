@@ -14,7 +14,7 @@ import { cutAtLine } from "./text";
  *
  * Budget: the small evidence sections (limits, CI, health, tree, ADR headers) each have their own
  * reserved budget and always go; the large documents (PRD, ADRs, key files) share what is left of
- * `SOURCES_MAX_CHARS`, each group cut in proportion when they don't all fit.
+ * `SOURCES_MAX_CHARS` (`fitGroups`: the short ones whole, the long ones cut) when they don't all fit.
  */
 
 /** Tree lines at most; deeper folders are collapsed into `pasta/ (N arquivos)`. */
@@ -43,9 +43,6 @@ export const SECTION_BUDGETS = {
   tree: 30_000,
   adrHeaders: 6_000,
 } as const;
-
-/** Root files read by name when GitHub cut the tree (they may be missing from it). */
-export const ROOT_KEY_FILES = ["README.md", "CLAUDE.md", "AGENTS.md", "package.json"] as const;
 
 /** A Git symlink's mode: its "content" is the target's path, and the target may be a secret. */
 export const SYMLINK_MODE = "120000";
@@ -168,22 +165,21 @@ export function keyFilePaths(entries: TreeEntry[]): string[] {
 }
 
 /**
- * When GitHub cut the tree, the root key files may be missing from it: `keyFilePaths` plus the
- * fixed root names it didn't find, to read by name (a missing one reads as null). A name the tree
- * lists but `keyFilePaths` refused (symlink, too big) stays out.
+ * A cut recursive tree with its top level replaced by the complete one (`readTree` without
+ * recursion, which has every root entry with its mode and size). Nothing is ever read by name: a
+ * root file goes through `keyFilePaths`'s checks like any other. Pure.
  */
-export function keyFilePathsOfTruncated(entries: TreeEntry[]): string[] {
-  const picked = keyFilePaths(entries);
-  const listed = new Set(
-    entries.filter((e) => !e.path.includes("/")).map((e) => e.path.toLowerCase()),
-  );
-  const extra = ROOT_KEY_FILES.filter((name) => !listed.has(name.toLowerCase()));
-  return [...picked, ...extra];
+export function withRootEntries<T extends TreeEntry>(entries: T[], root: T[]): T[] {
+  return [
+    ...root.filter((e) => !e.path.includes("/")),
+    ...entries.filter((e) => e.path.includes("/")),
+  ];
 }
 
 /**
- * The brain's PRD (a `PRD*.md` file: in the plan's folder first, then at the root, then the
- * shallowest) and its newest ADRs. Symlinks are skipped.
+ * The brain's PRD and its newest ADRs. The PRD is a `PRD*.md` file in the plan's folder or one of
+ * its ancestors, the nearest first (`a/b/` → `a/` → root); none there, no PRD (another folder's
+ * may be an old one). Symlinks are skipped.
  */
 export function brainDocPaths(
   entries: TreeEntry[],
@@ -191,14 +187,12 @@ export function brainDocPaths(
   planPath: string | null = null,
 ): { prd: string | null; adrs: string[] } {
   const files = entries.filter(readable).map((e) => e.path);
-  const planDir = planPath ? dirnameOf(planPath) : null;
-  const rank = (p: string) =>
-    planDir !== null && dirnameOf(p) === planDir ? 0 : depthOf(p) === 0 ? 1 : 2;
-  const prd =
-    files
-      .filter((p) => /(^|\/)prd[^/]*\.md$/i.test(p))
-      .sort((a, b) => rank(a) - rank(b) || depthOf(a) - depthOf(b) || a.localeCompare(b))[0] ??
-    null;
+  const prds = files.filter((p) => /(^|\/)prd[^/]*\.md$/i.test(p));
+  let prd: string | null = null;
+  for (let dir = planPath ? dirnameOf(planPath) : ""; ; dir = dirnameOf(dir)) {
+    prd = prds.filter((p) => dirnameOf(p) === dir).sort()[0] ?? null;
+    if (prd || dir === "") break;
+  }
   const prefix = `${adrDir.replace(/\/+$/, "")}/`;
   const adrs = files
     .filter((p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/"))
@@ -302,7 +296,7 @@ function documents(s: GapSources) {
   if (s.brain) {
     prd.push(`## Brain: ${escapeContextText(s.brain.repo)}`);
     if (s.brain.prd) prd.push("### PRD", fileBlock(s.brain.prd, PRD_MAX_CHARS));
-    else prd.push("Nenhum PRD (PRD*.md) encontrado no brain.");
+    else prd.push("Nenhum PRD (PRD*.md) na pasta do plano nem nas pastas acima dela.");
     if (s.brain.adrs.length) {
       adrs.push("### ADRs");
       let room = ADRS_TOTAL_MAX_CHARS;
@@ -332,9 +326,31 @@ function documents(s: GapSources) {
 }
 
 /**
+ * `groups` within `room` characters, in their order: filled from the shortest up, each getting
+ * `min(size, what's left / groups left)`, so a short group always goes whole and a long one gets
+ * what the short ones didn't use. A share too small for the marker drops the group. Pure.
+ */
+export function fitGroups(groups: string[], room: number): string[] {
+  const out = [...groups];
+  let left = room;
+  const order = groups.map((g, i) => i).sort((a, b) => groups[a].length - groups[b].length);
+  order.forEach((i, n) => {
+    const share = Math.floor(left / (order.length - n));
+    const g = groups[i];
+    out[i] =
+      g.length <= share
+        ? g
+        : share > SOURCES_CUT_MARKER.length + 1
+          ? cutAtLine(g, share, SOURCES_CUT_MARKER)
+          : "";
+    left -= out[i].length;
+  });
+  return out;
+}
+
+/**
  * The `<sources>` block's body, at most `SOURCES_MAX_CHARS`. The evidence sections always go,
- * within their reserved budgets; the documents get what's left, each group cut in proportion to its
- * size when they don't fit. Ordered from the most stable (brain documents) to the most volatile
+ * within their reserved budgets; the documents get what's left (`fitGroups`) when they don't fit. Ordered from the most stable (brain documents) to the most volatile
  * (health, CI, limits): it is cached up to its end, and a change late in it keeps the rest. Pure.
  */
 export function renderGapSources(s: GapSources): string {
@@ -347,17 +363,7 @@ export function renderGapSources(s: GapSources): string {
     0,
     SOURCES_MAX_CHARS - small.reduce((n, p) => n + p.length, 0) - Math.max(0, separators),
   );
-  const total = docs.reduce((n, p) => n + p.length, 0);
-  const fitted =
-    total <= room
-      ? docs
-      : docs.map((d) => {
-          const share = Math.floor((room * d.length) / total);
-          // A share too small for the marker: the group goes out whole rather than overflow.
-          return share > SOURCES_CUT_MARKER.length + 1
-            ? cutAtLine(d, share, SOURCES_CUT_MARKER)
-            : "";
-        });
+  const fitted = fitGroups(docs, room);
   const parts = [...fitted, e.adrHeaders, e.tree, e.health, e.ci, e.notes].filter(Boolean);
   // A safety net: by construction it never cuts.
   return cutAtLine(parts.join("\n"), SOURCES_MAX_CHARS, SOURCES_CUT_MARKER);

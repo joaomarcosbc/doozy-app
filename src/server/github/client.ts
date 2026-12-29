@@ -117,9 +117,15 @@ export interface GitHubAppClient {
   ): Promise<PullRequestCommentResult>;
   /**
    * The repo's whole file tree at `ref` (a commit SHA), paths only, in one call to the Git trees
-   * API (T3.4). GitHub cuts very large trees itself (`truncated`).
+   * API (T3.4). GitHub cuts very large trees itself (`truncated`). `recursive: false` reads only the
+   * top level, which is complete even when the recursive tree is cut.
    */
-  readTree(installationId: number, fullName: string, ref: string): Promise<TreeRead>;
+  readTree(
+    installationId: number,
+    fullName: string,
+    ref: string,
+    options?: { recursive?: boolean },
+  ): Promise<TreeRead>;
 }
 
 export type PullRequestCommentResult =
@@ -681,14 +687,15 @@ export function createGitHubAppClient({
       }
       return { defaultBranch, branches, complete };
     },
-    async readTree(installationId, fullName, ref) {
+    async readTree(installationId, fullName, ref, { recursive = true } = {}) {
       const [owner, repo] = fullName.split("/");
       const octokit = await app.getInstallationOctokit(installationId);
       const { data } = await octokit.request("GET /repos/{owner}/{repo}/git/trees/{tree_sha}", {
         owner,
         repo,
         tree_sha: ref,
-        recursive: "1",
+        // Any value turns recursion on, so leave the parameter out for the top level.
+        ...(recursive ? { recursive: "1" } : {}),
       });
       return {
         // Submodules (`commit`) aren't this repo's files.

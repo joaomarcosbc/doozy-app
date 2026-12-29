@@ -7,7 +7,7 @@ import { escapeContextText } from "@/server/ai/escape";
 import {
   brainDocPaths,
   keyFilePaths,
-  keyFilePathsOfTruncated,
+  withRootEntries,
   renderGapSources,
   type GapSources,
   type SourceFile,
@@ -211,7 +211,15 @@ export async function collectGapSources(
       found.fullName,
       found.defaultBranch ?? "HEAD",
     );
-    const tree = await reader.readTree(found.installationId, found.fullName, sha);
+    let tree = await reader.readTree(found.installationId, found.fullName, sha);
+    if (tree.truncated) {
+      // A cut tree may miss root files: the top level alone is complete, with modes and sizes, so
+      // the root key files pass the same checks (never read by name: that follows symlinks).
+      const root = await reader.readTree(found.installationId, found.fullName, sha, {
+        recursive: false,
+      });
+      tree = { ...tree, entries: withRootEntries(tree.entries, root.entries) };
+    }
     const files = async (paths: string[]): Promise<SourceFile[]> =>
       (
         await Promise.all(
@@ -238,12 +246,7 @@ export async function collectGapSources(
           sha: r.sha,
           entries: r.tree.entries,
           truncated: r.tree.truncated,
-          // A cut tree may not list the root files: read them by name.
-          files: await r.files(
-            r.tree.truncated
-              ? keyFilePathsOfTruncated(r.tree.entries)
-              : keyFilePaths(r.tree.entries),
-          ),
+          files: await r.files(keyFilePaths(r.tree.entries)),
         };
       }
     } catch (error) {
@@ -259,6 +262,11 @@ export async function collectGapSources(
       if (r) {
         const paths = brainDocPaths(r.tree.entries, ADR_DIR, project.planPath);
         const [prd] = paths.prd ? await r.files([paths.prd]) : [];
+        if (!paths.prd) {
+          notes.push(
+            "Nenhum PRD (PRD*.md) na pasta do plano nem nas pastas acima dela: o PRD não foi enviado.",
+          );
+        }
         brain = { repo: r.fullName, prd: prd ?? null, adrs: await r.files(paths.adrs) };
       }
     } catch (error) {
