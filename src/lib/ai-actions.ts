@@ -22,7 +22,16 @@ export type AiActionBlock =
   | "ai_model_unpriced"
   | "ai_not_enabled"
   | "ai_project_archived"
-  | "ai_budget_reached";
+  | "ai_budget_reached"
+  | "gap_no_sources";
+
+/** "O que está faltando" (T3.4) needs something to compare: a brain or an app repo. */
+export function gapAnalysisBlock(project: {
+  brainSource: string | null;
+  appRepo: string | null;
+}): AiActionBlock | null {
+  return project.brainSource === null && project.appRepo === null ? "gap_no_sources" : null;
+}
 
 /** A card still in the plan whose plan has criteria: the brain owns them. */
 export const criteriaFromPlan = (card: CardFacts) =>
@@ -58,4 +67,5 @@ export const AI_ACTION_BLOCK_MESSAGES: Record<AiActionBlock, string> = {
   ai_not_enabled: "A análise por IA externa está desligada neste projeto.",
   ai_project_archived: "O projeto está arquivado.",
   ai_budget_reached: "O teto mensal de gasto com IA foi atingido.",
+  gap_no_sources: "Vincule um brain ou um repo do app nas configurações do projeto antes.",
 };

@@ -17,7 +17,7 @@ import { BoardColumns } from "@/components/board/board-columns";
 import { BoardFilters } from "@/components/board/board-filters";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { AI_ACTION_BLOCK_MESSAGES } from "@/lib/ai-actions";
+import { AI_ACTION_BLOCK_MESSAGES, gapAnalysisBlock } from "@/lib/ai-actions";
 import { todayISO } from "@/lib/dates";
 import { aiStatus } from "@/server/ai";
 import { aiActionsBlock } from "@/server/services/ai-actions";
@@ -41,6 +41,7 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
   const today = todayISO();
   // Reads the database only: no AI call while rendering.
   const aiBlock = await aiActionsBlock(svc, aiStatus(), project);
+  const gapBlock = aiBlock ?? gapAnalysisBlock(project);
   const total = board.columns.reduce((n, c) => n + c.tasks.length, 0);
 
   return (
@@ -124,12 +125,21 @@ async function Board({ params }: Pick<LayoutProps<"/projects/[key]">, "params">)
           </Link>
         </nav>
       </div>
-      <AiActionButton
-        action="next_task"
-        targetId={project.id}
-        projectKey={project.key}
-        disabledReason={aiBlock ? AI_ACTION_BLOCK_MESSAGES[aiBlock] : null}
-      />
+      {/* Side by side when there's room; stacked on a phone. */}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+        <AiActionButton
+          action="next_task"
+          targetId={project.id}
+          projectKey={project.key}
+          disabledReason={aiBlock ? AI_ACTION_BLOCK_MESSAGES[aiBlock] : null}
+        />
+        <AiActionButton
+          action="gaps"
+          targetId={project.id}
+          projectKey={project.key}
+          disabledReason={gapBlock ? AI_ACTION_BLOCK_MESSAGES[gapBlock] : null}
+        />
+      </div>
       {board.epics.length > 0 ? <BoardFilters epics={board.epics} /> : null}
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">

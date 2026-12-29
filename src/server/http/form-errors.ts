@@ -29,6 +29,8 @@ const CONFLICT_REASON_MESSAGES: Record<string, string> = {
   criteria_in_plan: "Os critérios deste cartão vêm do plano do brain; edite-os lá.",
   digest_running: "Este resumo já está sendo gerado. Espere um pouco e recarregue.",
   digest_emailed: "O e-mail desta semana já levou este resumo: ele fica como foi enviado.",
+  gap_no_sources:
+    "O projeto não tem brain nem repo do app vinculados: não há o que analisar. Nada foi enviado à IA.",
 };
 
 /**

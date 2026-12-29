@@ -14,6 +14,7 @@ import { actorFromHeaders } from "@/server/auth/request-actor";
 import type { Database } from "@/server/db/client";
 import type { AiRuntime } from "@/server/services/ai";
 import type { ReviewDeps } from "@/server/github/pr-review";
+import type { GapReader } from "@/server/services/gap-analysis";
 
 const doc = openApiDocument();
 const ajv = new Ajv2020({ strict: false, allErrors: true });
@@ -44,7 +45,11 @@ export type ApiAnswer = { status: number; body: any; headers: Headers };
 
 export function apiClient(
   db: () => Database,
-  options: { ai?: () => AiRuntime; reviewer?: () => ReviewDeps } = {},
+  options: {
+    ai?: () => AiRuntime;
+    reviewer?: () => ReviewDeps;
+    github?: () => GapReader | null;
+  } = {},
 ) {
   let session: { id: string; name: string } | null = null;
   const deps: ApiDeps = {
@@ -52,6 +57,7 @@ export function apiClient(
     actor: (headers) => actorFromHeaders(headers, { db, sessionUser: async () => session }),
     ai: options.ai,
     reviewer: options.reviewer,
+    github: options.github,
   };
 
   async function call(

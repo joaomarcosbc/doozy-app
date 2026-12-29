@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Actor } from "@/server/auth/actor";
 import type { DbOrTx } from "@/server/db/client";
 import type { AiRuntime } from "@/server/services/ai";
+import type { GapReader } from "@/server/services/gap-analysis";
 import { apiRateLimits, idempotencyKeys } from "@/server/db/schema";
 import { requireWrite } from "@/server/services/access";
 import { withTransaction, type ServiceContext } from "@/server/services/context";
@@ -32,11 +33,15 @@ export type ApiDeps = {
   ai?: () => AiRuntime;
   /** The criteria reviewer's model and GitHub client (T3.6); absent: not configured. */
   reviewer?: () => ReviewDeps;
+  /** The GitHub App's reads (T3.4: `githubClientFromEnv` in production, a stub in tests). */
+  github?: () => GapReader | null;
 };
 
 /** Without `deps.ai`: no client, so every AI endpoint answers `ai_not_configured`. */
 export const NO_AI: AiRuntime = { client: null, model: "none", budgetUsd: 0 };
 export const aiOf = (deps: Pick<ApiDeps, "ai">) => deps.ai ?? (() => NO_AI);
+/** Without `deps.github`: no GitHub, and the analyses say so. */
+export const githubOf = (deps: Pick<ApiDeps, "github">) => deps.github ?? (() => null);
 
 /** PRD 5.6: 600 requests per minute per token. */
 export const RATE_LIMIT_PER_MINUTE = 600;
@@ -286,6 +291,7 @@ export async function handle(
         out,
         ai: aiOf(deps),
         reviewer: deps.reviewer ?? (() => NO_REVIEW_DEPS),
+        github: githubOf(deps),
       });
       return ep.response === null
         ? { status: 204, body: null }

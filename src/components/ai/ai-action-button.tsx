@@ -1,12 +1,13 @@
 "use client";
 
-import { ListChecks, Sparkles, Split } from "lucide-react";
+import { ListChecks, ScanSearch, Sparkles, Split } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 
 import {
   suggestCriteriaAction,
+  suggestGapsAction,
   suggestNextTaskAction,
   suggestSplitAction,
   type AiActionState,
@@ -15,6 +16,7 @@ import { Button } from "@/components/ui/button";
 
 const ACTIONS = {
   next_task: { label: "Próxima tarefa (IA)", icon: Sparkles, run: suggestNextTaskAction },
+  gaps: { label: "O que está faltando", icon: ScanSearch, run: suggestGapsAction },
   split: { label: "Quebrar em subtarefas", icon: Split, run: suggestSplitAction },
   criteria: { label: "Escrever critérios", icon: ListChecks, run: suggestCriteriaAction },
 } as const;
@@ -31,7 +33,7 @@ export function AiActionButton({
   disabledReason,
 }: {
   action: keyof typeof ACTIONS;
-  /** The project's id (`next_task`) or the card's. */
+  /** The project's id (`next_task`, `gaps`) or the card's. */
   targetId: string;
   projectKey: string;
   /** PT-BR; set = the button is off. */

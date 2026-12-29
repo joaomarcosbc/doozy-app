@@ -1,3 +1,4 @@
+import type Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { z } from "zod";
 
@@ -48,6 +49,11 @@ export type RunAiInput<S extends z.ZodType> = {
   projectIds: string[];
   /** The feature's instructions (stable: put volatile content in `prompt`). */
   system: string;
+  /**
+   * More stable material, after the context and before the question, cached up to its end (T3.4:
+   * the PRD, ADRs and the app repo's files). Escaped by the caller.
+   */
+  sources?: string;
   /** The question, after the context. */
   prompt: string;
   /** The structured output, validated with zod. */
@@ -92,12 +98,20 @@ export function buildAiRequest(input: {
   model: string;
   system: string;
   contextText: string;
+  sources?: string;
   prompt: string;
   schema: z.ZodType;
   maxTokens?: number;
   effort?: Effort;
   cache?: boolean;
 }): AiRequest {
+  // A second breakpoint after the feature's own stable material (T3.4): the prefix up to the end
+  // of `<context>` stays the one every action on the project shares. `cache: false` drops both.
+  const breakpoint =
+    input.cache === false ? {} : { cache_control: { type: "ephemeral" as const } };
+  const sources: Anthropic.TextBlockParam[] = input.sources
+    ? [{ type: "text", text: `<sources>\n${input.sources}\n</sources>`, ...breakpoint }]
+    : [];
   return {
     model: input.model,
     max_tokens: input.maxTokens ?? 16_000,
@@ -110,11 +124,8 @@ export function buildAiRequest(input: {
         // after it varies. A context under the model's minimum cacheable size just isn't cached.
         // `cache: false` (a call nothing reads again in time) sends no breakpoint.
         content: [
-          {
-            type: "text",
-            text: `<context>\n${input.contextText}\n</context>`,
-            ...(input.cache === false ? {} : { cache_control: { type: "ephemeral" as const } }),
-          },
+          { type: "text", text: `<context>\n${input.contextText}\n</context>`, ...breakpoint },
+          ...sources,
           { type: "text", text: input.prompt },
         ],
       },
@@ -224,6 +235,7 @@ export async function runAi<S extends z.ZodType>(
     model: runtime.model,
     system: input.system,
     contextText: context.text,
+    sources: input.sources,
     prompt: input.prompt,
     schema: input.schema,
     maxTokens: input.maxTokens,

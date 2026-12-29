@@ -9,14 +9,20 @@ import type { Database } from "@/server/db/client";
 import type { ReviewDeps } from "@/server/github/pr-review";
 import { handleMcp } from "@/server/mcp/server";
 import type { AiRuntime } from "@/server/services/ai";
+import type { GapReader } from "@/server/services/gap-analysis";
 
 export const MCP_URL = "http://doozy.test/api/mcp";
 
 /**
  * `ai`: the AI the tools get (a fake client in tests); absent, AI is off. `reviewer`: the criteria
- * reviewer's model and GitHub (T3.6); absent, not configured.
+ * reviewer's model and GitHub (T3.6); absent, not configured. `github`: the GitHub App's reads
+ * for "O que está faltando" (T3.4); absent, no GitHub.
  */
-export type McpOptions = { ai?: () => AiRuntime; reviewer?: () => ReviewDeps };
+export type McpOptions = {
+  ai?: () => AiRuntime;
+  reviewer?: () => ReviewDeps;
+  github?: () => GapReader | null;
+};
 
 export function mcpFetch(db: () => Database, options: McpOptions = {}) {
   const deps = {
@@ -24,6 +30,7 @@ export function mcpFetch(db: () => Database, options: McpOptions = {}) {
     actor: (headers: Headers) => actorFromHeaders(headers, { db, sessionUser: async () => null }),
     ai: options.ai,
     reviewer: options.reviewer,
+    github: options.github,
   };
   return (url: string | URL, init?: RequestInit) => handleMcp(new Request(url, init), deps);
 }

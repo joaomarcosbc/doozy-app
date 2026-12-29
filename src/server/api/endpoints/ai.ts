@@ -1,5 +1,6 @@
 import { suggestCriteria, suggestNextTask, suggestSplit } from "@/server/services/ai-actions";
 import type { AiActionResult } from "@/server/services/ai-actions";
+import { MAX_GAPS, suggestGaps } from "@/server/services/gap-analysis";
 
 import { endpoint, type Endpoint } from "../endpoint";
 import type { Serializers } from "../serialize";
@@ -63,5 +64,21 @@ export const aiEndpoints: Endpoint[] = [
     response: S.aiActionResponse,
     run: async ({ svc, params, out, ai }) =>
       resultOf(await suggestCriteria(svc, ai(), params.ref), out),
+  }),
+  endpoint({
+    method: "POST",
+    path: "/projects/{key}/suggestions/gaps",
+    operationId: "suggestGaps",
+    tag,
+    summary: "Ask the AI what the project is missing",
+    description:
+      `"O que está faltando" (RF-45): the model compares the brain (PRD, plan, ADRs, questions, latest health run) with the app repo (file tree, README, CLAUDE.md, AGENTS.md, package.json, CI workflows; default branch's CI) and proposes up to ${MAX_GAPS} concrete gaps (tests, ci, deploy, security, lgpd, adr, other). Each is a \`create_task\` suggestion (origin \`gap_analysis\`) with the justification and a card in the plan's format (prompt as description, criteria as checklist). GitHub is read only from the project's own repos, never one an AI-off or archived project also uses; an upload brain sends no PRD or ADR texts. A gap João dismissed or accepted (same card title) is never saved again; one still pending is returned as it is; earlier pending gaps the model says are resolved are closed as obsolete (\`obsoleted\`). \`reused\` is always false. \`conflict\` \`gap_no_sources\` when the project has neither brain nor app repo.` +
+      COMMON.replace(/ A pending suggestion from an earlier run.*?asked again\./, ""),
+    scope: "write",
+    response: S.gapAnalysisResponse,
+    run: async ({ svc, params, out, ai, github }) => {
+      const r = await suggestGaps(svc, ai(), params.key, { github: github() });
+      return { ...resultOf(r, out), obsoleted: r.obsoleted };
+    },
   }),
 ];
