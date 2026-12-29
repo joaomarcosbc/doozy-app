@@ -1,6 +1,6 @@
 import { sign } from "@octokit/webhooks-methods";
 import { and, eq } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { previousWeek } from "@/lib/digest";
@@ -62,6 +62,24 @@ const svc = (actor: Actor = JOAO) => ({ db: testDb.db, actor });
 const SECRET = "isolation-webhook-secret";
 const DAY = 86_400_000;
 const MARK = "zqx";
+
+/**
+ * Runs (once) right before `runAi` assembles its context: the general digest picked its projects
+ * already, so a project turned off here is a race between that pick and the context.
+ */
+const contextHook = vi.hoisted(() => ({ before: null as (() => Promise<void>) | null }));
+vi.mock("@/server/services/ai-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/services/ai-context")>();
+  return {
+    ...actual,
+    assembleAiContext: async (...args: Parameters<typeof actual.assembleAiContext>) => {
+      const hook = contextHook.before;
+      contextHook.before = null;
+      if (hook) await hook();
+      return actual.assembleAiContext(...args);
+    },
+  };
+});
 
 // ---- the model ----
 
@@ -655,13 +673,23 @@ function expectClean(requests: AiRequest[], extra: string[] = []) {
   }
 }
 
-async function domainReason(promise: Promise<unknown>): Promise<string> {
+async function refusal(
+  promise: Promise<unknown>,
+): Promise<{ code: string; reason: string; cause?: string }> {
   const error = (await promise.then(
     () => null,
     (e: unknown) => e,
-  )) as { details?: { reason?: string } } | null;
+  )) as { code?: string; details?: { reason?: string; cause?: string } } | null;
   expect(error).not.toBeNull();
-  return String(error?.details?.reason);
+  return {
+    code: String(error?.code),
+    reason: String(error?.details?.reason),
+    ...(error?.details?.cause ? { cause: error.details.cause } : {}),
+  };
+}
+
+async function domainReason(promise: Promise<unknown>): Promise<string> {
+  return (await refusal(promise)).reason;
 }
 
 describe("AI isolation (T3.8, ADR-0004)", () => {
@@ -703,10 +731,18 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
     );
     expect(fake.requests).toHaveLength(count);
     // The closed projects themselves: refused.
-    for (const ref of ["ZQXOF-3", "ZQXAR-1"]) {
-      await expect(suggestSplit(svc(), runtime, ref)).rejects.toThrow();
-    }
-    await expect(suggestNextTask(svc(), runtime, s.off.key)).rejects.toThrow();
+    expect(await refusal(suggestSplit(svc(), runtime, "ZQXOF-3"))).toEqual({
+      code: "conflict",
+      reason: "ai_not_enabled",
+    });
+    expect(await refusal(suggestSplit(svc(), runtime, "ZQXAR-1"))).toEqual({
+      code: "conflict",
+      reason: "ai_project_archived",
+    });
+    expect(await refusal(suggestNextTask(svc(), runtime, s.off.key))).toEqual({
+      code: "conflict",
+      reason: "ai_not_enabled",
+    });
     expect(fake.requests).toHaveLength(count);
     expectClean(fake.requests);
   });
@@ -715,10 +751,91 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
     for (const p of [s.on1, s.on2, s.on3]) {
       await suggestGaps(svc(), runtime, p.key, { github: gapReader });
     }
-    await expect(suggestGaps(svc(), runtime, s.off.key, { github: gapReader })).rejects.toThrow();
+    expect(await refusal(suggestGaps(svc(), runtime, s.off.key, { github: gapReader }))).toEqual({
+      code: "conflict",
+      reason: "ai_not_enabled",
+    });
     // LIGA's app repo and LIGB's brain were read; the shared ones weren't.
     expect(reads).toContain(ON1_APP);
     expect(reads).toContain(ON2_BRAIN);
+    expectClean(fake.requests);
+  });
+
+  it("O que está faltando: a brain shared with ZQXOF drops its health findings and ADR headers", async () => {
+    // Health runs and `brain-sync` ADR headers of the AI-on projects whose brain is ZQXOF's: the
+    // brain rules' findings (SHMK) are about that brain; the others (KEEPMK) are their own.
+    const finding = (rule: string, message: string) => ({
+      rule,
+      status: "warning",
+      findings: [{ rule, severity: "warning", message, target: { type: "project" } }],
+    });
+    const brainRules = [
+      "missing_files",
+      "adr_proposed_stale",
+      "decisions_stale",
+      "open_question_pendency",
+      "plan_missing_criteria",
+      "plan_unknown_dependency",
+      "plan_divergence",
+    ];
+    const healthOf = (p: { id: string; key: string }) => [
+      ...brainRules.map((rule) => finding(rule, `Achado SHMK-${rule}-${p.key}`)),
+      // `done_without_pr` names plan cards: dropped only where the plan file is shared (LIGC).
+      finding("done_without_pr", `Achado ${p === s.on3 ? "SHMK" : "KEEPMK"}-done-${p.key}`),
+      finding("stale_branch", `Achado KEEPMK-stale-${p.key}`),
+    ];
+    for (const p of [s.on1, s.on3]) {
+      const results = healthOf(p);
+      await testDb.db
+        .insert(brainHealthRuns)
+        .values({
+          projectId: p.id,
+          trigger: "manual",
+          results: results as never,
+          errors: 0,
+          warnings: results.length,
+          suggestionsCreated: 0,
+          ranAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: brainHealthRuns.projectId,
+          set: { results: results as never, ranAt: new Date() },
+        });
+    }
+    const adrs = [
+      { path: "arquitetura/adr/0007-x.md", title: "SHMK-ADRTITLE", status: "Proposto", date: null },
+    ];
+    // LIGC's brain is an upload: its headers would go if the brain weren't shared.
+    await testDb.db
+      .insert(brainHealthInputs)
+      .values({ projectId: s.on3.id, adrs, filesSource: "upload" })
+      .onConflictDoUpdate({
+        target: brainHealthInputs.projectId,
+        set: { adrs, filesSource: "upload", filesRepo: null },
+      });
+    await testDb.db
+      .insert(brainHealthInputs)
+      .values({ projectId: s.on1.id, adrs, filesSource: "github", filesRepo: OFF_BRAIN })
+      .onConflictDoUpdate({
+        target: brainHealthInputs.projectId,
+        set: { adrs, filesSource: "github", filesRepo: OFF_BRAIN },
+      });
+
+    const before = fake.requests.length;
+    for (const p of [s.on1, s.on3]) {
+      await suggestGaps(svc(), runtime, p.key, { github: gapReader });
+    }
+    const sent = fake.requests.slice(before);
+    expect(sent).toHaveLength(2);
+    const [liga, ligc] = sent.map(textOf);
+    // The health run did go: the rules about the project's own repo and cards are there.
+    expect(liga).toContain("KEEPMK-stale-LIGA");
+    expect(liga).toContain("KEEPMK-done-LIGA");
+    expect(ligc).toContain("KEEPMK-stale-LIGC");
+    for (const text of [liga, ligc]) {
+      expect(text).toContain("O brain é compartilhado com um projeto sem IA ou arquivado");
+    }
+    expectClean(sent, ["SHMK"]);
     expectClean(fake.requests);
   });
 
@@ -727,9 +844,14 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
       expect((await generateDigestNow(svc(), runtime, { project: p.key })).status).toBe("ok");
     }
     expect((await generateDigestNow(svc(), runtime, { project: null })).status).toBe("ok");
-    for (const key of [s.off.key, s.ar.key]) {
-      await expect(generateDigestNow(svc(), runtime, { project: key })).rejects.toThrow();
-    }
+    expect(await refusal(generateDigestNow(svc(), runtime, { project: s.off.key }))).toEqual({
+      code: "conflict",
+      reason: "ai_not_enabled",
+    });
+    expect(await refusal(generateDigestNow(svc(), runtime, { project: s.ar.key }))).toEqual({
+      code: "conflict",
+      reason: "ai_project_archived",
+    });
     const report = await runWeeklyDigests(svc(SYSTEM_ACTOR), runtime, notConfiguredMailer, {
       now: new Date(Date.now() + 7 * DAY),
       baseUrl: "https://doozy.test",
@@ -779,8 +901,16 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
     expect((await post(`/projects/${s.on2.key}/suggestions/gaps`)).status).toBe(200);
     prHead = "d".repeat(40);
     expect((await post(`/tasks/${await refOf(s.on1.id, "T0.1")}/review`)).status).toBe(200);
-    expect((await post(`/projects/${s.off.key}/suggestions/next-task`)).status).toBe(409);
-    expect((await post(`/tasks/ZQXOF-3/suggestions/criteria`)).status).toBe(409);
+    for (const path of [
+      `/projects/${s.off.key}/suggestions/next-task`,
+      "/tasks/ZQXOF-3/suggestions/criteria",
+    ]) {
+      const res = await post(path);
+      expect(res.status, path).toBe(409);
+      expect(res.body, path).toMatchObject({
+        error: { code: "conflict", details: { reason: "ai_not_enabled" } },
+      });
+    }
 
     const mcp = await mcpClient(db, writeToken, {
       ai: () => runtime,
@@ -801,13 +931,17 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
         (await callTool(mcp, "review_pull_request", { ref: await refOf(s.on1.id, "T0.1") }))
           .isError,
       ).toBe(false);
-      for (const [tool, args] of [
-        ["suggest_next_task", { project: s.off.key }],
-        ["suggest_gaps", { project: s.ar.key }],
-        ["suggest_split", { ref: "ZQXOF-3" }],
-        ["review_pull_request", { ref: "ZQXOF-1" }],
+      for (const [tool, args, reason] of [
+        ["suggest_next_task", { project: s.off.key }, "ai_not_enabled"],
+        ["suggest_gaps", { project: s.ar.key }, "ai_project_archived"],
+        ["suggest_split", { ref: "ZQXOF-3" }, "ai_not_enabled"],
+        ["review_pull_request", { ref: "ZQXOF-1" }, "ai_not_enabled"],
       ] as const) {
-        expect((await callTool(mcp, tool, args)).isError).toBe(true);
+        const result = await callTool(mcp, tool, args);
+        expect(result.isError, tool).toBe(true);
+        expect(result.data, tool).toMatchObject({
+          error: { code: "conflict", details: { reason } },
+        });
       }
     } finally {
       await mcp.close();
@@ -822,7 +956,10 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
       repo: ON2_BRAIN,
       run: () => setProjectAiEnabled(svc(), s.on2.id, false).then(() => undefined),
     };
-    await expect(suggestGaps(svc(), runtime, s.on2.key, { github: gapReader })).rejects.toThrow();
+    expect(await refusal(suggestGaps(svc(), runtime, s.on2.key, { github: gapReader }))).toEqual({
+      code: "conflict",
+      reason: "ai_not_enabled",
+    });
     expect(onRead).toBeNull();
     expect(fake.requests).toHaveLength(before);
 
@@ -836,7 +973,11 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
       repo: ON1_APP,
       run: () => setProjectAiEnabled(svc(), helper.id, false).then(() => undefined),
     };
-    await expect(suggestGaps(svc(), runtime, s.on1.key, { github: gapReader })).rejects.toThrow();
+    expect(await refusal(suggestGaps(svc(), runtime, s.on1.key, { github: gapReader }))).toEqual({
+      code: "conflict",
+      reason: "ai_sources_changed",
+      cause: "repo_closed",
+    });
     expect(onRead).toBeNull();
     expect(fake.requests).toHaveLength(before);
     await link(helper.id, { appRepo: null });
@@ -864,6 +1005,50 @@ describe("AI isolation (T3.8, ADR-0004)", () => {
     ]);
     const after = fake.requests.slice(before + 1);
     expectClean(after, ["RACEMK", s.on2.id, 'key=\\"LIGB\\"', 'project=\\"LIGB\\"']);
+    expectClean(fake.requests);
+  });
+
+  it("race: a project turned off between the general digest's pick and runAi's context", async () => {
+    // LIGE: AI on, with a week of its own (plan cards created, a PR opened), all marked.
+    const lige = await project("LIGE", "Liga RACEDG-NAME");
+    await importPlan(svc(), lige.id, { markdown: ON_PLAN(" RACEDG-PLAN"), source: "upload" });
+    await link(lige.id, { appRepo: "exemplo/racedg-app" });
+    await testDb.db.insert(repoPullRequests).values({
+      repo: "exemplo/racedg-app",
+      number: 5,
+      title: "PR RACEDG-PRTITLE",
+      url: "https://github.com/exemplo/racedg-app/pull/5",
+      state: "open",
+      headRef: "racedg-branch",
+      openedAt: new Date(),
+    });
+    await setProjectAiEnabled(svc(), lige.id, true);
+    await setProjectAiEnabled(svc(), s.on2.id, true);
+
+    // The general digest picks LIGA, LIGB, LIGC and LIGE; LIGE goes off right after, before
+    // `runAi` builds its context. Its week must not be built, let alone sent.
+    await testDb.db.delete(digests);
+    let flipped = 0;
+    contextHook.before = async () => {
+      flipped++;
+      await setProjectAiEnabled(svc(), lige.id, false);
+    };
+    const before = fake.requests.length;
+    const view = await generateDigestNow(
+      svc(),
+      runtime,
+      { project: null },
+      { now: new Date(Date.now() + 7 * DAY) },
+    );
+    expect(flipped).toBe(1);
+    expect(view.status).toBe("ok");
+    const sent = fake.requests.slice(before);
+    expect(sent).toHaveLength(1);
+    const text = textOf(sent[0]);
+    // The other projects' weeks were built and sent.
+    expect(text).toContain('<week project="LIGA"');
+    expect(text).toContain("cobrindo os projetos LIGA, LIGB, LIGC:");
+    expectClean(sent, ["RACEDG", "LIGE", lige.id, "racedg-app"]);
     expectClean(fake.requests);
   });
 
